@@ -171,6 +171,28 @@ describe('createPluggyClient', () => {
     ]);
   });
 
+  it('reads the installment of a card purchase from creditCardMetadata (number, total and the bill month); 1x purchases carry none', async () => {
+    const { fn } = fakeFetch((call) => {
+      if (authOk(call)) return authOk(call)!;
+      return json(200, {
+        results: [
+          transaction('t-1', { creditCardMetadata: { installmentNumber: 3, totalInstallments: 10, billForecastDate: '2027-01', purchaseDate: '2026-10-05T12:00:00.000Z' } }),
+          transaction('t-2', { creditCardMetadata: { totalInstallments: 1, installmentNumber: 1, billForecastDate: '2027-01' } }),
+          transaction('t-3', { creditCardMetadata: { installmentNumber: 2, totalInstallments: 4, billForecastDate: 'janeiro' } }),
+          transaction('t-4', { creditCardMetadata: { installmentNumber: 5, totalInstallments: 4, billForecastDate: '2027-01' } }),
+        ],
+        next: null,
+      });
+    });
+    const client = createPluggyClient({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, fetch: fn });
+
+    const [t1, t2, t3, t4] = await client.listTransactions(ACC, { from: '2026-10-27', to: '2027-11-26' });
+    expect(t1.installment).toEqual({ number: 3, total: 10, billMonth: '2027-01' });
+    expect(t2.installment).toBeUndefined();
+    expect(t3.installment).toEqual({ number: 2, total: 4, billMonth: null });
+    expect(t4.installment).toBeUndefined();
+  });
+
   it('stops following a cursor that never ends instead of looping forever', async () => {
     const { fn, calls } = fakeFetch((call) => {
       if (authOk(call)) return authOk(call)!;

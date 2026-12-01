@@ -63,6 +63,12 @@ export interface PluggyTransaction {
   type: string;
   /** 'POSTED' | 'PENDING' */
   status: string | null;
+  /**
+   * Card purchases in installments (`creditCardMetadata`, P25 L7): the installment number, the plan size and the month of
+   * the bill it falls in (`billForecastDate`, 'YYYY-MM'; null when missing or malformed). Absent for 1x purchases and
+   * for anything else.
+   */
+  installment?: { number: number; total: number; billMonth: string | null };
 }
 
 export interface PluggyItem {
@@ -197,6 +203,17 @@ function toInvestment(raw: Json): PluggyInvestment {
   };
 }
 
+function installmentOf(meta: unknown): Pick<PluggyTransaction, 'installment'> {
+  if (!meta || typeof meta !== 'object') return {};
+  const number = num((meta as Json).installmentNumber);
+  const total = num((meta as Json).totalInstallments);
+  if (number === null || total === null || !Number.isInteger(number) || !Number.isInteger(total) || total < 2 || number < 1 || number > total) {
+    return {};
+  }
+  const forecast = str((meta as Json).billForecastDate);
+  return { installment: { number, total, billMonth: forecast && /^\d{4}-\d{2}$/.test(forecast) ? forecast : null } };
+}
+
 function toBill(raw: Json): PluggyBill {
   const id = str(raw.id);
   const dueDate = dayOf(raw.dueDate);
@@ -237,6 +254,7 @@ function toTransaction(raw: Json): PluggyTransaction {
     amount,
     type,
     status: str(raw.status),
+    ...installmentOf(raw.creditCardMetadata),
   };
 }
 
