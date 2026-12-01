@@ -45,6 +45,7 @@ function input(over: Partial<ReviewInput>): ReviewInput {
     recurrences: [],
     candidates: [],
     ownShareCategories: new Set(),
+    hidden: new Set(),
     ...over,
   };
 }
@@ -73,7 +74,7 @@ describe('INCREASE: a category well above its recent average', () => {
       rows: [...history('GROCERIES', 20000), row({ date: '2026-11-10', categoryName: 'GROCERIES', amountCents: 30000, description: 'Mercado A' })],
     }));
     const [s] = kinds(review, 'INCREASE');
-    expect(s).toMatchObject({ key: 'GROCERIES', categoryName: 'GROCERIES', monthlyCents: 10000, yearlyCents: 120000, oneOffCents: null });
+    expect(s).toMatchObject({ key: 'GROCERIES@2026-11', categoryName: 'GROCERIES', monthlyCents: 10000, yearlyCents: 120000, oneOffCents: null });
     expect(s!.detail).toMatchObject({ baselineCents: 20000, currentCents: 30000, baselineMonths: ['2026-08', '2026-09', '2026-10'] });
   });
 
@@ -106,7 +107,7 @@ describe('INCREASE: a category well above its recent average', () => {
       row({ date: '2026-11-10', categoryName: 'GROCERIES', amountCents: 30000 }),
     ];
     const [s] = kinds(buildReview(input({ rows })), 'INCREASE');
-    expect(s).toMatchObject({ key: 'GROCERIES', monthlyCents: 10000 });
+    expect(s).toMatchObject({ key: 'GROCERIES@2026-11', monthlyCents: 10000 });
   });
 
   it('only months before the reviewed one, at most three, form the average', () => {
@@ -399,5 +400,33 @@ describe('the review of a month', () => {
     ];
     const review = buildReview(input({ recurrences }));
     expect(review.suggestions.map((s) => s.label)).toEqual(['Cara', 'Barata']);
+  });
+});
+
+describe('hidden suggestions (dismissed or decided)', () => {
+  const recurrences: ReviewRecurrence[] = [
+    { id: 'r1', description: 'Streaming', categoryName: 'SUBSCRIPTIONS', amountCents: 1000, frequency: 'MONTHLY', accountName: 'A' },
+    { id: 'r2', description: 'Academia', categoryName: 'HEALTH', amountCents: 9000, frequency: 'MONTHLY', accountName: 'A' },
+  ];
+
+  it('a hidden kind|key leaves the list and the totals; the same key of another kind stays', () => {
+    const review = buildReview(input({ recurrences, hidden: new Set(['FIXED|academia', 'ANT|streaming']) }));
+    expect(review.suggestions.map((s) => s.key)).toEqual(['streaming']);
+    expect(review.totals.yearlyCents).toBe(12000);
+    expect(review.hiddenCount).toBe(1);
+  });
+
+  it('an increase is hidden for its month only: next month it can show again', () => {
+    const rows = [
+      row({ date: '2026-08-10', categoryName: 'GROCERIES', amountCents: 20000 }),
+      row({ date: '2026-09-10', categoryName: 'GROCERIES', amountCents: 20000 }),
+      row({ date: '2026-10-10', categoryName: 'GROCERIES', amountCents: 20000 }),
+      row({ date: '2026-11-10', categoryName: 'GROCERIES', amountCents: 30000 }),
+      row({ date: '2026-12-10', categoryName: 'GROCERIES', amountCents: 40000 }),
+    ];
+    const hidden = new Set(['INCREASE|GROCERIES@2026-11']);
+    expect(kinds(buildReview(input({ rows, hidden })), 'INCREASE')).toEqual([]);
+    const [dec] = kinds(buildReview(input({ rows, hidden, month: '2026-12', today: '2026-12-20' })), 'INCREASE');
+    expect(dec).toMatchObject({ key: 'GROCERIES@2026-12' });
   });
 });
