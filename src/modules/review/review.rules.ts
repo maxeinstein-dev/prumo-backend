@@ -216,8 +216,9 @@ function increases(input: ReviewInput, spending: readonly ReviewRow[]): Suggesti
 function fixed(input: ReviewInput): Suggestion[] {
   const out = new Map<string, Suggestion>();
   for (const r of input.recurrences) {
-    const key = normalizeDescription(r.description) || `rec:${r.id}`;
-    if (out.has(key)) continue;
+    // Each recurrence is its own charge: a second one with the same description (another account) gets its id in the key
+    const base = normalizeDescription(r.description);
+    const key = !base ? `rec:${r.id}` : out.has(base) ? `${base}#${r.id}` : base;
     const yearly = r.amountCents * PER_YEAR[r.frequency];
     out.set(key, {
       kind: 'FIXED',

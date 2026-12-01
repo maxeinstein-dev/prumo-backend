@@ -196,6 +196,15 @@ describe('FIXED: recurrences and detected monthly charges', () => {
     expect(s).toMatchObject({ yearlyCents: 52000, monthlyCents: 4333 });
   });
 
+  it('two recurrences with the same description (two accounts) are two charges, not one', () => {
+    const recurrences = [rec({ id: 'r1' }), rec({ id: 'r2', accountName: 'Banco B' })];
+    const review = buildReview(input({ recurrences }));
+    const fixed = kinds(review, 'FIXED');
+    expect(fixed).toHaveLength(2);
+    expect(new Set(fixed.map((s) => s.key)).size).toBe(2);
+    expect(review.totals.yearlyCents).toBe(47880 * 2);
+  });
+
   it('a detected charge (not registered) also shows, by its median', () => {
     const cand: ReviewCandidate = {
       key: 'academia exemplo',

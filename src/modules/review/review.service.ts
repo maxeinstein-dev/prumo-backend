@@ -12,7 +12,8 @@ import { isInvoicePayment } from '../transactions/invoice-payment-link.js';
 import { addMonths, effectiveMonthRangeWhere } from '../../shared/utils/competence.js';
 import { buildReview, type Frequency, type ReviewCandidate, type ReviewRecurrence, type ReviewResult, type ReviewRow } from './review.rules.js';
 
-/** Months of history before the reviewed one (the averages use 3; "new place" looks at all of them). */
+/** Months of history before the reviewed one (the averages use 3; "new place" looks at all of them, so a place last seen
+ * longer ago than this counts as new again). */
 export const HISTORY_MONTHS = 12;
 
 export type ReviewDb = Pick<
