@@ -10,7 +10,7 @@ export type { ParsedCapture, ParserInput } from './types.js';
  * Bumped whenever a parser rule changes (a new format, a fixed pattern), so `POST /captures/reparse` can tell which
  * captures were read by an older rule. Stored in `captured_notifications.parser_version`.
  */
-export const PARSER_VERSION = 6;
+export const PARSER_VERSION = 7;
 
 /** One parser per app package. The XP (P21 L6) reads investments: its readings become movements, never transactions. */
 const PARSERS: Record<string, AppParser> = {

@@ -9,7 +9,7 @@ const UP_TO_AMOUNT = /\baté R\$/i;
 const FGTS = /\bFGTS\b/i;
 const ANY_AMOUNT = /R\$\s*\d/;
 // Words of a transaction: a text cut before its amount that carries one of these is left for the user, never dismissed.
-const TRANSACTION_WORD = /(compra|pix|transfer[êe]ncia|pagamento|pago|estorn|boleto|d[ée]bito|dep[óo]sit|recebid|enviad|saque|fatura)/i;
+const TRANSACTION_WORD = /(compra|pix|transfer[êe]ncia|transferi|\bTED\b|pagamento|pago|estorn|boleto|d[ée]bito|dep[óo]sit|recebid|enviad|saque|fatura)/i;
 
 export function isNotice(text: string): boolean {
   if (UP_TO_AMOUNT.test(text) || FGTS.test(text)) return true;

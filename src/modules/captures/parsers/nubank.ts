@@ -7,6 +7,7 @@ const CARD_PURCHASE = new RegExp(String.raw`^Compra de ${BRL} APROVADA em (.+?) 
 const NUPAY = new RegExp(String.raw`^${BRL} em (\d{1,2})x no crédito sem juros com NuPay APROVADO em (.+?)\.?$`, 'i');
 const REFUND = new RegExp(String.raw`^A compra em (.+?) no valor de ${BRL} foi estornada\.?$`, 'i');
 const NUPAY_REFUND = /^NuPay: estorno recebido de compra no crédito (?:na|no|em|de) (.+)$/i;
+const RECEIVED_FROM = new RegExp(String.raw`^Você recebeu uma transferência de ${BRL} de (.+?)\.?$`, 'i');
 const TRANSFER_IN = new RegExp(String.raw`^Recebemos sua transferência de ${BRL}\.?$`, 'i');
 
 export const parseNubank: AppParser = ({ text }) => {
@@ -45,6 +46,16 @@ export const parseNubank: AppParser = ({ text }) => {
     const amountMatch = new RegExp(BRL).exec(rest);
     const cents = amountMatch ? parsePositiveCents(amountMatch[1]!) : null;
     return { kind: 'REFUND', type: 'INCOME', ...money(cents), merchant, description: `Estorno: ${merchant}` };
+  }
+
+  m = RECEIVED_FROM.exec(body);
+  if (m) {
+    // Money someone sent (seen in 12/2026; Pix or TED, the text does not say). The sender is the merchant, so the
+    // category hint learns who sends what; no own-transfer warning (that is "Recebemos sua transferência").
+    const cents = parsePositiveCents(m[1]!);
+    const name = cleanMerchant(m[2]!);
+    if (cents === null || !name) return null;
+    return { kind: 'PIX_IN', type: 'INCOME', ...money(cents), method: 'TRANSFER', merchant: name, description: name };
   }
 
   m = TRANSFER_IN.exec(body);
