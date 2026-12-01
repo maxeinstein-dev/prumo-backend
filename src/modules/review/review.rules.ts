@@ -29,7 +29,7 @@ export const ANT_MIN_COUNT = 4;
 export const ANT_MIN_TOTAL_CENTS = 8000;
 export const DUPLICATE_MIN_CENTS = 500;
 export const DUPLICATE_MAX_DAYS = 3;
-export const NEW_MIN_CENTS = 3000;
+export const NEW_MIN_CENTS = 10000;
 export const NEW_MIN_HISTORY_MONTHS = 2;
 
 export type SuggestionKind = 'INCREASE' | 'FIXED' | 'ANT' | 'DUPLICATE' | 'NEW';

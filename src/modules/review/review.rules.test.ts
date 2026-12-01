@@ -57,7 +57,7 @@ describe('limits are the plan starting points (P26)', () => {
     expect(INCREASE_MIN_RATIO).toBe(0.2);
     expect([ANT_MAX_CENTS, ANT_MIN_COUNT, ANT_MIN_TOTAL_CENTS]).toEqual([4000, 4, 8000]);
     expect([DUPLICATE_MIN_CENTS, DUPLICATE_MAX_DAYS]).toEqual([500, 3]);
-    expect(NEW_MIN_CENTS).toBe(3000);
+    expect(NEW_MIN_CENTS).toBe(10000);
   });
 });
 
@@ -327,29 +327,29 @@ describe('NEW: a place seen for the first time', () => {
     row({ date: '2026-10-10', description: 'Loja Antiga', amountCents: 1000 }),
   ];
 
-  it('a new place of 45 in the month, with two earlier months of data', () => {
-    const fresh = row({ date: '2026-11-08', description: 'Loja Nova 123', amountCents: 4500, categoryName: 'SHOPPING' });
+  it('a new place of 120 in the month, with two earlier months of data', () => {
+    const fresh = row({ date: '2026-11-08', description: 'Loja Nova 123', amountCents: 12000, categoryName: 'SHOPPING' });
     const [s] = kinds(buildReview(input({ rows: [...old, fresh] })), 'NEW');
-    expect(s).toMatchObject({ key: 'loja nova', oneOffCents: 4500, monthlyCents: null, transactionIds: [fresh.id] });
+    expect(s).toMatchObject({ key: 'loja nova', oneOffCents: 12000, monthlyCents: null, transactionIds: [fresh.id] });
   });
 
-  it('below 30 reais: nothing', () => {
-    const rows = [...old, row({ date: '2026-11-08', description: 'Loja Nova', amountCents: 2900 })];
+  it('below 100 reais: nothing', () => {
+    const rows = [...old, row({ date: '2026-11-08', description: 'Loja Nova', amountCents: 9900 })];
     expect(kinds(buildReview(input({ rows })), 'NEW')).toEqual([]);
   });
 
   it('seen in an earlier month: not new', () => {
-    const rows = [...old, row({ date: '2026-11-08', description: 'Loja Antiga', amountCents: 9000 })];
+    const rows = [...old, row({ date: '2026-11-08', description: 'Loja Antiga', amountCents: 19000 })];
     expect(kinds(buildReview(input({ rows })), 'NEW')).toEqual([]);
   });
 
   it('with only one earlier month of data everything would look new: nothing', () => {
-    const rows = [old[1]!, row({ date: '2026-11-08', description: 'Loja Nova', amountCents: 9000 })];
+    const rows = [old[1]!, row({ date: '2026-11-08', description: 'Loja Nova', amountCents: 19000 })];
     expect(kinds(buildReview(input({ rows })), 'NEW')).toEqual([]);
   });
 
   it('installments are not a new habit', () => {
-    const rows = [...old, row({ date: '2026-11-08', description: 'Loja Nova 1/10', amountCents: 9000, installment: true })];
+    const rows = [...old, row({ date: '2026-11-08', description: 'Loja Nova 1/10', amountCents: 19000, installment: true })];
     expect(kinds(buildReview(input({ rows })), 'NEW')).toEqual([]);
   });
 });
