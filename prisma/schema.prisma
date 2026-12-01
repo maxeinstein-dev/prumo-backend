@@ -93,6 +93,8 @@ model Household {
   categoryGroupAssignments CategoryGroupAssignment[]
   openFinanceLinks      OpenFinanceLink[]
   openFinanceSavings    OpenFinanceSavings[]
+  reviewDismissals      ReviewDismissal[]
+  reviewDecisions       ReviewDecision[]
 
   // When the default spending groups (Casa, Pessoal, Dia a dia) were created, on demand, once. Null = never: a household
   // that later deletes every group does not get the defaults back.
@@ -1353,4 +1355,42 @@ model OpenFinanceSavings {
 
   @@unique([householdId, name])
   @@map("open_finance_savings")
+}
+
+// P26 L2: a spending-review suggestion the user dismissed (kind + key of review.rules.ts). It stays hidden in the
+// next months too; an INCREASE key carries its month, so only that month's increase is hidden.
+model ReviewDismissal {
+  id          String   @id @default(uuid()) @db.Uuid
+  householdId String   @map("household_id") @db.Uuid
+  kind        String   @db.VarChar(16)
+  key         String   @db.VarChar(300)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+
+  @@unique([householdId, kind, key])
+  @@map("review_dismissals")
+}
+
+// P26 L2: "Cancelei" on a FIXED charge or an ANT habit. The months after `decidedMonth` are checked to see whether the
+// charge really stopped (review.savings.ts). `monthlyCents` is what it cost per month when the user decided;
+// `recurrenceId` is the recurrence the suggestion came from, ended in the same step or not (no relation: deleting the
+// recurrence keeps the decision).
+model ReviewDecision {
+  id           String   @id @default(uuid()) @db.Uuid
+  householdId  String   @map("household_id") @db.Uuid
+  kind         String   @db.VarChar(16)
+  key          String   @db.VarChar(300)
+  label        String   @db.VarChar(200)
+  categoryName String?  @map("category_name") @db.VarChar(50)
+  decidedMonth String   @map("decided_month") @db.VarChar(7)
+  monthlyCents Int      @map("monthly_cents")
+  recurrenceId String?  @map("recurrence_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+
+  @@unique([householdId, kind, key])
+  @@map("review_decisions")
 }

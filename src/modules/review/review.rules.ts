@@ -93,6 +93,8 @@ export interface ReviewInput {
   candidates: readonly ReviewCandidate[];
   /** Categories whose budget in the reviewed month is measured by the own share. */
   ownShareCategories: ReadonlySet<string>;
+  /** Suggestions dismissed or decided ("Cancelei"), as `hiddenId(kind, key)`: they leave the list and the totals. */
+  hidden?: ReadonlySet<string>;
 }
 
 export interface Suggestion {
@@ -115,7 +117,14 @@ export interface ReviewResult {
   /** The reviewed month is the current one: its numbers are still growing. */
   partial: boolean;
   suggestions: Suggestion[];
+  /** How many suggestions of the month are hidden (dismissed or decided). */
+  hiddenCount: number;
   totals: { yearlyCents: number; oneOffCents: number };
+}
+
+/** Id of a suggestion across kinds (dismissals and decisions are stored by kind and key). */
+export function hiddenId(kind: string, key: string): string {
+  return `${kind}|${key}`;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -200,7 +209,7 @@ function increases(input: ReviewInput, spending: readonly ReviewRow[]): Suggesti
     if (diff < INCREASE_MIN_CENTS || c.cents < avg * (1 + INCREASE_MIN_RATIO)) continue;
     out.push({
       kind: 'INCREASE',
-      key: category,
+      key: `${category}@${input.month}`,
       label: category,
       categoryName: category,
       monthlyCents: diff,
@@ -355,18 +364,21 @@ export function buildReview(input: ReviewInput): ReviewResult {
   const antSuggestions = ants(groupByKey(antRows));
   const habits = new Set(antSuggestions.map((s) => s.key));
 
-  const suggestions = [
+  const all = [
     ...increases(input, spending),
     ...fixed(input),
     ...antSuggestions,
     ...duplicates(input, purchases, habits),
     ...newPlaces(input, spending, purchases),
   ].sort(compare);
+  const hidden = input.hidden ?? new Set<string>();
+  const suggestions = all.filter((s) => !hidden.has(hiddenId(s.kind, s.key)));
 
   return {
     month: input.month,
     partial: input.today.slice(0, 7) === input.month,
     suggestions,
+    hiddenCount: all.length - suggestions.length,
     totals: {
       yearlyCents: suggestions.reduce((sum, s) => sum + (s.yearlyCents ?? 0), 0),
       oneOffCents: suggestions.reduce((sum, s) => sum + (s.oneOffCents ?? 0), 0),

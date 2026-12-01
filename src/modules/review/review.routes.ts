@@ -1,26 +1,49 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../../shared/db/prisma.js';
 import { authMiddleware } from '../../shared/middleware/auth.middleware.js';
-import { ensurePersonalHousehold, requireHouseholdMember } from '../../shared/middleware/authorization.middleware.js';
+import { ensurePersonalHousehold, requireEditor, requireHouseholdMember } from '../../shared/middleware/authorization.middleware.js';
 import { COMPETENCE_MONTH_RE } from '../../shared/utils/competence.js';
-import { getReview } from './review.service.js';
+import { decide, dismiss, getReview, undecide, undismiss } from './review.service.js';
+
+const monthSchema = z.string().regex(COMPETENCE_MONTH_RE, 'Expected YYYY-MM');
 
 export const reviewQuerySchema = z.object({
   householdId: z.string().uuid().optional(),
-  month: z.string().regex(COMPETENCE_MONTH_RE, 'Expected YYYY-MM').optional(),
+  month: monthSchema.optional(),
 });
+
+/** A suggestion of review.rules.ts: its kind and key. */
+export const kindKeySchema = z.object({
+  householdId: z.string().uuid().optional(),
+  kind: z.enum(['INCREASE', 'FIXED', 'ANT', 'DUPLICATE', 'NEW']),
+  key: z.string().min(1).max(300),
+});
+
+export const decisionSchema = kindKeySchema.extend({
+  month: monthSchema,
+  endRecurrence: z.boolean().default(false),
+});
+
+const anyObject = { type: 'object', additionalProperties: true } as const;
+
+async function editorHousehold(request: FastifyRequest, householdId: string | undefined): Promise<string> {
+  const id = householdId || await ensurePersonalHousehold(request);
+  await requireEditor(request, id);
+  return id;
+}
 
 export async function reviewRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authMiddleware());
 
   /**
    * GET /review?month=YYYY-MM
-   * Spending review (P26): suggestions of where to cut, with what each one would save. Read only.
+   * Spending review (P26): suggestions of where to cut, with what each one would save, and the check of each
+   * "Cancelei". Dismissed and decided suggestions are left out. Read only.
    */
   app.get('/', {
     schema: {
-      description: 'Spending review: cut suggestions of a month (P26)',
+      description: 'Spending review: cut suggestions of a month and the check of each "Cancelei" (P26)',
       tags: ['Review'],
       security: [{ bearerAuth: [] }],
       querystring: {
@@ -31,13 +54,7 @@ export async function reviewRoutes(app: FastifyInstance) {
         },
       },
       response: {
-        200: {
-          type: 'object',
-          properties: {
-            success: { type: 'boolean' },
-            data: { type: 'object', additionalProperties: true },
-          },
-        },
+        200: { type: 'object', properties: { success: { type: 'boolean' }, data: anyObject } },
       },
     },
   }, async (request, reply) => {
@@ -46,5 +63,45 @@ export async function reviewRoutes(app: FastifyInstance) {
     await requireHouseholdMember(request, householdId);
     const data = await getReview(prisma, { householdId, month: query.month });
     return reply.send({ success: true, data });
+  });
+
+  /** POST /review/dismissals — hide a suggestion (EDITOR+). */
+  app.post('/dismissals', {
+    schema: { description: 'Dismiss a review suggestion (EDITOR+)', tags: ['Review'], security: [{ bearerAuth: [] }], body: anyObject },
+  }, async (request, reply) => {
+    const input = kindKeySchema.parse(request.body);
+    const householdId = await editorHousehold(request, input.householdId);
+    await dismiss(prisma, { householdId, kind: input.kind, key: input.key });
+    return reply.status(204).send();
+  });
+
+  /** DELETE /review/dismissals?kind=&key= — show a dismissed suggestion again (EDITOR+). */
+  app.delete('/dismissals', {
+    schema: { description: 'Undo a dismissal (EDITOR+)', tags: ['Review'], security: [{ bearerAuth: [] }], querystring: anyObject },
+  }, async (request, reply) => {
+    const input = kindKeySchema.parse(request.query);
+    const householdId = await editorHousehold(request, input.householdId);
+    await undismiss(prisma, { householdId, kind: input.kind, key: input.key });
+    return reply.status(204).send();
+  });
+
+  /** POST /review/decisions — "Cancelei" on a FIXED or ANT suggestion; optionally ends its recurrence (EDITOR+). */
+  app.post('/decisions', {
+    schema: { description: '"Cancelei" on a FIXED or ANT suggestion (EDITOR+)', tags: ['Review'], security: [{ bearerAuth: [] }], body: anyObject },
+  }, async (request, reply) => {
+    const input = decisionSchema.parse(request.body);
+    const householdId = await editorHousehold(request, input.householdId);
+    const data = await decide(prisma, { householdId, kind: input.kind, key: input.key, month: input.month, endRecurrence: input.endRecurrence });
+    return reply.send({ success: true, data });
+  });
+
+  /** DELETE /review/decisions?kind=&key= — undo a "Cancelei"; an ended recurrence stays ended (EDITOR+). */
+  app.delete('/decisions', {
+    schema: { description: 'Undo a "Cancelei" (EDITOR+)', tags: ['Review'], security: [{ bearerAuth: [] }], querystring: anyObject },
+  }, async (request, reply) => {
+    const input = kindKeySchema.parse(request.query);
+    const householdId = await editorHousehold(request, input.householdId);
+    await undecide(prisma, { householdId, kind: input.kind, key: input.key });
+    return reply.status(204).send();
   });
 }
