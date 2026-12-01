@@ -1,0 +1,387 @@
+import { describe, expect, it } from 'vitest';
+import {
+  ANT_MAX_CENTS,
+  ANT_MIN_COUNT,
+  ANT_MIN_TOTAL_CENTS,
+  DUPLICATE_MAX_DAYS,
+  DUPLICATE_MIN_CENTS,
+  INCREASE_MIN_CENTS,
+  INCREASE_MIN_RATIO,
+  NEW_MIN_CENTS,
+  buildReview,
+  type ReviewCandidate,
+  type ReviewInput,
+  type ReviewRecurrence,
+  type ReviewRow,
+} from './review.rules.js';
+
+// Every value below is invented.
+let seq = 0;
+function row(over: Partial<ReviewRow> & { date: string }): ReviewRow {
+  seq += 1;
+  return {
+    id: `t${seq}`,
+    type: 'EXPENSE',
+    isRefund: false,
+    accountId: 'acc-1',
+    description: 'Loja Exemplo',
+    categoryName: 'SHOPPING',
+    amountCents: 1000,
+    month: over.date.slice(0, 7),
+    paid: true,
+    installment: false,
+    invoicePayment: false,
+    hasPeople: false,
+    theirShare: null,
+    ...over,
+  };
+}
+
+function input(over: Partial<ReviewInput>): ReviewInput {
+  return {
+    month: '2026-11',
+    today: '2026-12-01',
+    rows: [],
+    recurrences: [],
+    candidates: [],
+    ownShareCategories: new Set(),
+    ...over,
+  };
+}
+
+const kinds = (review: ReturnType<typeof buildReview>, kind: string) => review.suggestions.filter((s) => s.kind === kind);
+
+describe('limits are the plan starting points (P26)', () => {
+  it('keeps the FinAssist numbers as named constants', () => {
+    expect(INCREASE_MIN_CENTS).toBe(5000);
+    expect(INCREASE_MIN_RATIO).toBe(0.2);
+    expect([ANT_MAX_CENTS, ANT_MIN_COUNT, ANT_MIN_TOTAL_CENTS]).toEqual([4000, 4, 8000]);
+    expect([DUPLICATE_MIN_CENTS, DUPLICATE_MAX_DAYS]).toEqual([500, 3]);
+    expect(NEW_MIN_CENTS).toBe(3000);
+  });
+});
+
+describe('INCREASE: a category well above its recent average', () => {
+  const history = (category: string, cents: number) => [
+    row({ date: '2026-08-10', categoryName: category, amountCents: cents, description: 'Mercado A' }),
+    row({ date: '2026-09-10', categoryName: category, amountCents: cents, description: 'Mercado A' }),
+    row({ date: '2026-10-10', categoryName: category, amountCents: cents, description: 'Mercado A' }),
+  ];
+
+  it('average 200 and 300 in the month: an increase of 100 a month, 1200 a year', () => {
+    const review = buildReview(input({
+      rows: [...history('GROCERIES', 20000), row({ date: '2026-11-10', categoryName: 'GROCERIES', amountCents: 30000, description: 'Mercado A' })],
+    }));
+    const [s] = kinds(review, 'INCREASE');
+    expect(s).toMatchObject({ key: 'GROCERIES', categoryName: 'GROCERIES', monthlyCents: 10000, yearlyCents: 120000, oneOffCents: null });
+    expect(s!.detail).toMatchObject({ baselineCents: 20000, currentCents: 30000, baselineMonths: ['2026-08', '2026-09', '2026-10'] });
+  });
+
+  it('230 over 200 is only 15%: no suggestion', () => {
+    const review = buildReview(input({
+      rows: [...history('GROCERIES', 20000), row({ date: '2026-11-10', categoryName: 'GROCERIES', amountCents: 23000 })],
+    }));
+    expect(kinds(review, 'INCREASE')).toEqual([]);
+  });
+
+  it('a big ratio on a small amount (20 to 60) is not enough: needs 50 reais of difference', () => {
+    const review = buildReview(input({
+      rows: [...history('PETS', 2000), row({ date: '2026-11-10', categoryName: 'PETS', amountCents: 6000 })],
+    }));
+    expect(kinds(review, 'INCREASE')).toEqual([]);
+  });
+
+  it('a month of the household with no spending in the category counts as zero in the average', () => {
+    const rows = [
+      row({ date: '2026-08-10', categoryName: 'GROCERIES', amountCents: 30000 }),
+      row({ date: '2026-09-10', categoryName: 'HEALTH', amountCents: 1000 }),
+      row({ date: '2026-10-10', categoryName: 'GROCERIES', amountCents: 30000 }),
+      row({ date: '2026-11-10', categoryName: 'GROCERIES', amountCents: 30000 }),
+    ];
+    const [s] = kinds(buildReview(input({ rows })), 'INCREASE');
+    expect(s).toMatchObject({ key: 'GROCERIES', monthlyCents: 10000 });
+  });
+
+  it('only months before the reviewed one, at most three, form the average', () => {
+    const rows = [
+      row({ date: '2026-07-10', categoryName: 'GROCERIES', amountCents: 90000 }),
+      ...history('GROCERIES', 20000),
+      row({ date: '2026-11-10', categoryName: 'GROCERIES', amountCents: 30000 }),
+      row({ date: '2026-12-01', categoryName: 'GROCERIES', amountCents: 90000 }),
+    ];
+    const [s] = kinds(buildReview(input({ rows })), 'INCREASE');
+    expect(s!.detail).toMatchObject({ baselineCents: 20000, currentCents: 30000 });
+  });
+
+  it('with no earlier month of data there is nothing to compare', () => {
+    const review = buildReview(input({ rows: [row({ date: '2026-11-10', categoryName: 'GROCERIES', amountCents: 90000 })] }));
+    expect(kinds(review, 'INCREASE')).toEqual([]);
+  });
+
+  it('a refund lowers the spending of its category, like the budget', () => {
+    const rows = [
+      ...history('GROCERIES', 20000),
+      row({ date: '2026-11-10', categoryName: 'GROCERIES', amountCents: 30000 }),
+      row({ date: '2026-11-12', categoryName: 'GROCERIES', amountCents: 6000, type: 'INCOME', isRefund: true }),
+    ];
+    expect(kinds(buildReview(input({ rows })), 'INCREASE')).toEqual([]);
+  });
+
+  it('the planning month (reference month) decides where a row counts, not its date', () => {
+    const rows = [
+      ...history('GROCERIES', 20000),
+      row({ date: '2026-11-10', categoryName: 'GROCERIES', amountCents: 20000 }),
+      row({ date: '2026-10-28', month: '2026-11', categoryName: 'GROCERIES', amountCents: 10000 }),
+    ];
+    const [s] = kinds(buildReview(input({ rows })), 'INCREASE');
+    expect(s!.detail).toMatchObject({ currentCents: 30000 });
+  });
+
+  it('a category measured by the own share (its budget) leaves out what other people owe', () => {
+    const shared = (date: string) =>
+      row({ date, categoryName: 'HOUSING', amountCents: 40000, theirShare: { theirCents: 20000, amountCents: 40000 } });
+    const rows = [shared('2026-08-05'), shared('2026-09-05'), shared('2026-10-05'), row({ date: '2026-11-05', categoryName: 'HOUSING', amountCents: 40000 })];
+    // Whole: 400 → 400, no increase. Own share: 200 → 400, increase of 200.
+    expect(kinds(buildReview(input({ rows })), 'INCREASE')).toEqual([]);
+    const [s] = kinds(buildReview(input({ rows, ownShareCategories: new Set(['HOUSING']) })), 'INCREASE');
+    expect(s).toMatchObject({ monthlyCents: 20000 });
+  });
+});
+
+describe('what never enters the review (same rule as the budget, minus the aportes)', () => {
+  it('transfers, aportes, card invoice payments and income are left out', () => {
+    const big = (over: Partial<ReviewRow> & { date: string }) => row({ amountCents: 90000, categoryName: 'OTHER_EXPENSES', ...over });
+    const rows = [
+      row({ date: '2026-10-10', categoryName: 'OTHER_EXPENSES', amountCents: 1000 }),
+      big({ date: '2026-11-03', type: 'TRANSFER', description: 'Aporte XP' }),
+      big({ date: '2026-11-04', invoicePayment: true, description: 'Pagamento fatura' }),
+      big({ date: '2026-11-05', type: 'INCOME', description: 'Salario' }),
+    ];
+    const review = buildReview(input({ rows }));
+    expect(review.suggestions).toEqual([]);
+  });
+});
+
+describe('FIXED: recurrences and detected monthly charges', () => {
+  const rec = (over: Partial<ReviewRecurrence>): ReviewRecurrence => ({
+    id: 'r1',
+    description: 'Streaming Exemplo',
+    categoryName: 'SUBSCRIPTIONS',
+    amountCents: 3990,
+    frequency: 'MONTHLY',
+    accountName: 'Banco A',
+    ...over,
+  });
+
+  it('a monthly subscription of 39.90 costs 478.80 a year', () => {
+    const [s] = kinds(buildReview(input({ recurrences: [rec({})] })), 'FIXED');
+    expect(s).toMatchObject({ key: 'streaming exemplo', label: 'Streaming Exemplo', monthlyCents: 3990, yearlyCents: 47880 });
+    expect(s!.detail).toMatchObject({ source: 'recurrence', recurrenceId: 'r1', frequency: 'MONTHLY' });
+  });
+
+  it('a yearly charge counts its twelfth per month', () => {
+    const [s] = kinds(buildReview(input({ recurrences: [rec({ frequency: 'YEARLY', amountCents: 120000 })] })), 'FIXED');
+    expect(s).toMatchObject({ monthlyCents: 10000, yearlyCents: 120000 });
+  });
+
+  it('a weekly charge counts 52 times a year', () => {
+    const [s] = kinds(buildReview(input({ recurrences: [rec({ frequency: 'WEEKLY', amountCents: 1000 })] })), 'FIXED');
+    expect(s).toMatchObject({ yearlyCents: 52000, monthlyCents: 4333 });
+  });
+
+  it('a detected charge (not registered) also shows, by its median', () => {
+    const cand: ReviewCandidate = {
+      key: 'academia exemplo',
+      description: 'Academia Exemplo',
+      categoryName: 'HEALTH',
+      medianCents: 9990,
+      accountName: 'Banco A',
+      monthsSeen: 5,
+      transactionIds: ['a', 'b'],
+    };
+    const [s] = kinds(buildReview(input({ candidates: [cand] })), 'FIXED');
+    expect(s).toMatchObject({ key: 'academia exemplo', monthlyCents: 9990, yearlyCents: 119880, transactionIds: ['a', 'b'] });
+    expect(s!.detail).toMatchObject({ source: 'detected', monthsSeen: 5 });
+  });
+
+  it('the same charge registered and detected shows once, as the recurrence', () => {
+    const cand: ReviewCandidate = {
+      key: 'streaming exemplo',
+      description: 'STREAMING EXEMPLO',
+      categoryName: 'SUBSCRIPTIONS',
+      medianCents: 3990,
+      accountName: 'Cartao',
+      monthsSeen: 4,
+      transactionIds: [],
+    };
+    const fixed = kinds(buildReview(input({ recurrences: [rec({})], candidates: [cand] })), 'FIXED');
+    expect(fixed).toHaveLength(1);
+    expect(fixed[0]!.detail).toMatchObject({ source: 'recurrence' });
+  });
+});
+
+describe('ANT: many small purchases in the same place', () => {
+  const bakery = (date: string, cents = 1200, over: Partial<ReviewRow> = {}) =>
+    row({ date, amountCents: cents, description: `Padaria Exemplo ${date.slice(8)}/11`, categoryName: 'FOOD', ...over });
+
+  it('five purchases of 12 at the same bakery: 60 in the month, 30 a month to save', () => {
+    const rows = ['2026-11-02', '2026-11-05', '2026-11-09', '2026-11-12', '2026-11-20'].map((d) => bakery(d));
+    const [s] = kinds(buildReview(input({ rows })), 'ANT');
+    // 5 x 12 = 60 is below the 80 minimum: nothing
+    expect(s).toBeUndefined();
+    const more = ['2026-11-02', '2026-11-05', '2026-11-09', '2026-11-12', '2026-11-20'].map((d) => bakery(d, 1800));
+    const [t] = kinds(buildReview(input({ rows: more })), 'ANT');
+    expect(t).toMatchObject({ key: 'padaria exemplo', monthlyCents: 4500, yearlyCents: 54000, categoryName: 'FOOD' });
+    expect(t!.transactionIds).toHaveLength(5);
+    expect(t!.detail).toMatchObject({ count: 5, totalCents: 9000 });
+  });
+
+  it('three purchases are not enough, whatever the total', () => {
+    const rows = ['2026-11-02', '2026-11-05', '2026-11-09'].map((d) => bakery(d, 3900));
+    expect(kinds(buildReview(input({ rows })), 'ANT')).toEqual([]);
+  });
+
+  it('a purchase above 40 is not a small one', () => {
+    const rows = ['2026-11-02', '2026-11-05', '2026-11-09', '2026-11-12'].map((d) => bakery(d, 4100));
+    expect(kinds(buildReview(input({ rows })), 'ANT')).toEqual([]);
+  });
+
+  it('rows with a person (P19 shares) and installments are left out', () => {
+    const rows = [
+      bakery('2026-11-02', 2500),
+      bakery('2026-11-05', 2500),
+      bakery('2026-11-09', 2500),
+      bakery('2026-11-12', 2500, { hasPeople: true }),
+      bakery('2026-11-13', 2500, { installment: true }),
+    ];
+    expect(kinds(buildReview(input({ rows })), 'ANT')).toEqual([]);
+  });
+
+  it('only purchases of the reviewed month count', () => {
+    const rows = [bakery('2026-10-28', 2500), bakery('2026-11-02', 2500), bakery('2026-11-05', 2500), bakery('2026-11-09', 2500)];
+    expect(kinds(buildReview(input({ rows })), 'ANT')).toEqual([]);
+  });
+});
+
+describe('DUPLICATE: same amount, same place, within three days', () => {
+  const market = (date: string, over: Partial<ReviewRow> = {}) =>
+    row({ date, amountCents: 5730, description: 'Mercado Exemplo', categoryName: 'GROCERIES', ...over });
+
+  it('two of 57.30 two days apart: a possible duplicate of 57.30, not annualized', () => {
+    const a = market('2026-11-10');
+    const b = market('2026-11-12');
+    const [s] = kinds(buildReview(input({ rows: [a, b] })), 'DUPLICATE');
+    expect(s).toMatchObject({ oneOffCents: 5730, monthlyCents: null, yearlyCents: null, transactionIds: [a.id, b.id] });
+    expect(s!.key).toBe([a.id, b.id].sort().join('+'));
+  });
+
+  it('five days apart: nothing', () => {
+    expect(kinds(buildReview(input({ rows: [market('2026-11-10'), market('2026-11-15')] })), 'DUPLICATE')).toEqual([]);
+  });
+
+  it('different amounts or different places: nothing', () => {
+    const rows = [market('2026-11-10'), market('2026-11-11', { amountCents: 5731 }), market('2026-11-11', { description: 'Outro Lugar' })];
+    expect(kinds(buildReview(input({ rows })), 'DUPLICATE')).toEqual([]);
+  });
+
+  it('below 5 reais: nothing', () => {
+    expect(kinds(buildReview(input({ rows: [market('2026-11-10', { amountCents: 450 }), market('2026-11-10', { amountCents: 450 })] })), 'DUPLICATE')).toEqual([]);
+  });
+
+  it('a pending row (a recurrence occurrence) and the paid capture of the same bill are a duplicate too', () => {
+    const rows = [market('2026-11-10', { paid: false }), market('2026-11-11')];
+    expect(kinds(buildReview(input({ rows })), 'DUPLICATE')).toHaveLength(1);
+  });
+
+  it('three equal rows in a row are one suggestion of two extra charges', () => {
+    const rows = [market('2026-11-10'), market('2026-11-11'), market('2026-11-13')];
+    const dup = kinds(buildReview(input({ rows })), 'DUPLICATE');
+    expect(dup).toHaveLength(1);
+    expect(dup[0]).toMatchObject({ oneOffCents: 11460 });
+    expect(dup[0]!.transactionIds).toHaveLength(3);
+  });
+
+  it('a pair across the month turn belongs to the month of its last row', () => {
+    const rows = [market('2026-10-31'), market('2026-11-01')];
+    expect(kinds(buildReview(input({ rows })), 'DUPLICATE')).toHaveLength(1);
+    expect(kinds(buildReview(input({ rows, month: '2026-10' })), 'DUPLICATE')).toEqual([]);
+  });
+
+  it('a place that is already an ANT habit (same price, many times) is not a duplicate', () => {
+    const coffee = (date: string) => row({ date, amountCents: 2000, description: 'Cafe Exemplo', categoryName: 'FOOD' });
+    const rows = ['2026-11-02', '2026-11-03', '2026-11-05', '2026-11-06', '2026-11-09'].map(coffee);
+    const review = buildReview(input({ rows }));
+    expect(kinds(review, 'ANT')).toHaveLength(1);
+    expect(kinds(review, 'DUPLICATE')).toEqual([]);
+  });
+
+  it('installments are left out (same value every month is expected)', () => {
+    const rows = [market('2026-11-10', { installment: true }), market('2026-11-11', { installment: true })];
+    expect(kinds(buildReview(input({ rows })), 'DUPLICATE')).toEqual([]);
+  });
+});
+
+describe('NEW: a place seen for the first time', () => {
+  const old = [
+    row({ date: '2026-09-10', description: 'Loja Antiga', amountCents: 1000 }),
+    row({ date: '2026-10-10', description: 'Loja Antiga', amountCents: 1000 }),
+  ];
+
+  it('a new place of 45 in the month, with two earlier months of data', () => {
+    const fresh = row({ date: '2026-11-08', description: 'Loja Nova 123', amountCents: 4500, categoryName: 'SHOPPING' });
+    const [s] = kinds(buildReview(input({ rows: [...old, fresh] })), 'NEW');
+    expect(s).toMatchObject({ key: 'loja nova', oneOffCents: 4500, monthlyCents: null, transactionIds: [fresh.id] });
+  });
+
+  it('below 30 reais: nothing', () => {
+    const rows = [...old, row({ date: '2026-11-08', description: 'Loja Nova', amountCents: 2900 })];
+    expect(kinds(buildReview(input({ rows })), 'NEW')).toEqual([]);
+  });
+
+  it('seen in an earlier month: not new', () => {
+    const rows = [...old, row({ date: '2026-11-08', description: 'Loja Antiga', amountCents: 9000 })];
+    expect(kinds(buildReview(input({ rows })), 'NEW')).toEqual([]);
+  });
+
+  it('with only one earlier month of data everything would look new: nothing', () => {
+    const rows = [old[1]!, row({ date: '2026-11-08', description: 'Loja Nova', amountCents: 9000 })];
+    expect(kinds(buildReview(input({ rows })), 'NEW')).toEqual([]);
+  });
+
+  it('installments are not a new habit', () => {
+    const rows = [...old, row({ date: '2026-11-08', description: 'Loja Nova 1/10', amountCents: 9000, installment: true })];
+    expect(kinds(buildReview(input({ rows })), 'NEW')).toEqual([]);
+  });
+});
+
+describe('the review of a month', () => {
+  it('the current month is partial; a closed one is not', () => {
+    expect(buildReview(input({ month: '2026-12', today: '2026-12-10' })).partial).toBe(true);
+    expect(buildReview(input({ month: '2026-11', today: '2026-12-10' })).partial).toBe(false);
+  });
+
+  it('totals: what can be saved per year (recurring kinds) and the one-off amounts apart', () => {
+    const rows = [
+      // 120 a month in the category before: 114.60 in November is no increase
+      row({ date: '2026-09-10', description: 'Loja Antiga', amountCents: 12000 }),
+      row({ date: '2026-10-10', description: 'Loja Antiga', amountCents: 12000 }),
+      row({ date: '2026-11-10', description: 'Mercado Exemplo', amountCents: 5730 }),
+      row({ date: '2026-11-11', description: 'Mercado Exemplo', amountCents: 5730 }),
+    ];
+    const recurrences: ReviewRecurrence[] = [
+      { id: 'r1', description: 'Streaming', categoryName: 'SUBSCRIPTIONS', amountCents: 1000, frequency: 'MONTHLY', accountName: 'A' },
+    ];
+    const review = buildReview(input({ rows, recurrences }));
+    // FIXED 120/year; DUPLICATE 57.30 one-off; NEW "mercado exemplo" (two rows of 57.30 = 114.60) one-off
+    expect(review.totals).toEqual({ yearlyCents: 12000, oneOffCents: 5730 + 11460 });
+  });
+
+  it('suggestions come ordered by kind and then by the biggest saving', () => {
+    const recurrences: ReviewRecurrence[] = [
+      { id: 'r1', description: 'Barata', categoryName: 'SUBSCRIPTIONS', amountCents: 1000, frequency: 'MONTHLY', accountName: 'A' },
+      { id: 'r2', description: 'Cara', categoryName: 'SUBSCRIPTIONS', amountCents: 5000, frequency: 'MONTHLY', accountName: 'A' },
+    ];
+    const review = buildReview(input({ recurrences }));
+    expect(review.suggestions.map((s) => s.label)).toEqual(['Cara', 'Barata']);
+  });
+});

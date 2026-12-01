@@ -42,7 +42,7 @@ function localDay(now: Date): string {
 }
 
 /** Everything the detector needs, read from the household in three queries. */
-async function runDetection(
+export async function runDetection(
   client: DetectClient,
   householdId: string,
   minMonths: number,
