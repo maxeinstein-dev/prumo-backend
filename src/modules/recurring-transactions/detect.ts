@@ -134,7 +134,7 @@ export function monthKeyOfIndex(index: number): string {
 
 const INSTALLMENT_TOKEN = /(^|\s)(\d{1,2})\s*\/\s*(\d{1,2})(?=\s|$|\+)/;
 
-function isInstallment(tx: DetectTransaction): boolean {
+export function isInstallment(tx: Pick<DetectTransaction, 'installmentId' | 'installmentNumber' | 'totalInstallments' | 'description'>): boolean {
   if (tx.installmentId || tx.installmentNumber || tx.totalInstallments) return true;
   const match = INSTALLMENT_TOKEN.exec(normalizeLabel(tx.description ?? ''));
   if (!match) return false;

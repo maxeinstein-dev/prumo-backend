@@ -33,6 +33,7 @@ import { dashboardRoutes } from './modules/dashboard/index.js';
 import { deviceRoutes } from './modules/devices/index.js';
 import { captureRoutes } from './modules/captures/index.js';
 import { openFinanceRoutes } from './modules/open-finance/index.js';
+import { reviewRoutes } from './modules/review/index.js';
 import { buildCommit } from './shared/utils/buildInfo.js';
 import { registerDbHealthRoute } from './shared/health/db-health.js';
 import { checkCorsOrigin } from './shared/utils/cors-origin.js';
@@ -318,6 +319,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(deviceRoutes, { prefix: '/devices' });
   await app.register(captureRoutes, { prefix: '/captures' });
   await app.register(openFinanceRoutes, { prefix: '/open-finance' });
+  await app.register(reviewRoutes, { prefix: '/review' });
 
   return app;
 }
