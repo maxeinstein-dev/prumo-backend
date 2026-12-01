@@ -116,3 +116,21 @@ describe('checkDecisions: did the charge really stop after "Cancelei"?', () => {
     expect(checkDecisions([d], rows, '2026-12-05')[0]).toMatchObject({ status: 'RETURNED', returnedMonth: '2026-10' });
   });
 });
+
+describe('checkDecisions with the recurrence of the decision', () => {
+  it('rows of ANOTHER recurrence with the same description do not count; unlinked ones (the bank) do', () => {
+    const d = decision({ key: 'streaming exemplo#r2', recurrenceId: 'r2' });
+    const other = [row('2026-10-10', 4000, { recurringTransactionId: 'r1' })];
+    expect(checkDecisions([d], other, '2026-12-05')[0]).toMatchObject({ status: 'CONFIRMED', confirmedMonths: 3 });
+    const bank = [row('2026-10-10', 4000, { recurringTransactionId: null })];
+    expect(checkDecisions([d], bank, '2026-12-05')[0]).toMatchObject({ status: 'RETURNED' });
+    const own = [row('2026-10-10', 4000, { recurringTransactionId: 'r2' })];
+    expect(checkDecisions([d], own, '2026-12-05')[0]).toMatchObject({ status: 'RETURNED' });
+  });
+
+  it('an ANT habit only comes back with small purchases: one big purchase there is not the habit', () => {
+    const d = decision({ kind: 'ANT', key: 'padaria exemplo', monthlyCents: 8000 });
+    const rows = [row('2026-10-03', 10000, { description: 'Padaria Exemplo' })];
+    expect(checkDecisions([d], rows, '2026-12-05')[0]).toMatchObject({ status: 'CONFIRMED' });
+  });
+});

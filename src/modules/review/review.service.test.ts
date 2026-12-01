@@ -207,16 +207,45 @@ describe('dismissals and decisions', () => {
     expect(raw.recurringTransaction.updateMany).toHaveBeenCalledWith({ where: { id: 'r1', householdId: HH }, data: { isActive: false } });
     expect(raw.reviewDecision.upsert).toHaveBeenCalledWith(expect.objectContaining({
       where: { householdId_kind_key: { householdId: HH, kind: 'FIXED', key: 'streaming' } },
-      create: expect.objectContaining({ householdId: HH, label: 'Streaming', categoryName: 'SUBSCRIPTIONS', decidedMonth: '2026-11', monthlyCents: 4000, recurrenceId: 'r1' }),
+      create: expect.objectContaining({ householdId: HH, label: 'Streaming', categoryName: 'SUBSCRIPTIONS', decidedMonth: '2026-12', monthlyCents: 4000, recurrenceId: 'r1' }),
     }));
-    expect(saved).toMatchObject({ kind: 'FIXED', key: 'streaming', status: 'PENDING' });
+    expect(saved).toMatchObject({ kind: 'FIXED', key: 'streaming', status: 'PENDING', endedRecurrence: true });
   });
 
-  it('Cancelei without ending keeps the recurrence', async () => {
+  it('Cancelei without ending keeps the recurrence, but still remembers which one it was (for the check)', async () => {
     const { db, raw } = fakeDb({ recurrences: [streaming()] });
-    await decide(db, { householdId: HH, kind: 'FIXED', key: 'streaming', month: '2026-11', endRecurrence: false }, NOW);
+    const saved = await decide(db, { householdId: HH, kind: 'FIXED', key: 'streaming', month: '2026-11', endRecurrence: false }, NOW);
     expect(raw.recurringTransaction.updateMany).not.toHaveBeenCalled();
-    expect(raw.reviewDecision.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({ recurrenceId: null }) }));
+    expect(raw.reviewDecision.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({ recurrenceId: 'r1' }) }));
+    expect(saved).toMatchObject({ endedRecurrence: false });
+  });
+
+  it('the decided month is the current one, whatever month was reviewed: an old month cannot inflate the saving', async () => {
+    const { db, raw } = fakeDb({ recurrences: [streaming()] });
+    await decide(db, { householdId: HH, kind: 'FIXED', key: 'streaming', month: '2026-01', endRecurrence: false }, NOW);
+    expect(raw.reviewDecision.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({ decidedMonth: '2026-12' }) }));
+  });
+
+  it('a future month or one older than 12 months is refused', async () => {
+    const { db, raw } = fakeDb({ recurrences: [streaming()] });
+    await expect(decide(db, { householdId: HH, kind: 'FIXED', key: 'streaming', month: '2027-01', endRecurrence: false }, NOW)).rejects.toMatchObject({ statusCode: 400 });
+    await expect(decide(db, { householdId: HH, kind: 'FIXED', key: 'streaming', month: '2025-11', endRecurrence: false }, NOW)).rejects.toMatchObject({ statusCode: 400 });
+    expect(raw.reviewDecision.upsert).not.toHaveBeenCalled();
+  });
+
+  it('a second Cancelei on the same suggestion changes nothing and answers the stored decision', async () => {
+    const stored = { kind: 'FIXED', key: 'streaming', label: 'Streaming', categoryName: 'SUBSCRIPTIONS', decidedMonth: '2026-09', monthlyCents: 4000, recurrenceId: 'r1' };
+    const { db, raw } = fakeDb({ recurrences: [], decisions: [stored] });
+    const saved = await decide(db, { householdId: HH, kind: 'FIXED', key: 'streaming', month: '2026-12', endRecurrence: true }, NOW);
+    expect(raw.reviewDecision.upsert).not.toHaveBeenCalled();
+    expect(raw.recurringTransaction.updateMany).not.toHaveBeenCalled();
+    expect(saved).toMatchObject({ decidedMonth: '2026-09', status: 'CONFIRMED', confirmedMonths: 2, endedRecurrence: false });
+  });
+
+  it('a suggestion that costs nothing cannot be cancelled', async () => {
+    const { db, raw } = fakeDb({ recurrences: [streaming({ amount: dec(0) })] });
+    await expect(decide(db, { householdId: HH, kind: 'FIXED', key: 'streaming', month: '2026-12', endRecurrence: false }, NOW)).rejects.toMatchObject({ statusCode: 400 });
+    expect(raw.reviewDecision.upsert).not.toHaveBeenCalled();
   });
 
   it('Cancelei on an ANT habit stores the month total there as the monthly cost', async () => {

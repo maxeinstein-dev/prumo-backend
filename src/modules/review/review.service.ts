@@ -205,47 +205,66 @@ export async function undismiss(db: ReviewDb, { householdId, kind, key }: KindKe
   await db.reviewDismissal.deleteMany({ where: { householdId, kind, key } });
 }
 
+/** How far back the reviewed month of a "Cancelei" may be. */
+export const DECIDE_MAX_MONTHS_BACK = 12;
+
 /**
- * "Cancelei" on a FIXED or ANT suggestion of `month`. The numbers come from the suggestion the server computes (never
- * from the request). With `endRecurrence`, a suggestion that comes from a registered recurrence also ends it in the
- * same transaction; otherwise the recurrence job would keep generating the charge.
+ * "Cancelei" on a FIXED or ANT suggestion of `month` (the reviewed month: up to 12 months back, never in the future).
+ * The numbers come from the suggestion the server computes, never from the request, and the decision counts from the
+ * CURRENT month (when the user decided): an old reviewed month cannot add saved months that never happened. A second
+ * call on the same suggestion changes nothing and answers the stored decision. With `endRecurrence`, a suggestion that
+ * comes from a registered recurrence also ends it in the same transaction; otherwise the recurrence job would keep
+ * generating the charge. The recurrence is remembered either way, so the check ignores other charges with its name.
  */
 export async function decide(
   db: ReviewDb,
   input: KindKey & { month: string; endRecurrence: boolean },
   now: Date = new Date(),
-): Promise<DecisionCheck> {
+): Promise<DecisionCheck & { endedRecurrence: boolean }> {
   const { householdId, kind, key, month } = input;
   if (!DECIDABLE_KINDS.includes(kind)) throw new BadRequestError('Only FIXED and ANT suggestions can be marked as cancelled');
+  const currentMonth = localDay(now).slice(0, 7);
+  if (month > currentMonth || month < addMonths(currentMonth, -DECIDE_MAX_MONTHS_BACK)) {
+    throw new BadRequestError(`The reviewed month must be between ${addMonths(currentMonth, -DECIDE_MAX_MONTHS_BACK)} and ${currentMonth}`);
+  }
 
   const c = await collect(db, householdId, month, now, false);
+  const stored = c.decisions.find((d) => d.kind === kind && d.key === key);
+  if (stored) {
+    const [check] = checkDecisions([stored], c.allRows, c.today);
+    return { ...check!, endedRecurrence: false };
+  }
+
   const suggestion: Suggestion | undefined = buildReview(c.input).suggestions.find((s) => s.kind === kind && s.key === key);
   if (!suggestion) throw new NotFoundError('Review suggestion');
 
   const detail = suggestion.detail as { source?: string; recurrenceId?: string; totalCents?: number };
   const monthlyCents = kind === 'ANT' ? detail.totalCents ?? 0 : suggestion.monthlyCents ?? 0;
-  const recurrenceId = input.endRecurrence && detail.source === 'recurrence' && detail.recurrenceId ? detail.recurrenceId : null;
+  if (monthlyCents <= 0) throw new BadRequestError('This suggestion costs nothing: there is nothing to cancel');
+  const recurrenceId = detail.source === 'recurrence' && detail.recurrenceId ? detail.recurrenceId : null;
+  const endRecurrence = input.endRecurrence && recurrenceId !== null;
   const data = {
     label: suggestion.label.slice(0, 200),
     categoryName: suggestion.categoryName,
-    decidedMonth: month,
+    decidedMonth: currentMonth,
     monthlyCents,
     recurrenceId,
   };
 
   await db.$transaction(async (tx) => {
-    if (recurrenceId) {
-      await tx.recurringTransaction.updateMany({ where: { id: recurrenceId, householdId }, data: { isActive: false } });
+    if (endRecurrence) {
+      await tx.recurringTransaction.updateMany({ where: { id: recurrenceId!, householdId }, data: { isActive: false } });
     }
+    // Two simultaneous clicks: the second upsert finds the first row and leaves it as it is
     await tx.reviewDecision.upsert({
       where: { householdId_kind_key: { householdId, kind, key } },
       create: { householdId, kind, key, ...data },
-      update: data,
+      update: {},
     });
   });
 
   const [check] = checkDecisions([{ kind, key, ...data }], c.allRows, c.today);
-  return check!;
+  return { ...check!, endedRecurrence: endRecurrence };
 }
 
 /** Undo a "Cancelei". A recurrence it ended stays ended (the user reactivates it in Recorrências if needed). */

@@ -1374,7 +1374,8 @@ model ReviewDismissal {
 
 // P26 L2: "Cancelei" on a FIXED charge or an ANT habit. The months after `decidedMonth` are checked to see whether the
 // charge really stopped (review.savings.ts). `monthlyCents` is what it cost per month when the user decided;
-// `recurrenceId` is the recurrence ended in the same step (no relation: deleting the recurrence keeps the decision).
+// `recurrenceId` is the recurrence the suggestion came from, ended in the same step or not (no relation: deleting the
+// recurrence keeps the decision).
 model ReviewDecision {
   id           String   @id @default(uuid()) @db.Uuid
   householdId  String   @map("household_id") @db.Uuid

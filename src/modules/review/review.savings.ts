@@ -11,6 +11,7 @@
  */
 import { normalizeDescription } from '../recurring-transactions/detect.js';
 import { addMonths } from '../../shared/utils/competence.js';
+import { ANT_MAX_CENTS } from './review.rules.js';
 
 export type DecisionStatus = 'PENDING' | 'CONFIRMED' | 'RETURNED';
 
@@ -24,7 +25,7 @@ export interface SavingsDecision {
   decidedMonth: string;
   /** What the charge cost per month when the user decided (FIXED: its monthly amount; ANT: the month's total there). */
   monthlyCents: number;
-  /** Recurrence the decision ended, when it did. */
+  /** Recurrence the suggestion came from (ended or not): rows of other recurrences never count. */
   recurrenceId: string | null;
 }
 
@@ -57,14 +58,21 @@ export interface DecisionCheck extends SavingsDecision {
   months: MonthCheck[];
 }
 
-/** Does the row belong to the charge of this decision key? */
-function matcher(key: string): (r: SavingsRow) => boolean {
-  if (key.startsWith('rec:')) {
-    const id = key.slice(4);
+/**
+ * Does the row belong to the charge of this decision? Same normalized description; for a decision on a recurrence, a
+ * row linked to ANOTHER recurrence (a second charge with the same name, in another account) is not this charge, while
+ * an unlinked one (the bank, a capture) is. An ANT habit is made of small purchases only.
+ */
+function matcher(d: SavingsDecision): (r: SavingsRow) => boolean {
+  if (d.key.startsWith('rec:')) {
+    const id = d.key.slice(4);
     return (r) => r.recurringTransactionId === id;
   }
-  const base = key.includes('#') ? key.slice(0, key.lastIndexOf('#')) : key;
-  return (r) => normalizeDescription(r.description) === base;
+  const base = d.key.includes('#') ? d.key.slice(0, d.key.lastIndexOf('#')) : d.key;
+  const sameRecurrence = (r: SavingsRow) =>
+    !d.recurrenceId || r.recurringTransactionId === null || r.recurringTransactionId === d.recurrenceId;
+  const size = (r: SavingsRow) => d.kind !== 'ANT' || r.amountCents <= ANT_MAX_CENTS;
+  return (r) => normalizeDescription(r.description) === base && sameRecurrence(r) && size(r);
 }
 
 export function checkDecisions(decisions: readonly SavingsDecision[], rows: readonly SavingsRow[], today: string): DecisionCheck[] {
@@ -72,7 +80,7 @@ export function checkDecisions(decisions: readonly SavingsDecision[], rows: read
   const paid = rows.filter((r) => r.type === 'EXPENSE' && r.paid && !r.invoicePayment);
 
   return decisions.map((d) => {
-    const matches = matcher(d.key);
+    const matches = matcher(d);
     const spentByMonth = new Map<string, number>();
     for (const r of paid) {
       if (r.month <= d.decidedMonth || !matches(r)) continue;
