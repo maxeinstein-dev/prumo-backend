@@ -84,6 +84,13 @@ describe('INCREASE: a category well above its recent average', () => {
     expect(kinds(review, 'INCREASE')).toEqual([]);
   });
 
+  it('a big amount with a small ratio (1000 to 1100, 10%) is not enough: needs 20%', () => {
+    const review = buildReview(input({
+      rows: [...history('HOUSING', 100000), row({ date: '2026-11-10', categoryName: 'HOUSING', amountCents: 110000 })],
+    }));
+    expect(kinds(review, 'INCREASE')).toEqual([]);
+  });
+
   it('a big ratio on a small amount (20 to 60) is not enough: needs 50 reais of difference', () => {
     const review = buildReview(input({
       rows: [...history('PETS', 2000), row({ date: '2026-11-10', categoryName: 'PETS', amountCents: 6000 })],
