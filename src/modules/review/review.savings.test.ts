@@ -67,6 +67,11 @@ describe('checkDecisions: did the charge really stop after "Cancelei"?', () => {
     expect(back[0]).toMatchObject({ status: 'RETURNED', returnedMonth: '2026-12' });
   });
 
+  it('the charge of the decided month itself (the one that led to "Cancelei") is not a return', () => {
+    const [d] = checkDecisions([decision({ decidedMonth: '2026-12' })], [row('2026-12-02', 4000)], '2026-12-20');
+    expect(d).toMatchObject({ status: 'PENDING', returnedMonth: null });
+  });
+
   it('pending rows (a recurrence still generating) do not count as the charge coming back', () => {
     const rows = [row('2026-10-10', 4000, { paid: false })];
     expect(checkDecisions([decision()], rows, '2026-12-05')[0]).toMatchObject({ status: 'CONFIRMED', confirmedMonths: 3 });
