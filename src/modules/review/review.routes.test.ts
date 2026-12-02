@@ -177,6 +177,10 @@ describe('review writes (dismiss, Cancelei)', () => {
     expect(m.member).toHaveBeenCalledWith(expect.anything(), HH);
     expect(m.editor).not.toHaveBeenCalled();
     expect(m.reduce).toHaveBeenCalledWith(expect.anything(), { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10, dryRun: true });
+    m.reduce.mockClear();
+    const empty = await app.inject({ method: 'GET', url: `/review/reductions?householdId=${HH}&categoryName=FOOD&month=2026-11&percent=`, headers: AUTH });
+    expect(empty.statusCode).toBe(400);
+    expect(m.reduce).not.toHaveBeenCalled();
   });
 
   it('reduce: percent from 0 to 90 in whole numbers, a valid month and a category; a viewer gets 403', async () => {

@@ -330,6 +330,34 @@ describe('reduceCategory (L4): a budget with a starting point', () => {
     expect(none).toMatchObject({ currentLimitCents: null, higherThanCurrent: false });
   });
 
+  it('a budget of the category already set for a LATER month would take over again: the preview says when, saving refuses', async () => {
+    const budgets = [{ id: 'b-future', categoryName: 'FOOD', type: 'EXPENSE', measure: 'WHOLE', month: utc('2027-02-01'), endMonth: null, monthlyLimit: dec(800) }];
+    const { db, raw } = fakeDb({ transactions: food(), budgets });
+    const preview = await reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10, dryRun: true }, NOW);
+    expect(preview).toMatchObject({ laterBudgetMonth: '2027-02' });
+    await expect(reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10, confirmHigher: true }, NOW)).rejects.toThrow(/2027-02/);
+    expect(raw.budget.upsert).not.toHaveBeenCalled();
+    const none = await reduceCategory(fakeDb({ transactions: food() }).db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10, dryRun: true }, NOW);
+    expect(none).toMatchObject({ laterBudgetMonth: null });
+  });
+
+  it('the average is measured like the budget in force TODAY, even when the reviewed month had another measure', async () => {
+    // FOOD measured by the whole amount until November, by the own share from December on; R$ 50 of each R$ 200 is owed back
+    const rows = [
+      tx({ id: 'f1', date: '2026-08-10', categoryName: 'FOOD', amount: dec(-200), _count: { shares: 1 } }),
+      tx({ id: 'f2', date: '2026-09-10', categoryName: 'FOOD', amount: dec(-200), _count: { shares: 1 } }),
+      tx({ id: 'f3', date: '2026-10-10', categoryName: 'FOOD', amount: dec(-200), _count: { shares: 1 } }),
+    ];
+    const shares = ['f1', 'f2', 'f3'].map((id) => ({ transactionId: id, amount: dec(50), transaction: { amount: dec(-200), categoryName: 'FOOD', isRefund: false } }));
+    const budgets = [
+      { id: 'b-1', categoryName: 'FOOD', type: 'EXPENSE', measure: 'WHOLE', month: utc('2026-01-01'), endMonth: null, monthlyLimit: dec(900) },
+      { id: 'b-2', categoryName: 'FOOD', type: 'EXPENSE', measure: 'OWN_SHARE', month: utc('2026-12-01'), endMonth: null, monthlyLimit: dec(900) },
+    ];
+    const { db } = fakeDb({ transactions: rows, shares, budgets });
+    const preview = await reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 0, dryRun: true }, NOW);
+    expect(preview.baselineCents).toBe(15000);
+  });
+
   it('refuses a category with no spending before the reviewed month, an income category, the general budget and a month out of range', async () => {
     const { db } = fakeDb({ transactions: food(), customCategories: [{ id: 'cat-income', type: 'INCOME' }] });
     await expect(reduceCategory(db, { householdId: HH, categoryName: 'SHOPPING', month: '2026-11', percent: 10 }, NOW)).rejects.toThrow(/no spending/i);

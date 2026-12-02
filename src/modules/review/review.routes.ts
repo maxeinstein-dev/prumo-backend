@@ -37,7 +37,9 @@ export const reductionSchema = z.object({
 });
 
 /** The preview of a reduction: the same fields in the query string. */
-export const reductionPreviewSchema = reductionSchema.omit({ confirmHigher: true }).extend({ percent: z.coerce.number().int().min(0).max(90) });
+export const reductionPreviewSchema = reductionSchema.omit({ confirmHigher: true }).extend({
+  percent: z.string().regex(/^\d{1,2}$/, 'Expected a whole percent').transform(Number).pipe(z.number().int().min(0).max(90)),
+});
 
 const anyObject = { type: 'object', additionalProperties: true } as const;
 

@@ -162,6 +162,12 @@ export async function updateBudget(budgetId: string, input: UpdateBudgetInput) {
     updateData.month = budgetMonthStart(input.month);
   }
 
+  // P26 L4: the average a reduced budget started from no longer matches a budget measured another way or holding from
+  // another month. A new limit keeps it (the average is still the one it was).
+  if (input.measure !== undefined || input.month) {
+    updateData.referenceAmount = null;
+  }
+
   // End month: the last month in force; never before the budget's own first month
   if (input.endMonth !== undefined) {
     updateData.endMonth = input.endMonth ? budgetMonthStart(input.endMonth) : null;

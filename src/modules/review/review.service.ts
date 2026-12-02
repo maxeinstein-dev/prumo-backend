@@ -289,6 +289,8 @@ export interface Reduction {
   currentLimitCents: number | null;
   /** The new limit is above the one in force: "reduce" would raise it (allowed only with `confirmHigher`). */
   higherThanCurrent: boolean;
+  /** A budget of the category already set to start in a later month ('YYYY-MM'): it would take over from then on. */
+  laterBudgetMonth: string | null;
   /** null on a preview (dryRun). */
   budgetId: string | null;
 }
@@ -302,7 +304,9 @@ export interface Reduction {
  * is kept. The INCREASE suggestion of that category and month is hidden in the same transaction.
  *
  * A budget in force with a LOWER limit is never raised silently: without `confirmHigher` the call is refused, and the
- * preview (`dryRun`, nothing written) tells the screen so it can warn before asking.
+ * preview (`dryRun`, nothing written) tells the screen so it can warn before asking. A budget of the category already
+ * set for a LATER month would take over again from then on, so saving is refused and the preview says when.
+ * The average is measured like the budget in force TODAY (the one being replaced), not like the reviewed month's.
  */
 export async function reduceCategory(
   db: ReviewDb,
@@ -318,19 +322,30 @@ export async function reduceCategory(
     throw new BadRequestError('Only an expense category can be reduced');
   }
 
+  const budgets = await db.budget.findMany({ where: { householdId } });
+  const inForceNow = pickEffectiveBudgets(budgets, currentMonth).filter((b) => b.type === 'EXPENSE');
+  const inForce = inForceNow.find((b) => b.categoryName === categoryName);
+  const ownShareNow = new Set(inForceNow.filter((b) => b.measure === 'OWN_SHARE').map((b) => b.categoryName));
+  const laterBudgetMonth =
+    budgets
+      .filter((b) => b.categoryName === categoryName && b.type === 'EXPENSE')
+      .map((b) => b.month.toISOString().slice(0, 7))
+      .filter((m) => m > currentMonth)
+      .sort()[0] ?? null;
+
   const c = await collect(db, householdId, month, now, false);
-  const baseline = categoryBaseline(c.input, categoryName);
+  const baseline = categoryBaseline({ ...c.input, ownShareCategories: ownShareNow }, categoryName);
   if (baseline.cents <= 0) throw new BadRequestError('The category had no spending in the months before: there is nothing to start from');
   const limitCents = reductionLimitCents(baseline.cents, percent);
-
-  const budgets = await db.budget.findMany({ where: { householdId } });
-  const inForce = pickEffectiveBudgets(budgets, currentMonth).find((b) => b.categoryName === categoryName && b.type === 'EXPENSE');
   const monthStart = monthStartOf(currentMonth);
   const amounts = { monthlyLimit: limitCents / 100, referenceAmount: baseline.cents / 100 };
   const currentLimitCents = inForce ? Math.round(inForce.monthlyLimit.toNumber() * 100) : null;
   const higherThanCurrent = currentLimitCents !== null && limitCents > currentLimitCents;
-  const answer = { categoryName, percent, baselineCents: baseline.cents, baselineMonths: baseline.months, limitCents, startMonth: currentMonth, currentLimitCents, higherThanCurrent };
+  const answer = { categoryName, percent, baselineCents: baseline.cents, baselineMonths: baseline.months, limitCents, startMonth: currentMonth, currentLimitCents, higherThanCurrent, laterBudgetMonth };
   if (input.dryRun) return { ...answer, budgetId: null };
+  if (laterBudgetMonth) {
+    throw new BadRequestError(`A budget of this category already starts in ${laterBudgetMonth} and would take over from then on: change that one instead`);
+  }
   if (higherThanCurrent && !input.confirmHigher) {
     throw new BadRequestError('The budget in force has a lower limit than the reduction: confirm to raise it');
   }
