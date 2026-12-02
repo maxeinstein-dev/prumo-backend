@@ -109,10 +109,23 @@ export function categoryState(line: BudgetLine, elapsed: number): WatchState | n
   return pace !== null && pace - elapsed * 100 >= AHEAD_MARGIN_POINTS ? 'ahead' : null;
 }
 
+/**
+ * The saved-against-goal block, shared by the Início and the Economias screen so both show the same numbers: the goal
+ * and the saved come from the Investimentos budget, the accumulated from the net worth.
+ */
+export function buildSavingsBlock(input: Pick<HomeInput, 'investmentsCategoryName' | 'budgets' | 'investmentsCents' | 'reservesCents' | 'accumulatedEstimated'>): HomeSummary['savings'] {
+  const invest = input.investmentsCategoryName ? input.budgets.find((b) => b.categoryName === input.investmentsCategoryName) : undefined;
+  return {
+    savedCents: invest ? invest.paidCents : 0,
+    goalCents: invest ? invest.limitCents : null,
+    accumulatedCents: input.investmentsCents + input.reservesCents,
+    estimated: input.accumulatedEstimated,
+  };
+}
+
 const ORDER: Record<WatchState, number> = { over: 0, forecast: 1, ahead: 2 };
 
 export function buildHomeSummary(input: HomeInput): HomeSummary {
-  const invest = input.investmentsCategoryName ? input.budgets.find((b) => b.categoryName === input.investmentsCategoryName) : undefined;
   const elapsed = monthElapsedShare(input.month, input.today);
 
   // Over: by how much the paid passed; will pass: by how much the forecast passes; ahead: by the share paid
@@ -127,12 +140,7 @@ export function buildHomeSummary(input: HomeInput): HomeSummary {
   return {
     month: input.month,
     elapsedPercent: Math.round(elapsed * 100),
-    savings: {
-      savedCents: invest ? invest.paidCents : 0,
-      goalCents: invest ? invest.limitCents : null,
-      accumulatedCents: input.investmentsCents + input.reservesCents,
-      estimated: input.accumulatedEstimated,
-    },
+    savings: buildSavingsBlock(input),
     watch: {
       items: input.review.filter((r) => WATCH_KINDS.has(r.kind)).map((r) => ({ kind: r.kind, key: r.key, label: r.label, cents: r.cents })),
       categories: flagged.slice(0, WATCH_MAX_CATEGORIES).map(({ b, state }) => ({

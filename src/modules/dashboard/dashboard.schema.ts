@@ -146,6 +146,8 @@ export const homeQuerySchema = z.object({
   month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'month must be YYYY-MM'),
 });
 
+export const savingsQuerySchema = homeQuerySchema;
+
 export const incomeSplitQuerySchema = z.object({
   householdId: z.string().uuid().optional(),
   month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'month must be YYYY-MM'),
