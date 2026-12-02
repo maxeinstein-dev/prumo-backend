@@ -162,6 +162,12 @@ export async function updateBudget(budgetId: string, input: UpdateBudgetInput) {
     updateData.month = budgetMonthStart(input.month);
   }
 
+  // P26 L4: the average a reduced budget started from no longer matches a budget measured another way or holding from
+  // another month. A new limit keeps it (the average is still the one it was).
+  if (input.measure !== undefined || input.month) {
+    updateData.referenceAmount = null;
+  }
+
   // End month: the last month in force; never before the budget's own first month
   if (input.endMonth !== undefined) {
     updateData.endMonth = input.endMonth ? budgetMonthStart(input.endMonth) : null;
@@ -244,7 +250,7 @@ export async function getBudgetSummary(query: BudgetSummaryQuery) {
 
   // Get spending for each budget category
   const budgetSummaries = await Promise.all(
-    budgets.map(async (budget: { categoryName: string; monthlyLimit: Prisma.Decimal; month: Date; endMonth?: Date | null; type: string; measure?: string | null; id: string; householdId: string; createdAt: Date; updatedAt: Date }) => {
+    budgets.map(async (budget: { categoryName: string; monthlyLimit: Prisma.Decimal; month: Date; endMonth?: Date | null; type: string; measure?: string | null; referenceAmount?: Prisma.Decimal | null; id: string; householdId: string; createdAt: Date; updatedAt: Date }) => {
       // One definition of what counts, shared with the budget alerts (see budget-spending.ts)
       const transactions = await prisma.transaction.findMany({
         where: budgetSpendingWhere({ householdId, categoryName: budget.categoryName, type: budget.type }, periodWhere),
@@ -270,6 +276,8 @@ export async function getBudgetSummary(query: BudgetSummaryQuery) {
         month: monthOfDate(budget.month),
         endMonth: budget.endMonth ? monthOfDate(budget.endMonth) : null,
         measure: measureOf(budget),
+        // P26 L4: the average a reduced budget started from; null for a budget set by hand
+        referenceAmount: budget.referenceAmount ? budget.referenceAmount.toNumber() : null,
         spending,
         ownSpent,
         measured,

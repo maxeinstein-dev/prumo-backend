@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { decide, dismiss, getReview, undecide, undismiss, type ReviewDb } from './review.service.js';
+import { decide, dismiss, getReview, reduceCategory, undecide, undismiss, type ReviewDb } from './review.service.js';
 
 // Every value below is invented.
 const HH = 'hh-1';
@@ -44,7 +44,10 @@ function fakeDb(data: {
     transaction: { findMany: transactionFind },
     transactionShare: { findMany: vi.fn(async () => data.shares ?? []) },
     recurringTransaction: { findMany: vi.fn(async () => data.recurrences ?? []), updateMany: vi.fn(async () => ({ count: 1 })) },
-    budget: { findMany: vi.fn(async () => data.budgets ?? []) },
+    budget: {
+      findMany: vi.fn(async () => data.budgets ?? []),
+      upsert: vi.fn(async ({ create }: { create: Record<string, unknown> }) => ({ id: 'budget-new', ...create })),
+    },
     category: { findFirst: vi.fn(async ({ where }: { where: { id: string } }) => (data.customCategories ?? []).find((c) => c.id === where.id) ?? null) },
     reviewDismissal: {
       findMany: vi.fn(async () => data.dismissals ?? []),
@@ -269,5 +272,98 @@ describe('dismissals and decisions', () => {
     await undecide(db, { householdId: HH, kind: 'FIXED', key: 'streaming' });
     expect(raw.reviewDecision.deleteMany).toHaveBeenCalledWith({ where: { householdId: HH, kind: 'FIXED', key: 'streaming' } });
     expect(raw.recurringTransaction.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('reduceCategory (L4): a budget with a starting point', () => {
+  // FOOD: R$ 200, 220 and 180 in Aug-Oct (average R$ 200), R$ 400 in November
+  const food = () => [
+    tx({ id: 'f1', date: '2026-08-10', categoryName: 'FOOD', amount: dec(-200) }),
+    tx({ id: 'f2', date: '2026-09-10', categoryName: 'FOOD', amount: dec(-220) }),
+    tx({ id: 'f3', date: '2026-10-10', categoryName: 'FOOD', amount: dec(-180) }),
+    tx({ id: 'f4', date: '2026-11-10', categoryName: 'FOOD', amount: dec(-400) }),
+  ];
+  type Upsert = { where: { householdId_categoryName_month: { householdId: string; categoryName: string; month: Date } }; create: Record<string, unknown>; update: Record<string, unknown> };
+
+  it('sets the budget of the category from the current month: average minus the percent, keeping the average as reference', async () => {
+    const { db, raw } = fakeDb({ transactions: food() });
+    const result = await reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10 }, NOW);
+    expect(result).toMatchObject({ categoryName: 'FOOD', baselineCents: 20000, baselineMonths: ['2026-08', '2026-09', '2026-10'], limitCents: 18000, startMonth: '2026-12', percent: 10 });
+    const [arg] = raw.budget.upsert.mock.calls[0] as unknown as [Upsert];
+    expect(arg.where.householdId_categoryName_month).toEqual({ householdId: HH, categoryName: 'FOOD', month: utc('2026-12-01') });
+    expect(arg.create).toMatchObject({ householdId: HH, categoryName: 'FOOD', type: 'EXPENSE', measure: 'WHOLE', monthlyLimit: 180, referenceAmount: 200, month: utc('2026-12-01') });
+    expect(arg.update).toEqual({ monthlyLimit: 180, referenceAmount: 200, endMonth: null });
+  });
+
+  it('keeps the measure of the budget already in force for the category', async () => {
+    const budgets = [{ id: 'b-old', categoryName: 'FOOD', type: 'EXPENSE', measure: 'OWN_SHARE', month: utc('2026-01-01'), endMonth: null, monthlyLimit: dec(500) }];
+    const { db, raw } = fakeDb({ transactions: food(), budgets });
+    await reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 20 }, NOW);
+    const [arg] = raw.budget.upsert.mock.calls[0] as unknown as [Upsert];
+    expect(arg.create).toMatchObject({ measure: 'OWN_SHARE' });
+  });
+
+  it('hides the INCREASE suggestion of that category and month: it was acted on', async () => {
+    const { db, raw } = fakeDb({ transactions: food() });
+    await reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10 }, NOW);
+    expect(raw.reviewDismissal.upsert).toHaveBeenCalledWith(expect.objectContaining({ where: { householdId_kind_key: { householdId: HH, kind: 'INCREASE', key: 'FOOD@2026-11' } } }));
+    expect(raw.$transaction).toHaveBeenCalled();
+  });
+
+  it('a budget in force with a LOWER limit is not raised without confirmation: the answer says so and nothing is written', async () => {
+    const budgets = [{ id: 'b-old', categoryName: 'FOOD', type: 'EXPENSE', measure: 'WHOLE', month: utc('2026-01-01'), endMonth: null, monthlyLimit: dec(150) }];
+    const { db, raw } = fakeDb({ transactions: food(), budgets });
+    await expect(reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10 }, NOW)).rejects.toThrow(/lower/i);
+    expect(raw.budget.upsert).not.toHaveBeenCalled();
+    const raised = await reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10, confirmHigher: true }, NOW);
+    expect(raised).toMatchObject({ limitCents: 18000, currentLimitCents: 15000, higherThanCurrent: true });
+    expect(raw.budget.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it('the preview (dryRun) answers the numbers and the current limit without writing anything', async () => {
+    const budgets = [{ id: 'b-old', categoryName: 'FOOD', type: 'EXPENSE', measure: 'WHOLE', month: utc('2026-01-01'), endMonth: null, monthlyLimit: dec(150) }];
+    const { db, raw } = fakeDb({ transactions: food(), budgets });
+    const preview = await reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 30, dryRun: true }, NOW);
+    expect(preview).toMatchObject({ baselineCents: 20000, limitCents: 14000, currentLimitCents: 15000, higherThanCurrent: false, budgetId: null });
+    expect(raw.$transaction).not.toHaveBeenCalled();
+    const none = await reduceCategory(fakeDb({ transactions: food() }).db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10, dryRun: true }, NOW);
+    expect(none).toMatchObject({ currentLimitCents: null, higherThanCurrent: false });
+  });
+
+  it('a budget of the category already set for a LATER month would take over again: the preview says when, saving refuses', async () => {
+    const budgets = [{ id: 'b-future', categoryName: 'FOOD', type: 'EXPENSE', measure: 'WHOLE', month: utc('2027-02-01'), endMonth: null, monthlyLimit: dec(800) }];
+    const { db, raw } = fakeDb({ transactions: food(), budgets });
+    const preview = await reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10, dryRun: true }, NOW);
+    expect(preview).toMatchObject({ laterBudgetMonth: '2027-02' });
+    await expect(reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10, confirmHigher: true }, NOW)).rejects.toThrow(/2027-02/);
+    expect(raw.budget.upsert).not.toHaveBeenCalled();
+    const none = await reduceCategory(fakeDb({ transactions: food() }).db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10, dryRun: true }, NOW);
+    expect(none).toMatchObject({ laterBudgetMonth: null });
+  });
+
+  it('the average is measured like the budget in force TODAY, even when the reviewed month had another measure', async () => {
+    // FOOD measured by the whole amount until November, by the own share from December on; R$ 50 of each R$ 200 is owed back
+    const rows = [
+      tx({ id: 'f1', date: '2026-08-10', categoryName: 'FOOD', amount: dec(-200), _count: { shares: 1 } }),
+      tx({ id: 'f2', date: '2026-09-10', categoryName: 'FOOD', amount: dec(-200), _count: { shares: 1 } }),
+      tx({ id: 'f3', date: '2026-10-10', categoryName: 'FOOD', amount: dec(-200), _count: { shares: 1 } }),
+    ];
+    const shares = ['f1', 'f2', 'f3'].map((id) => ({ transactionId: id, amount: dec(50), transaction: { amount: dec(-200), categoryName: 'FOOD', isRefund: false } }));
+    const budgets = [
+      { id: 'b-1', categoryName: 'FOOD', type: 'EXPENSE', measure: 'WHOLE', month: utc('2026-01-01'), endMonth: null, monthlyLimit: dec(900) },
+      { id: 'b-2', categoryName: 'FOOD', type: 'EXPENSE', measure: 'OWN_SHARE', month: utc('2026-12-01'), endMonth: null, monthlyLimit: dec(900) },
+    ];
+    const { db } = fakeDb({ transactions: rows, shares, budgets });
+    const preview = await reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 0, dryRun: true }, NOW);
+    expect(preview.baselineCents).toBe(15000);
+  });
+
+  it('refuses a category with no spending before the reviewed month, an income category, the general budget and a month out of range', async () => {
+    const { db } = fakeDb({ transactions: food(), customCategories: [{ id: 'cat-income', type: 'INCOME' }] });
+    await expect(reduceCategory(db, { householdId: HH, categoryName: 'SHOPPING', month: '2026-11', percent: 10 }, NOW)).rejects.toThrow(/no spending/i);
+    await expect(reduceCategory(db, { householdId: HH, categoryName: 'SALARY', month: '2026-11', percent: 10 }, NOW)).rejects.toThrow(/expense/i);
+    await expect(reduceCategory(db, { householdId: HH, categoryName: 'GENERAL', month: '2026-11', percent: 10 }, NOW)).rejects.toThrow(/expense/i);
+    await expect(reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2027-01', percent: 10 }, NOW)).rejects.toThrow(/month/i);
+    await expect(reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2025-10', percent: 10 }, NOW)).rejects.toThrow(/month/i);
   });
 });

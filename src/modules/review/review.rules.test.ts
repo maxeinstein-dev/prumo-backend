@@ -9,6 +9,8 @@ import {
   INCREASE_MIN_RATIO,
   NEW_MIN_CENTS,
   buildReview,
+  categoryBaseline,
+  reductionLimitCents,
   type ReviewCandidate,
   type ReviewInput,
   type ReviewRecurrence,
@@ -428,5 +430,40 @@ describe('hidden suggestions (dismissed or decided)', () => {
     expect(kinds(buildReview(input({ rows, hidden })), 'INCREASE')).toEqual([]);
     const [dec] = kinds(buildReview(input({ rows, hidden, month: '2026-12', today: '2026-12-20' })), 'INCREASE');
     expect(dec).toMatchObject({ key: 'GROCERIES@2026-12' });
+  });
+});
+
+describe('categoryBaseline / reductionLimitCents (L4, reduce a category through its budget)', () => {
+  const months = (category: string, cents: number[], over: Partial<ReviewRow> = {}) =>
+    cents.map((c, i) => row({ date: `2026-${String(8 + i).padStart(2, '0')}-10`, categoryName: category, amountCents: c, ...over }));
+
+  it('is the average of the up to 3 months before the reviewed one, the same number the INCREASE suggestion shows', () => {
+    const rows = [...months('FOOD', [20000, 22000, 18000]), row({ date: '2026-11-05', categoryName: 'FOOD', amountCents: 40000 })];
+    const i = input({ rows });
+    expect(categoryBaseline(i, 'FOOD')).toEqual({ cents: 20000, months: ['2026-08', '2026-09', '2026-10'] });
+    const [increase] = kinds(buildReview(i), 'INCREASE');
+    expect((increase.detail as { baselineCents: number }).baselineCents).toBe(categoryBaseline(i, 'FOOD').cents);
+  });
+
+  it('a month without spending in the category counts as zero; another category does not count', () => {
+    const rows = [row({ date: '2026-08-10', categoryName: 'FOOD', amountCents: 30000 }), row({ date: '2026-09-10', categoryName: 'SHOPPING', amountCents: 9000 }), row({ date: '2026-10-10', categoryName: 'SHOPPING', amountCents: 9000 })];
+    expect(categoryBaseline(input({ rows }), 'FOOD')).toEqual({ cents: 10000, months: ['2026-08', '2026-09', '2026-10'] });
+  });
+
+  it('a category measured by the own share uses the own share, like its budget', () => {
+    const rows = months('FOOD', [20000, 20000, 20000], { theirShare: { theirCents: 5000, amountCents: 20000 } });
+    expect(categoryBaseline(input({ rows }), 'FOOD').cents).toBe(20000);
+    expect(categoryBaseline(input({ rows, ownShareCategories: new Set(['FOOD']) }), 'FOOD').cents).toBe(15000);
+  });
+
+  it('no month before the reviewed one: nothing to start from', () => {
+    expect(categoryBaseline(input({ rows: [row({ date: '2026-11-05', categoryName: 'FOOD' })] }), 'FOOD')).toEqual({ cents: 0, months: [] });
+  });
+
+  it('the limit is the average minus the percent, rounded to whole reais, never below R$ 1', () => {
+    expect(reductionLimitCents(20000, 10)).toBe(18000);
+    expect(reductionLimitCents(28743, 15)).toBe(24400); // 244,32 -> 244
+    expect(reductionLimitCents(28790, 0)).toBe(28800);
+    expect(reductionLimitCents(90, 50)).toBe(100);
   });
 });

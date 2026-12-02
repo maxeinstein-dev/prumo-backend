@@ -18,7 +18,7 @@ vi.mock('../../shared/middleware/authorization.middleware.js', () => ({
   requireEditor: vi.fn(),
   ensurePersonalHousehold: vi.fn(),
 }));
-vi.mock('./review.service.js', () => ({ getReview: vi.fn(), dismiss: vi.fn(), undismiss: vi.fn(), decide: vi.fn(), undecide: vi.fn() }));
+vi.mock('./review.service.js', () => ({ getReview: vi.fn(), dismiss: vi.fn(), undismiss: vi.fn(), decide: vi.fn(), undecide: vi.fn(), reduceCategory: vi.fn() }));
 vi.mock('../../shared/db/prisma.js', () => ({ prisma: { marker: 'prisma' } }));
 
 const HH = '11111111-1111-4111-8111-111111111111';
@@ -34,6 +34,7 @@ const m = {
   undismiss: vi.mocked(service.undismiss),
   decide: vi.mocked(service.decide),
   undecide: vi.mocked(service.undecide),
+  reduce: vi.mocked(service.reduceCategory),
 };
 
 describe('GET /review', () => {
@@ -155,5 +156,39 @@ describe('review writes (dismiss, Cancelei)', () => {
   it('undo Cancelei needs EDITOR and passes kind and key', async () => {
     expect((await send('DELETE', `/review/decisions?householdId=${HH}&kind=FIXED&key=streaming`)).statusCode).toBe(204);
     expect(m.undecide).toHaveBeenCalledWith(expect.anything(), { householdId: HH, kind: 'FIXED', key: 'streaming' });
+  });
+
+  it('reduce a category (L4) needs EDITOR and passes category, month and percent; answers the new budget', async () => {
+    m.reduce.mockResolvedValue({ categoryName: 'FOOD', limitCents: 18000 } as never);
+    const res = await send('POST', '/review/reductions', { categoryName: 'FOOD', month: '2026-11', percent: 10 });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ success: true, data: { categoryName: 'FOOD', limitCents: 18000 } });
+    expect(m.editor).toHaveBeenCalledWith(expect.anything(), HH);
+    expect(m.reduce).toHaveBeenCalledWith(expect.anything(), { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10, confirmHigher: false });
+    await send('POST', '/review/reductions', { categoryName: 'FOOD', month: '2026-11', percent: 10, confirmHigher: true });
+    expect(m.reduce).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ confirmHigher: true }));
+  });
+
+  it('the preview is a GET for any member and never writes (dryRun)', async () => {
+    m.member.mockResolvedValue({} as never);
+    m.reduce.mockResolvedValue({ limitCents: 18000, currentLimitCents: 15000, higherThanCurrent: true } as never);
+    const res = await app.inject({ method: 'GET', url: `/review/reductions?householdId=${HH}&categoryName=FOOD&month=2026-11&percent=10`, headers: AUTH });
+    expect(res.statusCode).toBe(200);
+    expect(m.member).toHaveBeenCalledWith(expect.anything(), HH);
+    expect(m.editor).not.toHaveBeenCalled();
+    expect(m.reduce).toHaveBeenCalledWith(expect.anything(), { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10, dryRun: true });
+    m.reduce.mockClear();
+    const empty = await app.inject({ method: 'GET', url: `/review/reductions?householdId=${HH}&categoryName=FOOD&month=2026-11&percent=`, headers: AUTH });
+    expect(empty.statusCode).toBe(400);
+    expect(m.reduce).not.toHaveBeenCalled();
+  });
+
+  it('reduce: percent from 0 to 90 in whole numbers, a valid month and a category; a viewer gets 403', async () => {
+    for (const body of [{ categoryName: 'FOOD', month: '2026-11', percent: 95 }, { categoryName: 'FOOD', month: '2026-11', percent: -5 }, { categoryName: 'FOOD', month: '2026-11', percent: 12.5 }, { categoryName: 'FOOD', percent: 10 }, { month: '2026-11', percent: 10 }]) {
+      expect((await send('POST', '/review/reductions', body)).statusCode).toBe(400);
+    }
+    m.editor.mockRejectedValueOnce(new ForbiddenError());
+    expect((await send('POST', '/review/reductions', { categoryName: 'FOOD', month: '2026-11', percent: 10 })).statusCode).toBe(403);
+    expect(m.reduce).not.toHaveBeenCalled();
   });
 });
