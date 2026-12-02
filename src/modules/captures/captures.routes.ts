@@ -113,7 +113,7 @@ export async function captureRoutes(app: FastifyInstance) {
    * POST /captures/device/confirm and /captures/device/dismiss (P27 L3): the buttons of the phone notice. Device token
    * only, the same check as the intake (an EDITOR or OWNER of the token's household). The body names the capture by its
    * dedup key and nothing else; confirm uses the server's own suggestion and answers 409 (CAPTURE_INCOMPLETE,
-   * CAPTURE_OWN_TRANSFER, CAPTURE_INVESTMENT) when the screen is needed. Static paths, so they win over /:id/confirm.
+   * CAPTURE_OWN_TRANSFER, CAPTURE_INVESTMENT, CAPTURE_OVER_LIMIT above R$ 300) when the screen is needed. Static paths, so they win over /:id/confirm.
    */
   const deviceRoute = (description: string) => ({
     config: capturesRateLimit,

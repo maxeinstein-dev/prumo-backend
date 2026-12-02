@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { CaptureSuggestion } from './capture-suggestion.js';
-import { QUICK_TIME_ZONE, quickConfirmBody } from './capture-quick.js';
+import { QUICK_MAX_CENTS, QUICK_TIME_ZONE, quickConfirmBody } from './capture-quick.js';
 
 // P27 L3: a capture may be confirmed from the phone notice only with what the server itself suggests, and only when
 // that suggestion is complete. Invented values only.
@@ -63,6 +63,12 @@ describe('quickConfirmBody', () => {
 
   it('is refused for an investment draft (XP), which is never a lançamento', () => {
     expect(quickConfirmBody(suggestion(), { kind: 'XP_INCOME', transferPair: false })).toEqual({ ok: false, reason: 'investment' });
+  });
+
+  it('is refused above R$ 300 (decision of 02/12/2026): the amount comes from the text the device sends, so a stolen token could not confirm a large invented purchase', () => {
+    expect(QUICK_MAX_CENTS).toBe(30000);
+    expect(quickConfirmBody(suggestion({ amount: 300 }), plain).ok).toBe(true);
+    expect(quickConfirmBody(suggestion({ amount: 300.01 }), plain)).toEqual({ ok: false, reason: 'over-limit' });
   });
 
   it('is refused when the date does not parse', () => {

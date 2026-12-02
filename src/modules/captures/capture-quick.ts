@@ -5,8 +5,9 @@ import type { CaptureSuggestion } from './capture-suggestion.js';
  * P27 L3: confirming a capture from the buttons of the phone notice, without opening the app.
  *
  * The phone sends only which capture (its dedup key); the body of the transaction is the server's own suggestion, the
- * same one the capture box opens with. So a leaked device token can only confirm drafts as the server already reads
- * them: it can never choose an amount, an account or a category. A suggestion missing any field is refused
+ * same one the capture box opens with: the device never chooses an account or a category. The amount, though, is read
+ * from the text the device itself sent, so a stolen token could send a fake notification and confirm it; that is why a
+ * capture above [QUICK_MAX_CENTS] needs the screen (decision of 02/12/2026, security review of P27 L3). A suggestion missing any field is refused
  * ("incomplete") and the phone offers "Completar" instead: there is no default category here (it would pile up in
  * "Outras despesas" and spoil the budgets). An investment draft (XP) and money that may move between own accounts are
  * refused too: both need the screen.
@@ -18,7 +19,10 @@ export const QUICK_TIME_ZONE = 'America/Sao_Paulo';
 /** The longest description a transaction takes (confirmCaptureSchema). */
 const DESCRIPTION_MAX = 255;
 
-export type QuickRefusal = 'incomplete' | 'own-transfer' | 'investment';
+/** The largest capture one tap on the notice may confirm: R$ 300,00. */
+export const QUICK_MAX_CENTS = 30000;
+
+export type QuickRefusal = 'incomplete' | 'own-transfer' | 'investment' | 'over-limit';
 
 export interface QuickConfirmBody {
   type: 'INCOME' | 'EXPENSE';
@@ -51,6 +55,7 @@ export function quickConfirmBody(
   if ((type !== 'INCOME' && type !== 'EXPENSE') || !accountId || !categoryName || cents <= 0 || !date) {
     return { ok: false, reason: 'incomplete' };
   }
+  if (cents > QUICK_MAX_CENTS) return { ok: false, reason: 'over-limit' };
 
   const body: QuickConfirmBody = { type, accountId, categoryName, amount: cents / 100, date, paid: true };
   const description = suggestion.description?.trim();

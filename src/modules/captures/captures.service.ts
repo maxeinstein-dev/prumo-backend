@@ -801,6 +801,7 @@ const QUICK_REFUSAL_CODES: Record<QuickRefusal, string> = {
   incomplete: 'CAPTURE_INCOMPLETE',
   'own-transfer': 'CAPTURE_OWN_TRANSFER',
   investment: 'CAPTURE_INVESTMENT',
+  'over-limit': 'CAPTURE_OVER_LIMIT',
 };
 
 /** 409: the capture cannot be confirmed from the notice; the phone offers "Completar" (the capture box) instead. */

@@ -336,6 +336,14 @@ describe('POST /captures/device/confirm', () => {
     expect(store.createCalls).toBe(0);
   });
 
+  it('answers 409 "over limit" above R$ 300, and creates nothing', async () => {
+    const cap = completeCapture(8, { parsed: { kind: 'CARD_PURCHASE', type: 'EXPENSE', amountCents: 30001, merchant: 'PADARIA EXEMPLO', description: 'PADARIA EXEMPLO', cardLast4: '1234' } });
+    const res = await deviceConfirm(cap.dedupKey, device());
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toMatchObject({ code: 'CAPTURE_OVER_LIMIT' });
+    expect(store.createCalls).toBe(0);
+  });
+
   it('a second confirm creates nothing more', async () => {
     const cap = completeCapture(4);
     const auth = device();
