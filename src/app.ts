@@ -9,7 +9,7 @@ import swaggerUi from '@fastify/swagger-ui';
 import { env, isProduction, isLocalAuth } from './shared/config/env.js';
 import { initializeFirebase } from './shared/config/firebase.js';
 import { connectDatabase, disconnectDatabase, prisma } from './shared/db/prisma.js';
-import { runMigrations } from './shared/db/migrations.js';
+import { runMigrations, shouldRunStartupMigrations } from './shared/db/migrations.js';
 import { errorHandler } from './shared/errors/error-handler.js';
 
 // Routes
@@ -359,11 +359,9 @@ export async function startServer(): Promise<void> {
     // Initialize services AFTER server is listening (non-blocking)
     // This allows health check to work even if these fail
     setImmediate(async () => {
-      // Run migrations automatically in production or when FIRST_RUN=true
-      // This ensures new migrations are applied on every deploy
-      const shouldRunMigrations = isProduction || process.env.FIRST_RUN === 'true';
-      
-      if (shouldRunMigrations) {
+      // Migrations on start only when asked (FIRST_RUN=true). The deploy migrates in the build command, through the
+      // direct connection; migrating here too went through the pooler and left the advisory lock held.
+      if (shouldRunStartupMigrations(process.env)) {
         try {
           console.log('🚀 Running database migrations...');
           await runMigrations();

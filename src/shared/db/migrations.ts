@@ -5,6 +5,16 @@ import { autoResolveFailedMigrations } from './resolve-migration.js';
 const execAsync = promisify(exec);
 
 /**
+ * Whether the server runs `prisma migrate deploy` when it starts: only when asked (FIRST_RUN=true, a first local run).
+ * Production no longer migrates on start: the deploy's build command migrates through the direct connection. On start
+ * it went through the Neon pooler, where the advisory lock is taken and released on different connections; the lock
+ * stayed held and the next build timed out waiting for it (02/12/2026).
+ */
+export function shouldRunStartupMigrations(env: Readonly<Record<string, string | undefined>>): boolean {
+  return env['FIRST_RUN'] === 'true';
+}
+
+/**
  * Run Prisma migrations
  * Automatically resolves failed migrations if they're safe to roll back
  */
