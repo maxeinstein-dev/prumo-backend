@@ -454,6 +454,9 @@ model Budget {
   endMonth     DateTime?    @map("end_month") @db.Date // Last month in force (start of month); null = no end
   type         CategoryType // INCOME or EXPENSE
   measure      BudgetMeasure @default(WHOLE)
+  // P26 L4: the average a reduced budget started from (the months before, measured like the budget); null = a budget
+  // set by hand. The screen shows how far below it the limit is.
+  referenceAmount Decimal?  @map("reference_amount") @db.Decimal(15, 2)
   createdAt    DateTime     @default(now()) @map("created_at")
   updatedAt    DateTime     @updatedAt @map("updated_at")
 

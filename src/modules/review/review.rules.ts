@@ -180,9 +180,39 @@ function groupByKey(rows: readonly ReviewRow[]): Map<string, ReviewRow[]> {
   return out;
 }
 
-function increases(input: ReviewInput, spending: readonly ReviewRow[]): Suggestion[] {
+/** The up to 3 months with spending before the reviewed one: the base of every category average. */
+function baselineMonthsOf(input: ReviewInput, spending: readonly ReviewRow[]): string[] {
   const before = [...new Set(spending.filter((r) => r.month < input.month).map((r) => r.month))].sort();
-  const baselineMonths = before.slice(-INCREASE_BASELINE_MONTHS);
+  return before.slice(-INCREASE_BASELINE_MONTHS);
+}
+
+/**
+ * Average spending of a category in the up to 3 months before the reviewed one (a month without it counts as zero),
+ * measured like its budget: the same number the INCREASE suggestion shows (L4 starts the reduced budget from it).
+ */
+export function categoryBaseline(input: ReviewInput, category: string): { cents: number; months: string[] } {
+  const spending = input.rows.filter(isSpending);
+  const months = baselineMonthsOf(input, spending);
+  if (months.length === 0) return { cents: 0, months: [] };
+  const inBaseline = new Set(months);
+  const ownShare = input.ownShareCategories.has(category);
+  const total = spending
+    .filter((r) => r.categoryName === category && inBaseline.has(r.month))
+    .reduce((sum, r) => sum + spendingCents(r, ownShare), 0);
+  return { cents: Math.round(total / months.length), months };
+}
+
+/** Lowest monthly limit of a reduced budget. */
+export const REDUCTION_MIN_LIMIT_CENTS = 100;
+
+/** Limit of the reduced budget: the average minus `percent`, in whole reais, never below R$ 1. */
+export function reductionLimitCents(baselineCents: number, percent: number): number {
+  const reais = Math.round((baselineCents * (1 - percent / 100)) / 100);
+  return Math.max(REDUCTION_MIN_LIMIT_CENTS, reais * 100);
+}
+
+function increases(input: ReviewInput, spending: readonly ReviewRow[]): Suggestion[] {
+  const baselineMonths = baselineMonthsOf(input, spending);
   if (baselineMonths.length === 0) return [];
   const inBaseline = new Set(baselineMonths);
 

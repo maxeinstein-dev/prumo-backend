@@ -82,7 +82,7 @@ beforeEach(() => {
   seq = 0;
 });
 
-type Line = { categoryName: string; measure: string; spending: number; ownSpent: number; measured: number; remaining: number; percentage: number; isOverBudget: boolean };
+type Line = { categoryName: string; measure: string; spending: number; ownSpent: number; measured: number; remaining: number; percentage: number; isOverBudget: boolean; referenceAmount?: number | null };
 const summary = async () => (await getBudgetSummary({ householdId: HH, month: '2026-10' } as never)) as { budgets: Line[] };
 const alert = (category = 'GROCERIES') => checkBudgetThresholds(HH, category, new Date('2026-10-05T00:00:00.000Z'), 100, 'EXPENSE', null);
 
@@ -117,6 +117,13 @@ describe('budget summary: the mode decides what the percentage, the remaining an
     tx({ amount: -30, categoryName: 'TRANSPORTATION' });
     const r = (await summary()).budgets;
     expect(r.map((b) => [b.categoryName, b.measured, b.percentage])).toEqual([['GROCERIES', 150, 75], ['GENERAL', 120, 60]]);
+  });
+
+  it('a reduced budget (P26 L4) answers the average it started from; one set by hand answers null', async () => {
+    budget({ monthlyLimit: 90, referenceAmount: dec(120) });
+    budget({ categoryName: 'GENERAL', monthlyLimit: 500 });
+    const r = (await summary()).budgets;
+    expect(r.map((b) => [b.categoryName, b.referenceAmount])).toEqual([['GROCERIES', 120], ['GENERAL', null]]);
   });
 
   it('a budget row without the column (older data) is measured as WHOLE', async () => {
