@@ -396,7 +396,7 @@ export function seedRecurrence(data: SeedRecurrence): Row {
 export const rowsOf = (name: keyof typeof SPECS): Row[] => store[name]!;
 export const rowById = (name: keyof typeof SPECS, id: string): Row => store[name]!.find((r) => r.id === id)!;
 
-export function seedPerson(data: { id: string; householdId: string; name: string; isActive?: boolean }): Row {
+export function seedPerson(data: { id: string; householdId: string; name: string; isActive?: boolean; userId?: string | null }): Row {
   const row = build('person', data);
   store.person!.push(row);
   return row;

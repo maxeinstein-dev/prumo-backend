@@ -220,6 +220,14 @@ function table(name: string) {
       Object.assign(row, next);
       return project(row);
     }),
+    updateMany: vi.fn(async (args: { where?: Where; data: Record<string, unknown> }) => {
+      const hit = rows().filter((r) => matches(r, args.where));
+      for (const row of hit) {
+        for (const [field, value] of Object.entries(args.data)) row[field] = toStored(field, value);
+        row.updatedAt = ++sequence;
+      }
+      return { count: hit.length };
+    }),
     delete: vi.fn(async (args: { where: { id: string } }) => {
       const row = rows().find((r) => r.id === args.where.id);
       if (!row) throw prismaError('P2025', 'Record to delete does not exist.');
@@ -345,8 +353,8 @@ export function seedCategory(data: { id?: string; householdId: string; name: str
 }
 
 /** A person with its name key (and optional aliases) the way the service stores them. */
-export function seedPerson(data: { id?: string; householdId: string; name: string; aliases?: string[]; isActive?: boolean }): Row {
-  const person = build('person', { id: data.id, householdId: data.householdId, name: data.name, isActive: data.isActive ?? true });
+export function seedPerson(data: { id?: string; householdId: string; name: string; aliases?: string[]; isActive?: boolean; userId?: string | null }): Row {
+  const person = build('person', { id: data.id, householdId: data.householdId, name: data.name, isActive: data.isActive ?? true, userId: data.userId });
   store.person!.push(person);
   const key = (label: string) => label.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim();
   for (const [i, label] of [data.name, ...(data.aliases ?? [])].entries()) {

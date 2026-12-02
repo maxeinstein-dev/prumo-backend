@@ -61,6 +61,7 @@ const TX = '33333333-3333-4333-8333-333333333333';
 const SETTLEMENT = '44444444-4444-4444-8444-444444444444';
 const ACCOUNT = '55555555-5555-4555-8555-555555555555';
 const AUTH = { authorization: 'Bearer test' };
+const ME = 'user-me';
 
 const m = {
   editor: vi.mocked(requireEditor),
@@ -99,8 +100,8 @@ afterAll(async () => {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  m.editor.mockResolvedValue({} as never);
-  m.member.mockResolvedValue({} as never);
+  m.editor.mockResolvedValue({ userId: ME } as never);
+  m.member.mockResolvedValue({ userId: ME } as never);
 });
 
 function call(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: unknown, headers: Record<string, string> = AUTH) {
@@ -138,7 +139,7 @@ describe('authentication and authorization', () => {
     m.editor.mockRejectedValue(new InsufficientRoleError());
     m.member.mockRejectedValue(new ForbiddenError());
     // Reads reject members only; writes reject non-editors
-    if (access === 'member') m.editor.mockResolvedValue({} as never);
+    if (access === 'member') m.editor.mockResolvedValue({ userId: ME } as never);
 
     const res = await call(method, url, body);
 
@@ -178,7 +179,22 @@ describe('routes keyed by an id alone', () => {
     expect(res.statusCode).toBe(200);
     expect(m.member).toHaveBeenCalledWith(expect.anything(), HH);
     expect(m.editor).toHaveBeenCalledWith(expect.anything(), HH);
-    expect(m.updatePerson).toHaveBeenCalledWith(HH, PERSON, { name: 'Bia' });
+    expect(m.updatePerson).toHaveBeenCalledWith(HH, PERSON, { name: 'Bia' }, ME);
+  });
+
+  it('PATCH takes isMe (boolean only) and passes the requesting user to the service, never one from the body', async () => {
+    m.personHousehold.mockResolvedValue(HH);
+    m.updatePerson.mockResolvedValue({ id: PERSON, isMe: true } as never);
+
+    const ok = await call('PATCH', `/people/${PERSON}?householdId=${HH}`, { isMe: true });
+    expect(ok.statusCode).toBe(200);
+    expect(m.updatePerson).toHaveBeenCalledWith(HH, PERSON, { isMe: true }, ME);
+
+    expect((await call('PATCH', `/people/${PERSON}?householdId=${HH}`, { isMe: 'yes' })).statusCode).toBe(400);
+    // A user id in the body is not accepted as a way to link the person to somebody else
+    m.updatePerson.mockClear();
+    await call('PATCH', `/people/${PERSON}?householdId=${HH}`, { isMe: true, userId: 'someone-else' });
+    expect(m.updatePerson).toHaveBeenCalledWith(HH, PERSON, { isMe: true }, ME);
   });
 
   it('answer 404 for an id that does not exist, and the same 404 when the record belongs to a household the caller is not in', async () => {
@@ -225,8 +241,8 @@ describe('routes keyed by an id alone', () => {
     expect((await call('POST', `/transactions/${TX}/shares/preview`, putBody)).statusCode).toBe(200);
     expect(m.deleteSettlement).toHaveBeenCalledWith(HH, SETTLEMENT);
     expect(m.getShares).toHaveBeenCalledWith(HH, TX);
-    expect(m.putShares).toHaveBeenCalledWith(HH, TX, putBody);
-    expect(m.previewShares).toHaveBeenCalledWith(HH, TX, putBody);
+    expect(m.putShares).toHaveBeenCalledWith(HH, TX, putBody, ME);
+    expect(m.previewShares).toHaveBeenCalledWith(HH, TX, putBody, ME);
     // reads need membership, the write needs an editor
     expect(m.editor).toHaveBeenCalledTimes(2);
   });
@@ -244,10 +260,10 @@ describe('responses', () => {
     m.listPeople.mockResolvedValue([{ id: PERSON }] as never);
     const res = await call('GET', `/people?householdId=${HH}&includeInactive=true`);
     expect(res.json()).toEqual({ success: true, data: [{ id: PERSON }] });
-    expect(m.listPeople).toHaveBeenCalledWith(HH, true);
+    expect(m.listPeople).toHaveBeenCalledWith(HH, true, ME);
 
     await call('GET', `/people?householdId=${HH}`);
-    expect(m.listPeople).toHaveBeenLastCalledWith(HH, false);
+    expect(m.listPeople).toHaveBeenLastCalledWith(HH, false, ME);
   });
 
   it('creates a person (201)', async () => {
@@ -255,7 +271,7 @@ describe('responses', () => {
     const res = await call('POST', '/people', { householdId: HH, name: '  Bia  ', aliases: ['B'] });
     expect(res.statusCode).toBe(201);
     expect(res.json()).toEqual({ success: true, data: { id: PERSON, name: 'Bia' } });
-    expect(m.createPerson).toHaveBeenCalledWith({ householdId: HH, name: 'Bia', aliases: ['B'] });
+    expect(m.createPerson).toHaveBeenCalledWith({ householdId: HH, name: 'Bia', aliases: ['B'] }, ME);
   });
 
   it('answers a conflict as 409', async () => {
@@ -294,10 +310,11 @@ describe('responses', () => {
     m.createSettlement.mockResolvedValue({ id: SETTLEMENT } as never);
 
     expect((await call('GET', `/people/balances?householdId=${HH}`)).json()).toEqual({ success: true, data: [] });
+    expect(m.listBalances).toHaveBeenCalledWith(HH, ME);
     expect((await call('GET', `/people/${PERSON}/settlements?householdId=${HH}`)).json()).toEqual({ success: true, data: [] });
     const created = await call('POST', `/people/${PERSON}/settlements`, settlementBody);
     expect(created.statusCode).toBe(201);
-    expect(m.createSettlement).toHaveBeenCalledWith(HH, PERSON, settlementBody);
+    expect(m.createSettlement).toHaveBeenCalledWith(HH, PERSON, settlementBody, ME);
   });
 });
 

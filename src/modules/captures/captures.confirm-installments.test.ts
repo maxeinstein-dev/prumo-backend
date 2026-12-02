@@ -100,7 +100,10 @@ beforeEach(() => {
   state.grantedTo = null;
   state.shares = [];
   state.transactions = [];
-  state.people = [{ id: ANA, householdId: HH, name: 'Ana Teste', isActive: true }];
+  state.people = [
+    { id: ANA, householdId: HH, name: 'Ana Teste', isActive: true },
+    { id: 'self-person', householdId: HH, name: 'Eu Teste', isActive: true, userId: 'u1' },
+  ];
 });
 
 const body = (over: Row = {}) =>
@@ -266,6 +269,13 @@ describe('confirmCapture in installments', () => {
     expect(state.shares.map((s) => [s.transactionId, Number(String(s.amount))])).toEqual([
       ['tx-1', 12.5], ['tx-2', 12.5], ['tx-3', 12.5], ['tx-4', 12.5],
     ]);
+  });
+
+  it('a split with the confirming user\'s own person (PERSON_IS_SELF) refuses everything before writing', async () => {
+    await expect(confirm({ installments: 3, shares: { strategy: 'equal', entries: [{ personId: 'self-person' }] } })).rejects.toMatchObject({ statusCode: 400, code: 'PERSON_IS_SELF' });
+    expect(createTransaction).not.toHaveBeenCalled();
+    expect(state.shares).toEqual([]);
+    expect(state.capture!.status).toBe('PENDING');
   });
 
   it('a split that does not fit an installment refuses everything before writing', async () => {
