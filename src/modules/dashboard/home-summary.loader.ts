@@ -54,7 +54,8 @@ async function paidParts(
 async function readBudgets(householdId: string, month: string) {
   const summary = await getBudgetSummary({ householdId, month } as never);
   // Only expense budgets: an income budget above its limit is good news, never something to look at
-  const budgets = summary.budgets.filter((b) => b.type === CategoryType.EXPENSE);
+  // A percentage ceiling with no income base in force has no value ("sem teto calculável"): nothing to judge or to be a goal
+  const budgets = summary.budgets.filter((b): b is typeof b & { monthlyLimit: number } => b.type === CategoryType.EXPENSE && b.monthlyLimit !== null);
   const investmentsCategoryName = await investmentsCategoryOf(householdId, new Set(budgets.map((b) => b.categoryName)));
   return { budgets, investmentsCategoryName };
 }

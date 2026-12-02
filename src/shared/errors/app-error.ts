@@ -102,7 +102,7 @@ export class CategoryInUseError extends AppError {
 
 /** 400: a category merge that cannot happen (code tells the UI why: CATEGORY_MERGE_SELF, CATEGORY_MERGE_TYPE_MISMATCH, CATEGORY_MERGE_TARGET_INVALID) */
 export class CategoryMergeError extends AppError {
-  constructor(code: 'CATEGORY_MERGE_SELF' | 'CATEGORY_MERGE_TYPE_MISMATCH' | 'CATEGORY_MERGE_TARGET_INVALID', message: string) {
+  constructor(code: 'CATEGORY_MERGE_SELF' | 'CATEGORY_MERGE_TYPE_MISMATCH' | 'CATEGORY_MERGE_TARGET_INVALID' | 'CATEGORY_MERGE_BUDGET_UNRESOLVABLE' | 'CATEGORY_MERGE_SHARE_OVER_LIMIT', message: string) {
     super(message, 400, code);
   }
 }

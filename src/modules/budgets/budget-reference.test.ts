@@ -3,10 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // P26 L4: the average a reduced budget started from (referenceAmount) is only meaningful while the budget is measured
 // the same way and holds from the same month. A new limit keeps it: the average is still the one it was.
 const { update } = vi.hoisted(() => ({
-  update: vi.fn(async (args?: { data: Record<string, unknown> }) => ({ id: 'b-1', ...(args?.data ?? {}), monthlyLimit: { toNumber: () => 180 } })),
+  update: vi.fn(async (args?: { data: Record<string, unknown> }) => ({ id: 'b-1', householdId: 'hh-1', month: new Date('2026-12-01T00:00:00Z'), ...(args?.data ?? {}), monthlyLimit: { toNumber: () => 180 } })),
 }));
 vi.mock('../../shared/db/prisma.js', () => ({
   prisma: {
+    householdIncomeBase: { findMany: vi.fn(async () => []) },
     budget: {
       update,
       findUnique: vi.fn(async () => ({ type: 'EXPENSE', measure: 'WHOLE', month: new Date('2026-12-01T00:00:00Z') })),
@@ -39,5 +40,26 @@ describe('updateBudget and the reference of a reduced budget', () => {
     update.mockClear();
     await updateBudget('b-1', { endMonth: new Date(2027, 5, 1) });
     expect(sent()).not.toHaveProperty('referenceAmount');
+  });
+});
+
+// P27 L6: the fixed amount wins. Typing an amount takes the percentage off; typing a percentage puts the amount aside.
+describe('updateBudget and the percentage of the income base', () => {
+  it('a new fixed amount clears the percentage', async () => {
+    await updateBudget('b-1', { monthlyLimit: 150 });
+    expect(sent()).toMatchObject({ incomeSharePercent: null });
+  });
+
+  it('a percentage is stored and the amount is parked at 0 (the percentage is what counts)', async () => {
+    await updateBudget('b-1', { incomeSharePercent: 12.5 });
+    expect(sent()).toMatchObject({ incomeSharePercent: expect.anything(), monthlyLimit: expect.anything() });
+    expect(String(sent().incomeSharePercent)).toBe('12.5');
+    expect(String(sent().monthlyLimit)).toBe('0');
+  });
+
+  it('changing something else leaves both untouched', async () => {
+    await updateBudget('b-1', { endMonth: new Date(2027, 5, 1) });
+    expect(sent()).not.toHaveProperty('incomeSharePercent');
+    expect(sent()).not.toHaveProperty('monthlyLimit');
   });
 });

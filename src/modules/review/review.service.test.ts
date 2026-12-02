@@ -34,6 +34,7 @@ function fakeDb(data: {
   shares?: Array<{ transactionId: string; amount: ReturnType<typeof dec>; transaction: { amount: ReturnType<typeof dec>; categoryName: string; isRefund: boolean } }>;
   recurrences?: Array<Record<string, unknown>>;
   budgets?: Array<Record<string, unknown>>;
+  incomeBases?: Array<Record<string, unknown>>;
   customCategories?: Array<{ id: string; type: string }>;
   dismissals?: Array<{ kind: string; key: string }>;
   decisions?: Array<Record<string, unknown>>;
@@ -44,6 +45,7 @@ function fakeDb(data: {
     transaction: { findMany: transactionFind },
     transactionShare: { findMany: vi.fn(async () => data.shares ?? []) },
     recurringTransaction: { findMany: vi.fn(async () => data.recurrences ?? []), updateMany: vi.fn(async () => ({ count: 1 })) },
+    householdIncomeBase: { findMany: vi.fn(async () => data.incomeBases ?? []) },
     budget: {
       findMany: vi.fn(async () => data.budgets ?? []),
       upsert: vi.fn(async ({ create }: { create: Record<string, unknown> }) => ({ id: 'budget-new', ...create })),
@@ -292,7 +294,9 @@ describe('reduceCategory (L4): a budget with a starting point', () => {
     const [arg] = raw.budget.upsert.mock.calls[0] as unknown as [Upsert];
     expect(arg.where.householdId_categoryName_month).toEqual({ householdId: HH, categoryName: 'FOOD', month: utc('2026-12-01') });
     expect(arg.create).toMatchObject({ householdId: HH, categoryName: 'FOOD', type: 'EXPENSE', measure: 'WHOLE', monthlyLimit: 180, referenceAmount: 200, month: utc('2026-12-01') });
-    expect(arg.update).toEqual({ monthlyLimit: 180, referenceAmount: 200, endMonth: null });
+    // P27 L6: a fixed amount wins, so the percentage of the budget being replaced is cleared
+    expect(arg.update).toEqual({ monthlyLimit: 180, referenceAmount: 200, endMonth: null, incomeSharePercent: null });
+    expect(arg.create).toMatchObject({ incomeSharePercent: null });
   });
 
   it('keeps the measure of the budget already in force for the category', async () => {
@@ -301,6 +305,27 @@ describe('reduceCategory (L4): a budget with a starting point', () => {
     await reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 20 }, NOW);
     const [arg] = raw.budget.upsert.mock.calls[0] as unknown as [Upsert];
     expect(arg.create).toMatchObject({ measure: 'OWN_SHARE' });
+  });
+
+  it('P27 L6: reducing a category whose ceiling is a percentage writes a fixed amount and clears the percentage', async () => {
+    const budgets = [{ id: 'b-share', categoryName: 'FOOD', type: 'EXPENSE', measure: 'WHOLE', month: utc('2026-12-01'), endMonth: null, monthlyLimit: dec(0), incomeSharePercent: dec(5) }];
+    const incomeBases = [{ month: utc('2026-01-01'), amount: dec(5000) }];
+    const { db, raw } = fakeDb({ transactions: food(), budgets, incomeBases });
+    await reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10 }, NOW);
+    const [arg] = raw.budget.upsert.mock.calls[0] as unknown as [Upsert];
+    expect(arg.update).toMatchObject({ monthlyLimit: 180, incomeSharePercent: null });
+  });
+
+  it('P27 L6: the current limit it compares with is the one the percentage resolves to this month', async () => {
+    // 5% of R$ 5.000 = R$ 250 in force; the reduction (R$ 180) is lower, so nothing needs confirming
+    const budgets = [{ id: 'b-share', categoryName: 'FOOD', type: 'EXPENSE', measure: 'WHOLE', month: utc('2026-01-01'), endMonth: null, monthlyLimit: dec(0), incomeSharePercent: dec(5) }];
+    const incomeBases = [{ month: utc('2026-01-01'), amount: dec(5000) }];
+    const { db } = fakeDb({ transactions: food(), budgets, incomeBases });
+    const preview = await reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10, dryRun: true }, NOW);
+    expect(preview).toMatchObject({ currentLimitCents: 25000, higherThanCurrent: false });
+    // without a base the current limit is unknown, never R$ 0
+    const none = await reduceCategory(fakeDb({ transactions: food(), budgets }).db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10, dryRun: true }, NOW);
+    expect(none).toMatchObject({ currentLimitCents: null, higherThanCurrent: false });
   });
 
   it('hides the INCREASE suggestion of that category and month: it was acted on', async () => {

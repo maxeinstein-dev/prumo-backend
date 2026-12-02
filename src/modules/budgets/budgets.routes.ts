@@ -11,8 +11,29 @@ import {
   budgetIdParamSchema,
   listBudgetsQuerySchema,
   budgetSummaryQuerySchema,
+  incomeBaseQuerySchema,
+  budgetViewQuerySchema,
+  incomeBaseBodySchema,
 } from './budgets.schema.js';
 import * as budgetsService from './budgets.service.js';
+import * as incomeBaseService from './income-base.service.js';
+
+const incomeBaseResponse = {
+  type: 'object',
+  properties: {
+    success: { type: 'boolean' },
+    data: {
+      type: 'object',
+      properties: {
+        month: { type: 'string' },
+        current: { type: ['object', 'null'], properties: { amount: { type: 'number' }, since: { type: 'string' } } },
+        suggestion: { type: ['object', 'null'], properties: { amount: { type: 'number' } } },
+        differs: { type: 'boolean' },
+        history: { type: 'array', items: { type: 'object', properties: { month: { type: 'string' }, amount: { type: 'number' } } } },
+      },
+    },
+  },
+};
 
 export async function budgetRoutes(app: FastifyInstance) {
   // All routes require authentication
@@ -103,6 +124,50 @@ export async function budgetRoutes(app: FastifyInstance) {
   });
 
   /**
+   * GET /budgets/income-base
+   * The income base the percentage ceilings apply to: the base in force in the month, the suggestion from the Renda
+   * (habitual net salary, no 13th or vacation), whether they differ and the latest changes.
+   */
+  app.get('/income-base', {
+    schema: {
+      description: 'Income base of the household: in force, suggested by the Renda, and recent history',
+      tags: ['Budgets'],
+      security: [{ bearerAuth: [] }],
+      querystring: {
+        type: 'object',
+        properties: {
+          householdId: { type: 'string', format: 'uuid' },
+          month: { type: 'string' },
+        },
+      },
+      response: { 200: incomeBaseResponse },
+    },
+  }, async (request, reply) => {
+    const query = incomeBaseQuerySchema.parse(request.query);
+    const householdId = query.householdId || await ensurePersonalHousehold(request);
+    await requireHouseholdMember(request, householdId);
+    return reply.send({ success: true, data: await incomeBaseService.getIncomeBase(householdId, query.month) });
+  });
+
+  /**
+   * PUT /budgets/income-base
+   * Sets the base from a month on (EDITOR+). The base only changes when the user confirms here.
+   */
+  app.put('/income-base', {
+    schema: {
+      description: 'Set the income base from a month on (EDITOR+); earlier months keep the base they had',
+      tags: ['Budgets'],
+      security: [{ bearerAuth: [] }],
+      response: { 200: incomeBaseResponse },
+    },
+  }, async (request, reply) => {
+    const body = incomeBaseBodySchema.parse(request.body);
+    const householdId = body.householdId || await ensurePersonalHousehold(request);
+    await requireEditor(request, householdId);
+    return reply.send({ success: true, data: await incomeBaseService.setIncomeBase(householdId, body) });
+  });
+
+  /**
    * POST /budgets
    * Create a new budget (EDITOR+)
    * If householdId is not provided, creates a personal household automatically
@@ -115,8 +180,10 @@ export async function budgetRoutes(app: FastifyInstance) {
       body: {
         type: 'object',
         properties: {
-          category: { type: 'string' },
-          limit: { type: 'number' },
+          categoryName: { type: 'string' },
+          // Exactly one of the two: a fixed amount in reais, or a percentage (above 0, at most 100) of the income base
+          monthlyLimit: { type: 'number' },
+          incomeSharePercent: { type: 'number' },
         },
       },
       response: {
@@ -124,7 +191,7 @@ export async function budgetRoutes(app: FastifyInstance) {
           type: 'object',
           properties: {
             success: { type: 'boolean' },
-            data: { type: 'object' },
+            data: { type: 'object', additionalProperties: true },
           },
         },
       },
@@ -138,10 +205,11 @@ export async function budgetRoutes(app: FastifyInstance) {
     // Verify user has access to the household
     await requireEditor(request, householdId);
 
+    const { month } = budgetViewQuerySchema.parse(request.query);
     const budget = await budgetsService.createBudget({
       ...input,
       householdId,
-    });
+    }, month);
 
     return reply.status(201).send({
       success: true,
@@ -180,7 +248,8 @@ export async function budgetRoutes(app: FastifyInstance) {
     },
     async (request, reply) => {
       const { budgetId } = budgetIdParamSchema.parse(request.params);
-      const budget = await budgetsService.getBudget(budgetId);
+      const { month } = budgetViewQuerySchema.parse(request.query);
+      const budget = await budgetsService.getBudget(budgetId, month);
 
       // Verify user has access to the household
       await requireHouseholdMember(request, budget.householdId);
@@ -229,7 +298,8 @@ export async function budgetRoutes(app: FastifyInstance) {
       const existingBudget = await budgetsService.getBudget(budgetId);
       await requireEditor(request, existingBudget.householdId);
 
-      const budget = await budgetsService.updateBudget(budgetId, input);
+      const { month } = budgetViewQuerySchema.parse(request.query);
+      const budget = await budgetsService.updateBudget(budgetId, input, month);
 
       return reply.send({
         success: true,

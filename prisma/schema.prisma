@@ -76,6 +76,7 @@ model Household {
   categories            Category[]
   transactions          Transaction[]
   budgets               Budget[]
+  incomeBases           HouseholdIncomeBase[]
   savingsGoals          SavingsGoal[]
   savingsGoalContributions SavingsGoalContribution[]
   investmentPositions   InvestmentPosition[]
@@ -457,6 +458,10 @@ model Budget {
   // P26 L4: the average a reduced budget started from (the months before, measured like the budget); null = a budget
   // set by hand. The screen shows how far below it the limit is.
   referenceAmount Decimal?  @map("reference_amount") @db.Decimal(15, 2)
+  // P27 L6: the ceiling as a PERCENT of the household's income base in force in each month (12.5 = 12.5%, up to
+  // 100). Null = a fixed ceiling, `monthlyLimit`. With a percentage `monthlyLimit` is parked at 0 and ignored: the
+  // ceiling in reais is always resolved by effectiveLimitCents (budget-income-share.ts).
+  incomeSharePercent Decimal? @map("income_share_percent") @db.Decimal(7, 4)
   createdAt    DateTime     @default(now()) @map("created_at")
   updatedAt    DateTime     @updatedAt @map("updated_at")
 
@@ -468,6 +473,23 @@ model Budget {
   @@index([householdId])
   @@index([householdId, month])
   @@map("budgets")
+}
+
+// P27 L6: the income the percentage ceilings of the budgets apply to. One row per household and month the base starts
+// to hold (start of month, like Budget.month); it holds until a newer row. Changing the base adds a row, so the months
+// before keep the base they had.
+model HouseholdIncomeBase {
+  id          String   @id @default(uuid()) @db.Uuid
+  householdId String   @map("household_id") @db.Uuid
+  month       DateTime @db.Date
+  amount      Decimal  @db.Decimal(15, 2)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+
+  @@unique([householdId, month])
+  @@map("household_income_bases")
 }
 
 // RESERVE: money kept apart for a goal (move, wedding, emergency). PROVISION: a yearly expense (insurance, IPVA) saved
