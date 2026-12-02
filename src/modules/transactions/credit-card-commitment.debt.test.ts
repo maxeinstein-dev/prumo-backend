@@ -1,0 +1,89 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const db = vi.hoisted(() => ({ transaction: { findFirst: vi.fn() } }));
+vi.mock('../../shared/db/prisma.js', () => ({ prisma: db }));
+vi.mock('./transactions.service.js', () => ({
+  calculateCreditCardInvoice: vi.fn(),
+  utcToday: () => new Date(Date.UTC(2026, 11, 10)),
+}));
+
+import { buildCardDebt, getCardDebt, type CommitmentInput } from './credit-card-commitment.js';
+import { calculateCreditCardInvoice } from './transactions.service.js';
+
+// P27 L5: what is left to pay on a card, today's debt plus the parcels still to come. Invented data only.
+const invoice = (month: string, postedCents: number, state: CommitmentInput['state'], installmentCents = 0): Pick<CommitmentInput, 'month' | 'state' | 'postedCents' | 'installmentCents'> => ({
+  month,
+  state,
+  postedCents,
+  installmentCents,
+});
+
+describe('buildCardDebt', () => {
+  it('sums the whole statement of every unpaid invoice, the future parcels included', () => {
+    const debt = buildCardDebt([invoice('2026-12', 100000, 'closed', 30000), invoice('2027-01', 60000, 'open', 30000), invoice('2027-02', 20000, 'open', 20000)]);
+    expect(debt.cents).toBe(180000);
+  });
+
+  it('leaves a paid invoice out of the sum and of the count', () => {
+    const debt = buildCardDebt([invoice('2026-12', 100000, 'paid', 30000), invoice('2027-01', 60000, 'open', 30000)]);
+    expect(debt).toEqual({ cents: 60000, installmentInvoices: 1, lastMonth: '2027-01' });
+  });
+
+  it('counts the unpaid invoices that still hold a parcel, and names the last of them', () => {
+    const debt = buildCardDebt([invoice('2026-12', 100000, 'closed', 30000), invoice('2027-01', 60000, 'open', 0), invoice('2027-02', 20000, 'open', 20000), invoice('2027-03', 5000, 'open', 0)]);
+    expect(debt.installmentInvoices).toBe(2);
+    expect(debt.lastMonth).toBe('2027-02');
+  });
+
+  it('is zero with nothing to walk, and has no last month without parcels', () => {
+    expect(buildCardDebt([])).toEqual({ cents: 0, installmentInvoices: 0, lastMonth: null });
+    expect(buildCardDebt([invoice('2026-12', 40000, 'open', 0)])).toEqual({ cents: 40000, installmentInvoices: 0, lastMonth: null });
+  });
+});
+
+describe('getCardDebt', () => {
+  // statement and parcel part of each month's invoice; a paid state per month
+  let statements: Record<string, { total: number; installments: number; paid?: boolean }>;
+  beforeEach(() => {
+    vi.clearAllMocks();
+    statements = {};
+    vi.mocked(calculateCreditCardInvoice).mockImplementation((async (_card: string, month: string) => {
+      const s = statements[month] ?? { total: 0, installments: 0 };
+      return {
+        data: {
+          closingDate: `${month}-03`,
+          dueDate: `${month}-10`,
+          state: s.paid ? 'paid' : 'open',
+          statementTotal: s.total,
+          statementInstallments: s.installments,
+          statementRecurrences: 0,
+          statementInstallmentIds: s.installments > 0 ? ['i1'] : [],
+          forecast: { total: 0 },
+        },
+      };
+    }) as never);
+  });
+
+  it('walks from the current month to the last invoice that still has a parcel, adding the unpaid statements', async () => {
+    // last parcel row: December, so the invoices go up to February
+    db.transaction.findFirst.mockResolvedValue({ date: new Date('2026-12-02T00:00:00.000Z') });
+    statements = { '2026-12': { total: 1000, installments: 300 }, '2027-01': { total: 600, installments: 300 }, '2027-02': { total: 200, installments: 200 } };
+    const debt = await getCardDebt('card-1', 'hh-1', { today: new Date('2026-12-10T00:00:00.000Z') });
+    expect(debt).toEqual({ cents: 180000, installmentInvoices: 3, lastMonth: '2027-02' });
+  });
+
+  it('leaves the invoice already paid out', async () => {
+    db.transaction.findFirst.mockResolvedValue({ date: new Date('2026-12-02T00:00:00.000Z') });
+    statements = { '2026-12': { total: 1000, installments: 300, paid: true }, '2027-01': { total: 600, installments: 300 } };
+    const debt = await getCardDebt('card-1', 'hh-1', { today: new Date('2026-12-10T00:00:00.000Z') });
+    expect(debt.cents).toBe(60000);
+  });
+
+  it('without a parcel still counts the current and the next invoice', async () => {
+    db.transaction.findFirst.mockResolvedValue(null);
+    statements = { '2026-12': { total: 400, installments: 0 }, '2027-01': { total: 150, installments: 0 }, '2027-02': { total: 999, installments: 0 } };
+    const debt = await getCardDebt('card-1', 'hh-1', { today: new Date('2026-12-10T00:00:00.000Z') });
+    expect(debt).toEqual({ cents: 55000, installmentInvoices: 0, lastMonth: null });
+    expect(calculateCreditCardInvoice).toHaveBeenCalledTimes(2);
+  });
+});

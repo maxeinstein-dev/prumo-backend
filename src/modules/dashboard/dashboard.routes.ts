@@ -5,12 +5,13 @@ import {
   requireEditor,
   ensurePersonalHousehold,
 } from '../../shared/middleware/authorization.middleware.js';
-import { cashFlowQuerySchema, dashboardOverviewQuerySchema, homeQuerySchema, incomeSplitQuerySchema, monthCloseBodySchema, monthCloseQuerySchema, netWorthQuerySchema, purchaseSimulationBodySchema, spendingByMethodQuerySchema } from './dashboard.schema.js';
+import { cashFlowQuerySchema, dashboardOverviewQuerySchema, homeQuerySchema, incomeSplitQuerySchema, monthCloseBodySchema, monthCloseQuerySchema, netWorthQuerySchema, purchaseSimulationBodySchema, savingsQuerySchema, spendingByMethodQuerySchema } from './dashboard.schema.js';
 import { loadSpendingByMethod } from './spending-by-method.loader.js';
 import { loadCashFlow } from './cash-flow.loader.js';
 import { loadMonthClose, saveMonthClosing } from './month-close.js';
 import { loadNetWorth } from './net-worth.loader.js';
 import { loadHomeSummary } from './home-summary.loader.js';
+import { loadSavingsSummary } from './savings-summary.loader.js';
 import { loadIncomeSplit } from './income-split.loader.js';
 import { loadPurchaseSimulation } from './purchase-simulation.loader.js';
 import * as dashboardService from './dashboard.service.js';
@@ -517,6 +518,102 @@ export async function dashboardRoutes(app: FastifyInstance) {
     const now = new Date();
     const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     const data = await loadHomeSummary({ householdId, month: query.month, today });
+    return reply.send({ success: true, data });
+  });
+
+  /**
+   * GET /dashboard/savings
+   * The Economias screen of the phone (P27 L5): saved this month against the goal (the Início's own block), the
+   * accumulated with its lines (goals, investments, other assets, debt to settle on the cards), the income of the month
+   * and the economy confirmed by the review. Read-only; the rules are in savings-summary.ts. The debt, the expected
+   * income and the confirmed economy are null when their own read fails.
+   */
+  const nullable = (schema: Record<string, unknown>) => ({ ...schema, nullable: true });
+  const goalsLine = { type: 'object', properties: { cents: { type: 'integer' }, count: { type: 'integer' } } };
+  const valueLine = { type: 'object', properties: { cents: { type: 'integer' }, estimated: { type: 'boolean' } } };
+  app.get('/savings', {
+    schema: {
+      description: 'The Economias screen: saved against the goal, accumulated with its lines and the debt to settle, income of the month, confirmed economy',
+      tags: ['Dashboard'],
+      security: [{ bearerAuth: [] }],
+      querystring: {
+        type: 'object',
+        required: ['month'],
+        properties: {
+          householdId: { type: 'string', format: 'uuid' },
+          month: { type: 'string', pattern: '^\\d{4}-(0[1-9]|1[0-2])$' },
+        },
+      },
+      response: {
+        200: {
+          type: 'object',
+          properties: {
+            success: { type: 'boolean' },
+            data: {
+              type: 'object',
+              properties: {
+                month: { type: 'string' },
+                savings: {
+                  type: 'object',
+                  properties: {
+                    savedCents: { type: 'integer' },
+                    goalCents: { type: ['integer', 'null'] },
+                    accumulatedCents: { type: 'integer' },
+                    estimated: { type: 'boolean' },
+                  },
+                },
+                accumulated: {
+                  type: 'object',
+                  properties: {
+                    totalCents: { type: 'integer' },
+                    goals: goalsLine,
+                    investments: valueLine,
+                    otherAssets: valueLine,
+                    debt: nullable({
+                      type: 'object',
+                      properties: { cents: { type: 'integer' }, installmentInvoices: { type: 'integer' }, lastMonth: { type: ['string', 'null'] } },
+                    }),
+                  },
+                },
+                income: {
+                  type: 'object',
+                  properties: { receivedCents: { type: 'integer' }, expectedCents: { type: ['integer', 'null'] } },
+                },
+                confirmed: nullable({
+                  type: 'object',
+                  properties: {
+                    realizedCents: { type: 'integer' },
+                    count: { type: 'integer' },
+                    items: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          key: { type: 'string' },
+                          label: { type: 'string' },
+                          realizedCents: { type: 'integer' },
+                          confirmedMonths: { type: 'integer' },
+                          decidedMonth: { type: 'string' },
+                        },
+                      },
+                    },
+                  },
+                }),
+              },
+            },
+          },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const query = savingsQuerySchema.parse(request.query);
+    const householdId = query.householdId || await ensurePersonalHousehold(request);
+    await requireHouseholdMember(request, householdId);
+
+    // The server runs in the household's zone (America/Sao_Paulo): its local day is the user's today
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const data = await loadSavingsSummary({ householdId, month: query.month, today });
     return reply.send({ success: true, data });
   });
 

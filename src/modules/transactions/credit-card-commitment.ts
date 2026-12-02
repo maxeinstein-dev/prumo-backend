@@ -252,45 +252,37 @@ const MAX_INSTALLMENT_WALK = 36;
 /**
  * The invoices that can still hold an installment: from the current month (whatever months were asked for) to two
  * months after the latest installment row of the card (an invoice is due at most two months after a purchase), none
- * when the card has no installment row.
+ * when the card has no installment row. `minEnd` (a month) extends the walk at least that far, even without parcels.
  */
 async function unpaidInstallmentInvoices(
   accountId: string,
   householdId: string,
   currentMonth: string,
   invoiceOf: (month: string) => Promise<CommitmentInput>,
+  minEnd?: string,
 ): Promise<CommitmentInput[]> {
   const latest = await prisma.transaction.findFirst({
     where: { accountId, householdId, installmentId: { not: null } },
     orderBy: { date: 'desc' },
     select: { date: true },
   });
-  if (!latest) return [];
-  const lastByRow = addMonthKey(dayString(latest.date).slice(0, 7), 2);
-  const cap = addMonthKey(currentMonth, MAX_INSTALLMENT_WALK);
-  const end = lastByRow < cap ? lastByRow : cap;
+  if (!latest && !minEnd) return [];
+  let end = minEnd ?? currentMonth;
+  if (latest) {
+    const lastByRow = addMonthKey(dayString(latest.date).slice(0, 7), 2);
+    const cap = addMonthKey(currentMonth, MAX_INSTALLMENT_WALK);
+    const walk = lastByRow < cap ? lastByRow : cap;
+    if (walk > end) end = walk;
+  }
   const out: CommitmentInput[] = [];
   for (let month = currentMonth; month <= end; month = addMonthKey(month, 1)) out.push(await invoiceOf(month));
   return out;
 }
 
-/**
- * The card's next invoices side by side: what is already on each one, what the recurrences will still add, and the
- * income expected for the same month. Read-only: it reuses the invoice calculation, month by month.
- */
-export async function getCreditCardCommitment(
-  accountId: string,
-  householdId: string,
-  options: { months?: number; from?: string; today?: Date; personId?: string } = {},
-): Promise<CardCommitment> {
-  if (options.personId) await requirePerson(householdId, options.personId);
-  const count = Math.min(12, Math.max(1, options.months ?? 6));
-  const today = options.today ?? utcToday();
-  const from = options.from ?? dayString(today).slice(0, 7);
-  const keys = Array.from({ length: count }, (_, i) => addMonthKey(from, i));
-
+/** The invoice of a month of the card as the commitment reads it, calculated once per month. */
+function invoiceReader(accountId: string, householdId: string, today: Date): (month: string) => Promise<CommitmentInput> {
   const computed = new Map<string, CommitmentInput>();
-  const invoiceOf = async (month: string): Promise<CommitmentInput> => {
+  return async (month) => {
     const known = computed.get(month);
     if (known) return known;
     const { data } = await calculateCreditCardInvoice(accountId, month, householdId, { limit: 1 }, { today });
@@ -308,6 +300,63 @@ export async function getCreditCardCommitment(
     computed.set(month, invoice);
     return invoice;
   };
+}
+
+/** Everything still to pay on a card: see `buildCardDebt`. */
+export interface CardDebt {
+  /** Whole statement (posted) of every unpaid invoice, in cents, positive. */
+  cents: number;
+  /** Unpaid invoices that still hold an installment. */
+  installmentInvoices: number;
+  /** Last unpaid invoice month with an installment, 'YYYY-MM'; null when none. */
+  lastMonth: string | null;
+}
+
+/** Pure: the statements of the invoices not paid yet, summed in whole cents; a paid invoice owes nothing. */
+export function buildCardDebt(invoices: ReadonlyArray<Pick<CommitmentInput, 'month' | 'state' | 'postedCents' | 'installmentCents'>>): CardDebt {
+  let cents = 0;
+  let installmentInvoices = 0;
+  let lastMonth: string | null = null;
+  for (const invoice of invoices) {
+    if (invoice.state === 'paid') continue;
+    cents += invoice.postedCents;
+    if (invoice.installmentCents > 0) {
+      installmentInvoices += 1;
+      if (lastMonth === null || invoice.month > lastMonth) lastMonth = invoice.month;
+    }
+  }
+  return { cents, installmentInvoices, lastMonth };
+}
+
+/**
+ * Everything that is still to be paid on a card (P27 L5, "Débito a quitar"): the statement of every invoice not paid
+ * yet, from the current month to the last invoice that still holds an installment (at least the current and the next
+ * month). It is the debt of today plus the parcels to come, so it is NOT the card debt of the net worth, which counts
+ * only what is owed up to today (cardDebtAt). Read-only: it reuses the invoice calculation, month by month.
+ */
+export async function getCardDebt(accountId: string, householdId: string, options: { today?: Date } = {}): Promise<CardDebt> {
+  const today = options.today ?? utcToday();
+  const current = dayString(today).slice(0, 7);
+  const invoices = await unpaidInstallmentInvoices(accountId, householdId, current, invoiceReader(accountId, householdId, today), addMonthKey(current, 1));
+  return buildCardDebt(invoices);
+}
+
+/**
+ * The card's next invoices side by side: what is already on each one, what the recurrences will still add, and the
+ * income expected for the same month. Read-only: it reuses the invoice calculation, month by month.
+ */
+export async function getCreditCardCommitment(
+  accountId: string,
+  householdId: string,
+  options: { months?: number; from?: string; today?: Date; personId?: string } = {},
+): Promise<CardCommitment> {
+  if (options.personId) await requirePerson(householdId, options.personId);
+  const count = Math.min(12, Math.max(1, options.months ?? 6));
+  const today = options.today ?? utcToday();
+  const from = options.from ?? dayString(today).slice(0, 7);
+  const keys = Array.from({ length: count }, (_, i) => addMonthKey(from, i));
+
+  const invoiceOf = invoiceReader(accountId, householdId, today);
 
   const invoices: CommitmentInput[] = [];
   for (const month of keys) invoices.push(await invoiceOf(month));

@@ -5,7 +5,7 @@ import { normalizeCategoryName } from '../../shared/utils/categoryHelpers.js';
 import { budgetSpendingWhere, sumSpending } from '../budgets/budget-spending.js';
 import { getBudgetSummary } from '../budgets/budgets.service.js';
 import { getReview } from '../review/review.service.js';
-import { buildHomeSummary, type BudgetLine, type HomeSummary } from './home-summary.js';
+import { buildHomeSummary, buildSavingsBlock, type BudgetLine, type HomeSummary } from './home-summary.js';
 import { loadNetWorth } from './net-worth.loader.js';
 
 /** Most months the net worth walks back for the month shown (its own limit). */
@@ -50,28 +50,57 @@ async function paidParts(
   };
 }
 
-export async function loadHomeSummary(params: { householdId: string; month: string; today: string }): Promise<HomeSummary> {
-  const { householdId, month, today } = params;
-  const current = today.slice(0, 7);
-
+/** The expense budgets of the month and the name of the household's "Investimentos" among them. */
+async function readBudgets(householdId: string, month: string) {
   const summary = await getBudgetSummary({ householdId, month } as never);
   // Only expense budgets: an income budget above its limit is good news, never something to look at
   const budgets = summary.budgets.filter((b) => b.type === CategoryType.EXPENSE);
   const investmentsCategoryName = await investmentsCategoryOf(householdId, new Set(budgets.map((b) => b.categoryName)));
+  return { budgets, investmentsCategoryName };
+}
 
-  const lines: BudgetLine[] = await Promise.all(
-    budgets.map(async (b) => ({
-      categoryName: b.categoryName,
-      limitCents: toCents(b.monthlyLimit),
-      measuredCents: toCents(b.measured),
-      ...(await paidParts(householdId, month, b)),
-    })),
-  );
+type ReadBudget = Awaited<ReturnType<typeof readBudgets>>['budgets'][number];
 
+async function lineOf(householdId: string, month: string, b: ReadBudget): Promise<BudgetLine> {
+  return { categoryName: b.categoryName, limitCents: toCents(b.monthlyLimit), measuredCents: toCents(b.measured), ...(await paidParts(householdId, month, b)) };
+}
+
+/** The net worth as of `today`, and the figures of `month` in it (the last one when the month is outside the window). */
+export async function loadShownNetWorth(householdId: string, month: string, today: string) {
   // The same local day as the rest: the net worth's own default is the UTC day, a month ahead late on the last night
-  const netWorth = await loadNetWorth({ householdId, months: monthsFrom(month, current), today: new Date(`${today}T00:00:00.000Z`) } as never);
+  const netWorth = await loadNetWorth({ householdId, months: monthsFrom(month, today.slice(0, 7)), today: new Date(`${today}T00:00:00.000Z`) } as never);
   const shown = netWorth.months.find((m) => m.month === month) ?? netWorth.months[netWorth.months.length - 1];
   const estimated = netWorth.composition.some((c) => c.kind === 'investment' && c.estimated);
+  return { netWorth, shown, estimated };
+}
+
+/**
+ * The saved-against-goal block and the accumulated of the month, read once for the Início and for the Economias
+ * screen: only the Investimentos budget has its paid entries read here.
+ */
+export async function loadSavingsBlock(params: { householdId: string; month: string; today: string }) {
+  const { householdId, month, today } = params;
+  const { budgets, investmentsCategoryName } = await readBudgets(householdId, month);
+  const invest = budgets.find((b) => b.categoryName === investmentsCategoryName);
+  const lines = invest ? [await lineOf(householdId, month, invest)] : [];
+  const { netWorth, shown, estimated } = await loadShownNetWorth(householdId, month, today);
+  const input = {
+    investmentsCategoryName,
+    budgets: lines,
+    investmentsCents: shown ? toCents(shown.investments) : 0,
+    reservesCents: shown ? toCents(shown.reserves) : 0,
+    accumulatedEstimated: estimated,
+  };
+  return { input, savings: buildSavingsBlock(input), netWorth, shown };
+}
+
+export async function loadHomeSummary(params: { householdId: string; month: string; today: string }): Promise<HomeSummary> {
+  const { householdId, month, today } = params;
+  const current = today.slice(0, 7);
+
+  const { budgets, investmentsCategoryName } = await readBudgets(householdId, month);
+  const lines: BudgetLine[] = await Promise.all(budgets.map((b) => lineOf(householdId, month, b)));
+  const { shown, estimated } = await loadShownNetWorth(householdId, month, today);
 
   const review = month <= current ? await getReview(prisma as never, { householdId, month }) : null;
   // The Início looks for possible mistakes: an item whose entries are all still unpaid is a forecast the user typed
