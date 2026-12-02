@@ -36,6 +36,8 @@ const table = (name: 'category' | 'transaction' | 'recurringTransaction' | 'budg
   },
 });
 
+// P27 L6: the automatic income base reads the payroll; these scenarios have none, so only the typed values count
+vi.mock('../payroll/payroll.links.js', () => ({ loadPayrollLinks: vi.fn(async () => []) }));
 vi.mock('../../shared/db/prisma.js', () => {
   const client: Row = {
     category: table('category'), transaction: table('transaction'), recurringTransaction: table('recurringTransaction'), budget: table('budget'),

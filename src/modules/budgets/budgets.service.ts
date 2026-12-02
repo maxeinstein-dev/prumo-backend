@@ -1,7 +1,8 @@
 import { monthOrRangeWhere } from '../../shared/utils/competence.js';
 import { budgetSpendingWhere, measureOf, measuredAmount, ownSpentOf, sumSpending } from './budget-spending.js';
 import { pickEffectiveBudgets } from './budget-effective.js';
-import { loadIncomeBasesFor, resolveBudgetLimit, viewMonth, type IncomeBaseRow } from './budget-income-share.js';
+import { resolveBudgetLimit, viewMonth, type IncomeBases } from './budget-income-share.js';
+import { loadIncomeBasesFor } from './income-base.loader.js';
 import { monthOfDate } from '../../shared/utils/competence.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
@@ -39,7 +40,7 @@ type StoredBudget = {
  * with the form in force (`fixed` | `share`) and the percentage. A percentage with no base in force answers
  * `monthlyLimit: null` (no calculable ceiling), never 0.
  */
-function presentBudget<T extends StoredBudget>(budget: T, bases: readonly IncomeBaseRow[], month?: string) {
+function presentBudget<T extends StoredBudget>(budget: T, bases: IncomeBases, month?: string) {
   const resolved = resolveBudgetLimit(budget, bases, viewMonth(budget.month, month));
   return {
     ...budget,

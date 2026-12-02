@@ -4,7 +4,8 @@
  */
 import type { Prisma, PrismaClient } from '../../generated/prisma/client.js';
 import { monthStartOf, pickEffectiveBudgets } from '../budgets/budget-effective.js';
-import { effectiveLimitCents, loadIncomeBasesFor } from '../budgets/budget-income-share.js';
+import { effectiveLimitCents } from '../budgets/budget-income-share.js';
+import { loadIncomeBasesFor } from '../budgets/income-base.loader.js';
 import { loadTheirShares } from '../people/own-share.js';
 import { isInstallment } from '../recurring-transactions/detect.js';
 import { runDetection } from '../recurring-transactions/recurring-detect.service.js';
