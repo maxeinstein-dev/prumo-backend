@@ -11,7 +11,7 @@
 import { effectiveClosingDay } from '../accounts/closing-day.js';
 import { blockedText } from './open-finance.analyze.js';
 import { compareInstallments, invoiceMonthOf, invoiceRange, type InstallmentCheck } from './open-finance.installments.js';
-import type { PluggyBill, PluggyClient } from './pluggy.client.js';
+import { PluggyError, type PluggyBill, type PluggyClient } from './pluggy.client.js';
 
 /**
  * Installments are checked from the last closed invoice to 11 after the open one (Pluggy lists up to ~400 days ahead).
@@ -20,6 +20,11 @@ import type { PluggyBill, PluggyClient } from './pluggy.client.js';
  */
 const INSTALLMENT_MONTHS_BACK = 1;
 const INSTALLMENT_MONTHS_AHEAD = 11;
+/**
+ * The bank is asked from one more month back: Pluggy filters by the transaction date and the check by the bill month,
+ * so an installment dated before its bill's window still comes (on the real card each date fell inside its window).
+ */
+const BANK_EXTRA_DAYS_BACK = 31;
 
 export const BILLS_SHOWN = 4;
 const DUE_SLACK_DAYS = 5;
@@ -179,11 +184,14 @@ async function checkInstallments(
   const fromMonth = shiftMonth(openMonth, -INSTALLMENT_MONTHS_BACK);
   const toMonth = shiftMonth(openMonth, INSTALLMENT_MONTHS_AHEAD);
   const range = invoiceRange(fromMonth, toMonth, closingDay);
+  const bankFrom = new Date(Date.parse(`${range.from}T00:00:00.000Z`) - BANK_EXTRA_DAYS_BACK * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
   let bankRows;
   try {
-    bankRows = await client.listTransactions(pluggyAccountId, range);
-  } catch {
-    return null;
+    bankRows = await client.listTransactions(pluggyAccountId, { from: bankFrom, to: range.to });
+  } catch (error) {
+    // The bank could not answer: the bills still come. Anything else is a bug and is not hidden.
+    if (error instanceof PluggyError) return null;
+    throw error;
   }
   const rows = await db.transaction.findMany({
     where: {
@@ -218,6 +226,7 @@ async function checkInstallments(
         status: t.status,
       })),
     closingDay,
+    dueDay: account.dueDay ?? null,
     today,
     fromMonth,
     toMonth,

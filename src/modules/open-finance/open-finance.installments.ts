@@ -4,8 +4,10 @@
  * `billForecastDate`, the month of the bill the installment falls in). The same installment from two sources is more
  * trustworthy than from one. Reads only: nothing is created or fixed here (P25, decision 3).
  *
- * The bank's bill month is compared with Prumo's invoice label (the invoice whose window holds the date, the same window
- * the Cartões page uses). On the real card both agreed on every installment when this was written (01/12/2026).
+ * Prumo's invoice label (the invoice whose window holds the date, the same window the Cartões page uses) is turned into
+ * the month the invoice is due, which is how the bank names a bill. On the real card (due day after the closing day,
+ * so both months are the same) the two agreed on every installment when this was written (01/12/2026); a card due
+ * before it closes is due the month after its label.
  */
 import { creditCardInvoiceWindow } from '../transactions/credit-card-invoice.service.js';
 
@@ -72,6 +74,12 @@ export function invoiceMonthOf(date: string, closingDay: number | null): string 
   return shiftMonth(own, 1);
 }
 
+/** Month ('YYYY-MM') the invoice labelled `label` is due: the same month when the due day comes after the closing day. */
+export function dueMonthOf(label: string, card: { closingDay: number | null; dueDay: number | null }): string {
+  if (!card.closingDay || !card.dueDay) return label;
+  return card.dueDay > card.closingDay ? label : shiftMonth(label, 1);
+}
+
 /** First and last day ('YYYY-MM-DD') of the invoice windows from `fromMonth` to `toMonth`. */
 export function invoiceRange(fromMonth: string, toMonth: string, closingDay: number | null): { from: string; to: string } {
   const first = creditCardInvoiceWindow(Number(fromMonth.slice(0, 4)), Number(fromMonth.slice(5, 7)), closingDay);
@@ -83,6 +91,7 @@ export function compareInstallments(input: {
   prumo: readonly PrumoInstallment[];
   bank: readonly BankInstallment[];
   closingDay: number | null;
+  dueDay: number | null;
   /** 'YYYY-MM-DD' */
   today: string;
   fromMonth: string;
@@ -91,7 +100,7 @@ export function compareInstallments(input: {
   const inRange = (month: string) => month >= input.fromMonth && month <= input.toMonth;
   const prumo = input.prumo
     .filter((p) => p.total > 1)
-    .map((p) => ({ ...p, month: invoiceMonthOf(p.date, input.closingDay) }))
+    .map((p) => ({ ...p, month: dueMonthOf(invoiceMonthOf(p.date, input.closingDay), input) }))
     .filter((p) => inRange(p.month));
   const bank = input.bank.filter((b): b is BankInstallment & { billMonth: string } => b.total > 1 && b.billMonth !== null && inRange(b.billMonth));
 
@@ -119,7 +128,7 @@ export function compareInstallments(input: {
     }
   }
 
-  const openMonth = invoiceMonthOf(input.today, input.closingDay);
+  const openMonth = dueMonthOf(invoiceMonthOf(input.today, input.closingDay), input);
   const divergences: InstallmentDivergence[] = [];
   let matched = 0;
   let waiting = 0;

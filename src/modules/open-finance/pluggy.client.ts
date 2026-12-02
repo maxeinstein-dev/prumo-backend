@@ -211,7 +211,7 @@ function installmentOf(meta: unknown): Pick<PluggyTransaction, 'installment'> {
     return {};
   }
   const forecast = str((meta as Json).billForecastDate);
-  return { installment: { number, total, billMonth: forecast && /^\d{4}-\d{2}$/.test(forecast) ? forecast : null } };
+  return { installment: { number, total, billMonth: forecast && /^\d{4}-\d{2}(-\d{2})?$/.test(forecast) ? forecast.slice(0, 7) : null } };
 }
 
 function toBill(raw: Json): PluggyBill {

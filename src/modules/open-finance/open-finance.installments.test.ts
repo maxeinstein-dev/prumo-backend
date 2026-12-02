@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { compareInstallments, invoiceMonthOf, type BankInstallment, type PrumoInstallment } from './open-finance.installments.js';
+import { compareInstallments, dueMonthOf, invoiceMonthOf, type BankInstallment, type PrumoInstallment } from './open-finance.installments.js';
 
 // Invented values only. Card closing on day 2: the invoice labelled 2027-01 runs from 2 Dec to 1 Jan.
 const CLOSING = 2;
@@ -26,7 +26,7 @@ const bank = (billMonth: string | null, number: number, total: number, cents: nu
 });
 
 const run = (p: PrumoInstallment[], b: BankInstallment[]) =>
-  compareInstallments({ prumo: p, bank: b, closingDay: CLOSING, today: TODAY, fromMonth: '2026-11', toMonth: '2027-12' });
+  compareInstallments({ prumo: p, bank: b, closingDay: CLOSING, dueDay: 9, today: TODAY, fromMonth: '2026-11', toMonth: '2027-12' });
 
 describe('invoiceMonthOf', () => {
   it('a date belongs to the invoice whose window holds it (closing day starts the next window)', () => {
@@ -43,7 +43,28 @@ describe('invoiceMonthOf', () => {
   });
 });
 
+describe('dueMonthOf', () => {
+  it('the bank names a bill by the month it is due: the invoice label when the due day comes after the closing day, the next month otherwise', () => {
+    expect(dueMonthOf('2026-12', { closingDay: 2, dueDay: 9 })).toBe('2026-12');
+    expect(dueMonthOf('2026-12', { closingDay: 26, dueDay: 3 })).toBe('2027-01');
+    expect(dueMonthOf('2026-12', { closingDay: null, dueDay: null })).toBe('2026-12');
+  });
+});
+
 describe('compareInstallments', () => {
+  it('a card due before it closes (due 3, closing 26): the bank month is the due month, one after the invoice label', () => {
+    const result = compareInstallments({
+      prumo: [prumo('2026-12-10', 2, 4, 1000)],
+      bank: [bank('2027-01', 2, 4, 1000)],
+      closingDay: 26,
+      dueDay: 3,
+      today: '2026-12-10',
+      fromMonth: '2026-11',
+      toMonth: '2027-12',
+    });
+    expect(result).toEqual({ matched: 1, waiting: 0, divergences: [] });
+  });
+
   it('the same installment on both sides, in the same invoice month, is a match (1 cent apart still matches)', () => {
     const result = run(
       [prumo('2026-12-01', 3, 10, 12345), prumo('2027-01-01', 4, 10, 12345)],
