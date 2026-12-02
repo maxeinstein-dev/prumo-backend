@@ -5,10 +5,26 @@
  *   against `statementTotal` (the net purchases of the invoice window, the figure comparable with the bank);
  * - the card's balance and limit at the bank beside Prumo's, as information (Pluggy does not document what a card's
  *   balance holds).
+ * - the installments of the card at the bank against Prumo's (P25 L7, open-finance.installments.ts).
  * Reads only.
  */
+import { effectiveClosingDay } from '../accounts/closing-day.js';
 import { blockedText } from './open-finance.analyze.js';
-import type { PluggyBill, PluggyClient } from './pluggy.client.js';
+import { compareInstallments, invoiceMonthOf, invoiceRange, type InstallmentCheck } from './open-finance.installments.js';
+import { PluggyError, type PluggyBill, type PluggyClient } from './pluggy.client.js';
+
+/**
+ * Installments are checked from the last closed invoice to 11 after the open one (Pluggy lists up to ~400 days ahead).
+ * Older invoices are paid and their totals are already checked by the bills; on the real card they also held the
+ * sheet-era rows (MaxFin), whose amounts do not match the bank's installment by installment (01/12/2026).
+ */
+const INSTALLMENT_MONTHS_BACK = 1;
+const INSTALLMENT_MONTHS_AHEAD = 11;
+/**
+ * The bank is asked from one more month back: Pluggy filters by the transaction date and the check by the bill month,
+ * so an installment dated before its bill's window still comes (on the real card each date fell inside its window).
+ */
+const BANK_EXTRA_DAYS_BACK = 31;
 
 export const BILLS_SHOWN = 4;
 const DUE_SLACK_DAYS = 5;
@@ -68,7 +84,16 @@ export async function compareBills(bills: readonly PluggyBill[], loadInvoice: (m
 
 export interface CardsDb {
   openFinanceLink: { findMany(args: unknown): Promise<Array<{ pluggyItemId: string; pluggyAccountId: string | null; accountId: string | null }>> };
-  account: { findMany(args: unknown): Promise<Array<{ id: string; name: string; type: string; totalBalance: unknown; creditLimit: unknown }>> };
+  account: {
+    findMany(args: unknown): Promise<
+      Array<{ id: string; name: string; type: string; totalBalance: unknown; creditLimit: unknown; closingDay?: number | null; dueDay?: number | null }>
+    >;
+  };
+  transaction: {
+    findMany(args: unknown): Promise<
+      Array<{ id: string; description: string | null; date: Date; amount: unknown; installmentNumber: number | null; totalInstallments: number | null }>
+    >;
+  };
 }
 
 export type CardCheck =
@@ -87,6 +112,8 @@ export type CardCheck =
         dueDate: string | null;
       };
       bills: BillLine[];
+      /** null when the bank transactions could not be read (the bills still come). */
+      installments: InstallmentCheck | null;
     };
 
 export async function checkCards(input: {
@@ -94,7 +121,10 @@ export async function checkCards(input: {
   db: CardsDb;
   client: PluggyClient;
   loadInvoice: (accountId: string, month: string) => Promise<PrumoInvoice>;
+  /** 'YYYY-MM-DD'; defaults to the UTC day. */
+  today?: string;
 }): Promise<CardCheck[]> {
+  const today = input.today ?? new Date().toISOString().slice(0, 10);
   const links = (
     await input.db.openFinanceLink.findMany({
       where: { householdId: input.householdId, pluggyAccountId: { not: null }, accountId: { not: null } },
@@ -105,7 +135,7 @@ export async function checkCards(input: {
   if (links.length === 0) return [];
   const accounts = await input.db.account.findMany({
     where: { id: { in: links.map((l) => l.accountId!) }, householdId: input.householdId, type: 'CREDIT' },
-    select: { id: true, name: true, type: true, totalBalance: true, creditLimit: true },
+    select: { id: true, name: true, type: true, totalBalance: true, creditLimit: true, closingDay: true, dueDay: true },
   });
 
   const checks: CardCheck[] = [];
@@ -135,7 +165,70 @@ export async function checkCards(input: {
         dueDate: card?.dueDate ?? null,
       },
       bills,
+      installments: await checkInstallments(input.db, input.client, input.householdId, account, link.pluggyAccountId!, today),
     });
   }
   return checks;
+}
+
+async function checkInstallments(
+  db: CardsDb,
+  client: PluggyClient,
+  householdId: string,
+  account: { id: string; closingDay?: number | null; dueDay?: number | null },
+  pluggyAccountId: string,
+  today: string,
+): Promise<InstallmentCheck | null> {
+  const closingDay = effectiveClosingDay(account);
+  const openMonth = invoiceMonthOf(today, closingDay);
+  const fromMonth = shiftMonth(openMonth, -INSTALLMENT_MONTHS_BACK);
+  const toMonth = shiftMonth(openMonth, INSTALLMENT_MONTHS_AHEAD);
+  const range = invoiceRange(fromMonth, toMonth, closingDay);
+  const bankFrom = new Date(Date.parse(`${range.from}T00:00:00.000Z`) - BANK_EXTRA_DAYS_BACK * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  let bankRows;
+  try {
+    bankRows = await client.listTransactions(pluggyAccountId, { from: bankFrom, to: range.to });
+  } catch (error) {
+    // The bank could not answer: the bills still come. Anything else is a bug and is not hidden.
+    if (error instanceof PluggyError) return null;
+    throw error;
+  }
+  const rows = await db.transaction.findMany({
+    where: {
+      householdId,
+      accountId: account.id,
+      type: 'EXPENSE',
+      totalInstallments: { gt: 1 },
+      installmentNumber: { not: null },
+      date: { gte: new Date(`${range.from}T00:00:00.000Z`), lte: new Date(`${range.to}T00:00:00.000Z`) },
+    },
+    select: { id: true, description: true, date: true, amount: true, installmentNumber: true, totalInstallments: true },
+    orderBy: [{ date: 'asc' }, { id: 'asc' }],
+  });
+  return compareInstallments({
+    prumo: rows.map((r) => ({
+      id: r.id,
+      description: r.description ?? '',
+      date: r.date.toISOString().slice(0, 10),
+      amountCents: Math.abs(Math.round(Number(r.amount) * 100)),
+      number: r.installmentNumber!,
+      total: r.totalInstallments!,
+    })),
+    bank: bankRows
+      .filter((t) => t.type === 'DEBIT' && t.installment)
+      .map((t) => ({
+        id: t.id,
+        description: t.description,
+        amountCents: Math.abs(Math.round(t.amount * 100)),
+        number: t.installment!.number,
+        total: t.installment!.total,
+        billMonth: t.installment!.billMonth,
+        status: t.status,
+      })),
+    closingDay,
+    dueDay: account.dueDay ?? null,
+    today,
+    fromMonth,
+    toMonth,
+  });
 }

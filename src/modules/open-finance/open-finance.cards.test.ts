@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { checkCards, compareBills } from './open-finance.cards.js';
-import type { PluggyBill, PluggyClient } from './pluggy.client.js';
+import { PluggyError, type PluggyBill, type PluggyClient } from './pluggy.client.js';
 
 // Invented values only.
 const bill = (dueDate: string, totalAmount: number, closingDate: string | null = null): PluggyBill => ({ id: `b-${dueDate}`, dueDate, closingDate, totalAmount });
@@ -40,12 +40,14 @@ describe('checkCards', () => {
       ],
     },
     account: { findMany: async () => [{ id: 'acc-card', name: 'Cartão Exemplo', type: 'CREDIT', totalBalance: '1500.00', creditLimit: '5000.00' }] },
+    transaction: { findMany: async () => [] },
   };
   const client = (status = 'UPDATED'): PluggyClient =>
     ({
       getItem: async (id: string) => ({ id, status, executionStatus: status === 'UPDATED' ? 'SUCCESS' : 'USER_AUTHORIZATION_EXPIRED', consentExpiresAt: null, connectorName: null }),
       listCards: async () => [{ id: 'pc', balance: 2400.5, closeDate: '2026-12-01', dueDate: '2026-12-08', creditLimit: 5000, availableCreditLimit: 2599.5, minimumPayment: null }],
       listBills: async () => [bill('2026-11-08', 1234.56)],
+      listTransactions: async () => [],
     }) as unknown as PluggyClient;
 
   it('for each link to a card: the bank balance and limit beside Prumo, and the bills compared', async () => {
@@ -57,8 +59,66 @@ describe('checkCards', () => {
         blocked: null,
         card: { bankBalanceCents: 240050, prumoBalanceCents: 150000, bankLimitCents: 500000, bankAvailableCents: 259950, prumoLimitCents: 500000, closeDate: '2026-12-01', dueDate: '2026-12-08' },
         bills: [{ dueDate: '2026-11-08', month: '2026-11', bankCents: 123456, prumoCents: 121256, diffCents: 2200, state: 'paid' }],
+        installments: { matched: 0, waiting: 0, divergences: [] },
       },
     ]);
+  });
+
+  it('the installments of the card are checked against the bank, from the last closed invoice (the one before the open one) on', async () => {
+    const calls: Array<{ accountId: string; range: { from: string; to: string } }> = [];
+    const findMany = vi.fn(async () => [
+      { id: 'p-1', description: 'Loja Inventada', date: new Date('2027-01-01T00:00:00Z'), amount: '50.00', installmentNumber: 2, totalInstallments: 3 },
+      { id: 'p-2', description: 'Loja Inventada', date: new Date('2027-02-01T00:00:00Z'), amount: '50.00', installmentNumber: 3, totalInstallments: 3 },
+    ]);
+    const withTx = {
+      ...db,
+      account: { findMany: async () => [{ id: 'acc-card', name: 'Cartão Exemplo', type: 'CREDIT', totalBalance: '0', creditLimit: '0', closingDay: 2, dueDay: 9 }] },
+      transaction: { findMany },
+    };
+    const bankClient = {
+      ...client(),
+      listTransactions: async (accountId: string, range: { from: string; to: string }) => {
+        calls.push({ accountId, range });
+        return [
+          { id: 'b-1', accountId, date: '2026-12-20', description: 'LOJA INVENTADA', amount: 50, type: 'DEBIT', status: 'PENDING', installment: { number: 2, total: 3, billMonth: '2027-01' } },
+          { id: 'b-2', accountId, date: '2026-12-20', description: 'PAGAMENTO', amount: -50, type: 'CREDIT', status: 'POSTED', installment: { number: 3, total: 3, billMonth: '2027-02' } },
+          { id: 'b-3', accountId, date: '2026-12-20', description: 'UMA VEZ', amount: 80, type: 'DEBIT', status: 'POSTED' },
+        ];
+      },
+    } as unknown as PluggyClient;
+
+    const [check] = await checkCards({ householdId: 'hh', db: withTx as never, client: bankClient, loadInvoice: async (_a, m) => loadInvoice(m), today: '2026-12-10' });
+    expect(calls).toEqual([{ accountId: 'pc', range: { from: '2026-10-02', to: '2027-12-01' } }]);
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          householdId: 'hh',
+          accountId: 'acc-card',
+          type: 'EXPENSE',
+          totalInstallments: { gt: 1 },
+          installmentNumber: { not: null },
+          date: { gte: new Date('2026-11-02T00:00:00.000Z'), lte: new Date('2027-12-01T00:00:00.000Z') },
+        }),
+      }),
+    );
+    expect(check).toMatchObject({
+      installments: {
+        matched: 1,
+        waiting: 0,
+        divergences: [{ kind: 'ONLY_PRUMO', number: 3, total: 3, amountCents: 5000, prumoMonth: '2027-02', bankMonth: null, transactionId: 'p-2' }],
+      },
+    });
+  });
+
+  it('when the bank transactions cannot be read, the bills still come and the installments say so', async () => {
+    const failing = { ...client(), listTransactions: async () => { throw new PluggyError('http', 502); } } as unknown as PluggyClient;
+    const [check] = await checkCards({ householdId: 'hh', db: db as never, client: failing, loadInvoice: async (_a, m) => loadInvoice(m), today: '2026-12-10' });
+    expect(check).toMatchObject({ bills: [{ dueDate: '2026-11-08' }], installments: null });
+  });
+
+  it('a bug while reading the installments is not hidden as "could not read"', async () => {
+    const broken = { ...client(), listTransactions: async () => { throw new TypeError('bug'); } } as unknown as PluggyClient;
+    await expect(checkCards({ householdId: 'hh', db: db as never, client: broken, loadInvoice: async (_a, m) => loadInvoice(m), today: '2026-12-10' })).rejects.toThrow('bug');
   });
 
   it('an expired authorization is reported, not read', async () => {
