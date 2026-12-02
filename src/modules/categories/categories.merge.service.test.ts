@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Row = Record<string, any>;
-const db: { category: Row[]; transaction: Row[]; recurringTransaction: Row[]; budget: Row[]; categoryGroupAssignment: Row[]; locks: string[] } = {
-  category: [], transaction: [], recurringTransaction: [], budget: [], categoryGroupAssignment: [], locks: [],
+const db: { category: Row[]; transaction: Row[]; recurringTransaction: Row[]; budget: Row[]; categoryGroupAssignment: Row[]; householdIncomeBase: Row[]; locks: string[] } = {
+  category: [], transaction: [], recurringTransaction: [], budget: [], categoryGroupAssignment: [], householdIncomeBase: [], locks: [],
 };
 const data = () => JSON.stringify({ ...db, locks: [] });
 const match = (row: Row, where: Row): boolean =>
@@ -11,7 +11,7 @@ const match = (row: Row, where: Row): boolean =>
     if (v && typeof v === 'object' && 'not' in v) return row[k] !== v.not;
     return row[k] === v;
   });
-const table = (name: 'category' | 'transaction' | 'recurringTransaction' | 'budget' | 'categoryGroupAssignment') => ({
+const table = (name: 'category' | 'transaction' | 'recurringTransaction' | 'budget' | 'categoryGroupAssignment' | 'householdIncomeBase') => ({
   findFirst: async ({ where }: { where: Row }) => db[name].find((r) => match(r, where)) ?? null,
   findUnique: async ({ where }: { where: Row }) => db[name].find((r) => match(r, where)) ?? null,
   findMany: async ({ where }: { where: Row }) => db[name].filter((r) => match(r, where)),
@@ -39,7 +39,7 @@ const table = (name: 'category' | 'transaction' | 'recurringTransaction' | 'budg
 vi.mock('../../shared/db/prisma.js', () => {
   const client: Row = {
     category: table('category'), transaction: table('transaction'), recurringTransaction: table('recurringTransaction'), budget: table('budget'),
-    categoryGroupAssignment: table('categoryGroupAssignment'),
+    categoryGroupAssignment: table('categoryGroupAssignment'), householdIncomeBase: table('householdIncomeBase'),
     $queryRaw: async (strings: TemplateStringsArray, id: string) => {
       if (!strings.join('?').includes('FOR UPDATE')) throw new Error('unexpected raw query');
       db.locks.push(id);
@@ -74,6 +74,7 @@ beforeEach(() => {
     { id: 't4', householdId: OTHER_HOUSEHOLD, categoryName: `CUSTOM:${SRC}` },
   ];
   db.categoryGroupAssignment = [];
+  db.householdIncomeBase = [];
   db.recurringTransaction = [{ id: 'r1', householdId: HOUSEHOLD, categoryName: `CUSTOM:${SRC}` }];
   db.budget = [
     { id: 'b1', householdId: HOUSEHOLD, categoryName: `CUSTOM:${SRC}`, month: new Date('2026-01-01'), monthlyLimit: 100 },
@@ -159,5 +160,42 @@ describe('mergeCategory', () => {
   it('a target of another household does not exist', async () => {
     await expect(mergeCategory(HOUSEHOLD, { sourceId: SRC, targetCategoryId: FOREIGN, preview: false })).rejects.toMatchObject({ statusCode: 404 });
     expect(db.category.map((c) => c.id)).toContain(SRC);
+  });
+});
+
+// P27 L6: two budgets of the same month are added into one; with a percentage involved the sum keeps meaning.
+describe('mergeCategory and the percentage of the income base', () => {
+  const budgetOf = (id: string, name: string, month: string, over: Row) => ({ id, householdId: HOUSEHOLD, categoryName: name, month: new Date(month), monthlyLimit: 0, incomeSharePercent: null, ...over });
+
+  it('two percentages of the same month are added', async () => {
+    db.budget = [
+      budgetOf('b1', `CUSTOM:${SRC}`, '2026-01-01', { incomeSharePercent: 4 }),
+      budgetOf('b3', `CUSTOM:${DST}`, '2026-01-01', { incomeSharePercent: 6 }),
+    ];
+    await mergeCategory(HOUSEHOLD, { sourceId: SRC, targetCategoryId: DST, preview: false });
+    expect(db.budget).toHaveLength(1);
+    expect(Number(db.budget[0]!.incomeSharePercent)).toBe(10);
+    expect(db.budget[0]!.monthlyLimit).toBe(0);
+  });
+
+  it('a percentage and a fixed amount are added in reais with the base of the month, and the result is a fixed amount', async () => {
+    db.householdIncomeBase = [{ householdId: HOUSEHOLD, month: new Date('2026-01-01'), amount: { toNumber: () => 5000 } }];
+    db.budget = [
+      budgetOf('b1', `CUSTOM:${SRC}`, '2026-01-01', { incomeSharePercent: 4 }), // R$ 200
+      budgetOf('b3', `CUSTOM:${DST}`, '2026-01-01', { monthlyLimit: 30 }),
+    ];
+    await mergeCategory(HOUSEHOLD, { sourceId: SRC, targetCategoryId: DST, preview: false });
+    expect(db.budget).toHaveLength(1);
+    expect(db.budget[0]!.monthlyLimit).toBe(230);
+    expect(db.budget[0]!.incomeSharePercent).toBeNull();
+  });
+
+  it('a percentage and a fixed amount with no base in force cannot be added: the merge is refused and nothing changes', async () => {
+    db.budget = [
+      budgetOf('b1', `CUSTOM:${SRC}`, '2026-01-01', { incomeSharePercent: 4 }),
+      budgetOf('b3', `CUSTOM:${DST}`, '2026-01-01', { monthlyLimit: 30 }),
+    ];
+    await expect(mergeCategory(HOUSEHOLD, { sourceId: SRC, targetCategoryId: DST, preview: false })).rejects.toMatchObject({ code: 'CATEGORY_MERGE_BUDGET_UNRESOLVABLE' });
+    expect(db.budget).toHaveLength(2);
   });
 });

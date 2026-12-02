@@ -6,6 +6,7 @@ import { forecastBatch } from '../recurring-transactions/recurring-forecast.js';
 import { TransactionType, CategoryType, GENERAL_BUDGET_CATEGORY, getCategoriesByType, getCategoryColor, CATEGORY_NAME_DISPLAY } from '../../shared/enums/index.js';
 import { isCustomCategoryName, toCustomCategoryName } from '../../shared/utils/categoryHelpers.js';
 import { budgetStatusOf } from '../budgets/budget-status.js';
+import { effectiveLimit, loadIncomeBasesFor } from '../budgets/budget-income-share.js';
 import { NOT_INVOICE_PAYMENT, expenseDelta, incomeDelta, isInvestmentContribution, isRefundRow } from '../budgets/budget-spending.js';
 import type {
   DashboardOverviewQuery,
@@ -127,9 +128,15 @@ export async function getDashboardOverview(query: DashboardOverviewQuery): Promi
     recurringTransactions
   );
 
-  // Budget vs Realized
+  // Budget vs Realized. The ceiling of each budget in this month comes from the one function every reader uses (P27 L6);
+  // a percentage with no income base in force has no ceiling to compare with and is left out.
+  const incomeBases = await loadIncomeBasesFor(prisma, householdId, budgets);
+  const resolvedBudgets = budgets.flatMap((b) => {
+    const monthlyLimit = effectiveLimit(b, incomeBases, month);
+    return monthlyLimit === null ? [] : [{ ...b, monthlyLimit }];
+  });
   const budgetVsRealized = calculateBudgetVsRealized(
-    budgets,
+    resolvedBudgets,
     currentMonthTransactions,
     summary,
     theirShares

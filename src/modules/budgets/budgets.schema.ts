@@ -23,17 +23,25 @@ export const budgetCategoryNameSchema = z.union([
 export const budgetMeasureEnum = z.enum(['WHOLE', 'OWN_SHARE']);
 const OWN_SHARE_ONLY_EXPENSE = 'Only an expense budget can be measured by the own share';
 
+/** P27 L6: the ceiling as a percentage of the income base: above 0 and at most 100 (12.5 = 12.5%). */
+const incomeSharePercentSchema = z.coerce.number().gt(0, 'The percentage must be above 0').max(100, 'The percentage must be at most 100');
+const AMOUNT_OR_SHARE = 'Send the monthly limit or the income share, exactly one of them';
+
 /**
  * Create budget request
  */
 export const createBudgetSchema = z.object({
   householdId: z.string().uuid().optional(), // Optional - will create personal household if not provided
   categoryName: budgetCategoryNameSchema,
-  monthlyLimit: z.coerce.number().positive('Monthly limit must be positive'),
+  monthlyLimit: z.coerce.number().positive('Monthly limit must be positive').optional(),
+  // P27 L6: a percentage of the household's income base instead of a fixed amount
+  incomeSharePercent: incomeSharePercentSchema.optional(),
   month: localDateSchema,
   type: categoryTypeEnum,
   measure: budgetMeasureEnum.default('WHOLE'),
-}).refine((v) => v.measure !== 'OWN_SHARE' || v.type === CategoryType.EXPENSE, { message: OWN_SHARE_ONLY_EXPENSE, path: ['measure'] });
+})
+  .refine((v) => v.measure !== 'OWN_SHARE' || v.type === CategoryType.EXPENSE, { message: OWN_SHARE_ONLY_EXPENSE, path: ['measure'] })
+  .refine((v) => (v.monthlyLimit === undefined) !== (v.incomeSharePercent === undefined), { message: AMOUNT_OR_SHARE, path: ['monthlyLimit'] });
 
 export type CreateBudgetInput = z.infer<typeof createBudgetSchema>;
 
@@ -42,13 +50,14 @@ export type CreateBudgetInput = z.infer<typeof createBudgetSchema>;
  */
 export const updateBudgetSchema = z.object({
   monthlyLimit: z.coerce.number().positive('Monthly limit must be positive').optional(),
+  incomeSharePercent: incomeSharePercentSchema.optional(),
   // Same parsing as on create: 'YYYY-MM-DD' is a local day (z.coerce.date read it as UTC midnight, the evening before)
   month: localDateSchema.optional(),
   type: categoryTypeEnum.optional(),
   measure: budgetMeasureEnum.optional(),
   // Last month the budget is in force (any day of it); null takes the end away
   endMonth: localDateSchema.nullable().optional(),
-});
+}).refine((v) => v.monthlyLimit === undefined || v.incomeSharePercent === undefined, { message: AMOUNT_OR_SHARE, path: ['monthlyLimit'] });
 
 export type UpdateBudgetInput = z.infer<typeof updateBudgetSchema>;
 
@@ -85,3 +94,22 @@ export const budgetSummaryQuerySchema = z.object({
 
 export type BudgetSummaryQuery = z.infer<typeof budgetSummaryQuerySchema>;
 
+
+/**
+ * P27 L6: income base. GET /budgets/income-base?month=YYYY-MM (the base in force in the month, default the current one).
+ */
+export const incomeBaseQuerySchema = z.object({
+  householdId: z.string().uuid().optional(),
+  month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Month must be in YYYY-MM format').optional(),
+});
+
+export type IncomeBaseQuery = z.infer<typeof incomeBaseQuerySchema>;
+
+/** PUT /budgets/income-base: a new base in reais that holds from `month` on (default: the current month). */
+export const incomeBaseBodySchema = z.object({
+  householdId: z.string().uuid().optional(),
+  amount: z.coerce.number().positive('The income base must be positive').max(1_000_000_000, 'The income base is too large'),
+  month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Month must be in YYYY-MM format').optional(),
+});
+
+export type IncomeBaseBody = z.infer<typeof incomeBaseBodySchema>;

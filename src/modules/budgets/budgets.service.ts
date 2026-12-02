@@ -1,6 +1,7 @@
 import { monthOrRangeWhere } from '../../shared/utils/competence.js';
 import { budgetSpendingWhere, measureOf, measuredAmount, ownSpentOf, sumSpending } from './budget-spending.js';
 import { pickEffectiveBudgets } from './budget-effective.js';
+import { loadIncomeBasesFor, resolveBudgetLimit, type IncomeBaseRow } from './budget-income-share.js';
 import { monthOfDate } from '../../shared/utils/competence.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
@@ -26,6 +27,27 @@ export function budgetMonthStart(day: Date): Date {
   return new Date(Date.UTC(day.getFullYear(), day.getMonth(), 1));
 }
 
+type StoredBudget = {
+  month: Date;
+  monthlyLimit: Prisma.Decimal;
+  incomeSharePercent?: Prisma.Decimal | null;
+};
+
+/**
+ * A budget row as the API answers it: the ceiling in reais already resolved (P27 L6) in the month the budget starts,
+ * with the form in force (`fixed` | `share`) and the percentage. A percentage with no base in force answers
+ * `monthlyLimit: null` (no calculable ceiling), never 0.
+ */
+function presentBudget<T extends StoredBudget>(budget: T, bases: readonly IncomeBaseRow[]) {
+  const resolved = resolveBudgetLimit(budget, bases, monthOfDate(budget.month));
+  return {
+    ...budget,
+    monthlyLimit: resolved.limitCents === null ? null : resolved.limitCents / 100,
+    limitForm: resolved.form,
+    incomeSharePercent: resolved.sharePercent,
+  };
+}
+
 /**
  * Create a new budget
  */
@@ -36,7 +58,10 @@ export async function createBudget(input: CreateBudgetInput) {
   }
   const householdId = input.householdId;
 
-  const { categoryName, monthlyLimit, month, type, measure } = input;
+  const { categoryName, monthlyLimit, incomeSharePercent, month, type, measure } = input;
+  if ((monthlyLimit === undefined) === (incomeSharePercent === undefined)) {
+    throw new BadRequestError('Send the monthly limit or the income share, exactly one of them');
+  }
 
   // Verify category type matches budget type
   if (categoryName === GENERAL_BUDGET_CATEGORY) {
@@ -79,7 +104,9 @@ export async function createBudget(input: CreateBudgetInput) {
       data: {
         householdId,
         categoryName,
-        monthlyLimit: new Prisma.Decimal(monthlyLimit),
+        // With a percentage the amount is parked at 0 and ignored: the ceiling is resolved from the income base
+        monthlyLimit: new Prisma.Decimal(incomeSharePercent !== undefined ? 0 : monthlyLimit!),
+        incomeSharePercent: incomeSharePercent !== undefined ? new Prisma.Decimal(incomeSharePercent) : null,
         month: monthStart,
         type,
         measure: measure ?? 'WHOLE',
@@ -87,11 +114,7 @@ export async function createBudget(input: CreateBudgetInput) {
     });
   });
 
-  // Convert Prisma.Decimal to number for JSON serialization
-  return {
-    ...budget,
-    monthlyLimit: budget.monthlyLimit.toNumber(),
-  };
+  return presentBudget(budget, await loadIncomeBasesFor(prisma, householdId, [budget]));
 }
 
 /**
@@ -106,11 +129,7 @@ export async function getBudget(budgetId: string) {
     throw new NotFoundError('Budget');
   }
 
-  // Convert Prisma.Decimal to number for JSON serialization
-  return {
-    ...budget,
-    monthlyLimit: budget.monthlyLimit.toNumber(),
-  };
+  return presentBudget(budget, await loadIncomeBasesFor(prisma, budget.householdId, [budget]));
 }
 
 /**
@@ -127,11 +146,8 @@ export async function listBudgets(query: ListBudgetsQuery) {
     ],
   });
 
-  // Convert Prisma.Decimal to number for JSON serialization
-  return budgets.map(budget => ({
-    ...budget,
-    monthlyLimit: budget.monthlyLimit.toNumber(),
-  }));
+  const bases = await loadIncomeBasesFor(prisma, householdId as string, budgets);
+  return budgets.map((budget) => presentBudget(budget, bases));
 }
 
 /**
@@ -139,8 +155,16 @@ export async function listBudgets(query: ListBudgetsQuery) {
  */
 export async function updateBudget(budgetId: string, input: UpdateBudgetInput) {
   const updateData: any = {
+    // The fixed amount wins (P27 L6): typing one takes the percentage off, and a percentage parks the amount at 0
     ...(input.monthlyLimit !== undefined && {
       monthlyLimit: new Prisma.Decimal(input.monthlyLimit),
+      incomeSharePercent: null,
+    }),
+    ...(input.incomeSharePercent !== undefined && {
+      monthlyLimit: new Prisma.Decimal(0),
+      incomeSharePercent: new Prisma.Decimal(input.incomeSharePercent),
+      // The average a reduced budget started from belongs to a fixed amount
+      referenceAmount: null,
     }),
     ...(input.type !== undefined && { type: input.type }),
     ...(input.measure !== undefined && { measure: input.measure }),
@@ -186,11 +210,7 @@ export async function updateBudget(budgetId: string, input: UpdateBudgetInput) {
     data: updateData,
   });
 
-  // Convert Prisma.Decimal to number for JSON serialization
-  return {
-    ...budget,
-    monthlyLimit: budget.monthlyLimit.toNumber(),
-  };
+  return presentBudget(budget, await loadIncomeBasesFor(prisma, budget.householdId, [budget]));
 }
 
 /**
@@ -226,6 +246,9 @@ export async function getBudgetSummary(query: BudgetSummaryQuery) {
     where: { householdId },
   });
   const budgets = month ? pickEffectiveBudgets(allBudgets, month) : allBudgets;
+  // The income bases the percentage ceilings apply to (read only when a budget is a percentage). A range has no
+  // month: each budget is then resolved in the month it starts.
+  const bases = await loadIncomeBasesFor(prisma, householdId as string, budgets);
 
   // Resolve colors for custom categories (batch)
   const customIds = budgets
@@ -250,7 +273,7 @@ export async function getBudgetSummary(query: BudgetSummaryQuery) {
 
   // Get spending for each budget category
   const budgetSummaries = await Promise.all(
-    budgets.map(async (budget: { categoryName: string; monthlyLimit: Prisma.Decimal; month: Date; endMonth?: Date | null; type: string; measure?: string | null; referenceAmount?: Prisma.Decimal | null; id: string; householdId: string; createdAt: Date; updatedAt: Date }) => {
+    budgets.map(async (budget: { categoryName: string; monthlyLimit: Prisma.Decimal; incomeSharePercent?: Prisma.Decimal | null; month: Date; endMonth?: Date | null; type: string; measure?: string | null; referenceAmount?: Prisma.Decimal | null; id: string; householdId: string; createdAt: Date; updatedAt: Date }) => {
       // One definition of what counts, shared with the budget alerts (see budget-spending.ts)
       const transactions = await prisma.transaction.findMany({
         where: budgetSpendingWhere({ householdId, categoryName: budget.categoryName, type: budget.type }, periodWhere),
@@ -263,9 +286,11 @@ export async function getBudgetSummary(query: BudgetSummaryQuery) {
       // What the limit is compared with: the own share for a budget measured separately, the spending otherwise
       const measured = measuredAmount(budget, spending, ownSpent);
 
-      const limit = budget.monthlyLimit.toNumber();
-      const remaining = (Math.round(limit * 100) - Math.round(measured * 100)) / 100;
-      const percentage = limit > 0 ? (measured / limit) * 100 : 0;
+      // The ceiling of the month (P27 L6); null = a percentage with no base in force: nothing to compare with
+      const resolved = resolveBudgetLimit(budget, bases, month ?? monthOfDate(budget.month));
+      const limit = resolved.limitCents === null ? null : resolved.limitCents / 100;
+      const remaining = limit === null ? null : (resolved.limitCents! - Math.round(measured * 100)) / 100;
+      const percentage = limit !== null && limit > 0 ? (measured / limit) * 100 : 0;
 
       return {
         budgetId: budget.id,
@@ -274,6 +299,10 @@ export async function getBudgetSummary(query: BudgetSummaryQuery) {
         // INCOME or EXPENSE: the Início (P27 L2) flags only an expense budget
         type: budget.type,
         monthlyLimit: limit,
+        // `fixed` (the amount typed) or `share` (a percentage of the income base) and that percentage, so the screen
+        // can say which form is in force; the ceiling above is always the one in reais
+        limitForm: resolved.form,
+        incomeSharePercent: resolved.sharePercent,
         // First month in force and last one (null = no end): the budget repeats in between
         month: monthOfDate(budget.month),
         endMonth: budget.endMonth ? monthOfDate(budget.endMonth) : null,
@@ -285,14 +314,14 @@ export async function getBudgetSummary(query: BudgetSummaryQuery) {
         measured,
         remaining,
         percentage: Math.round(percentage * 100) / 100,
-        isOverBudget: measured > limit,
+        isOverBudget: limit !== null && measured > limit,
       };
     })
   );
 
   return {
     budgets: budgetSummaries,
-    totalLimit: budgets.reduce((sum: number, b: { monthlyLimit: Prisma.Decimal }) => sum + b.monthlyLimit.toNumber(), 0),
+    totalLimit: budgetSummaries.reduce((sum: number, b: { monthlyLimit: number | null }) => sum + (b.monthlyLimit ?? 0), 0),
     totalSpending: budgetSummaries.reduce((sum: number, b: { spending: number }) => sum + b.spending, 0),
     totalOwnSpending: budgetSummaries.reduce((sum: number, b: { ownSpent: number }) => sum + b.ownSpent, 0),
   };

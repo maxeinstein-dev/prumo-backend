@@ -8,6 +8,8 @@ import {
   getCategoriesByType,
 } from '../../shared/enums/index.js';
 import { toCustomCategoryName } from '../../shared/utils/categoryHelpers.js';
+import { monthOfDate } from '../../shared/utils/competence.js';
+import { effectiveLimitCents, loadIncomeBasesFor } from '../budgets/budget-income-share.js';
 
 /**
  * Everything that stores a category reference is listed here (the schema was grepped for category_name):
@@ -16,7 +18,9 @@ import { toCustomCategoryName } from '../../shared/utils/categoryHelpers.js';
  *  - category_group_assignments.category_name (re-pointed when the target has no group, else removed)
  *  - budgets.category_name                (re-pointed; unique per household+category+month, so when the target
  *                                          already has a budget for the month the two limits are added and the
- *                                          source row is removed)
+ *                                          source row is removed; two percentages of the income base add up as
+ *                                          percentages, a percentage and a fixed amount add up in reais with the
+ *                                          base of that month and the result is a fixed amount)
  * Transaction splits, people shares, settlements, savings goals and OFX/MaxFin import state keep no category.
  */
 export interface MergeCounts {
@@ -126,6 +130,32 @@ async function run(tx: Db, householdId: string, input: MergeInput, write: boolea
   const combine = sourceBudgets.filter((b: { month: Date }) => targetMonths.has(b.month.getTime()));
   const move = sourceBudgets.filter((b: { month: Date }) => !targetMonths.has(b.month.getTime()));
 
+  // The budgets of the same month of source and target are added into the target's row. Decided before anything is
+  // written, so a pair that cannot be added (P27 L6: a percentage with no income base in force beside a fixed amount)
+  // refuses the merge, preview included, with nothing changed.
+  type LimitFields = { monthlyLimit: Prisma.Decimal | number; incomeSharePercent?: Prisma.Decimal | number | null; month: Date };
+  const targetRows = new Map<number, LimitFields>(targetBudgets.map((b: LimitFields & { id: string }) => [b.month.getTime(), b]));
+  const incomeBases = await loadIncomeBasesFor(tx, householdId, [...combine, ...targetBudgets]);
+  const combinedData = new Map<string, Prisma.BudgetUpdateInput>();
+  for (const budget of combine as Array<LimitFields & { id: string }>) {
+    const into = targetRows.get(budget.month.getTime())!;
+    const sourceShare = budget.incomeSharePercent == null ? null : Number(budget.incomeSharePercent);
+    const targetShare = into.incomeSharePercent == null ? null : Number(into.incomeSharePercent);
+    if (sourceShare === null && targetShare === null) {
+      combinedData.set(budget.id, { monthlyLimit: { increment: budget.monthlyLimit as Prisma.Decimal } });
+    } else if (sourceShare !== null && targetShare !== null) {
+      combinedData.set(budget.id, { incomeSharePercent: Math.round((sourceShare + targetShare) * 10000) / 10000 });
+    } else {
+      const month = monthOfDate(budget.month);
+      const sourceCents = effectiveLimitCents(budget, incomeBases, month);
+      const targetCents = effectiveLimitCents(into, incomeBases, month);
+      if (sourceCents === null || targetCents === null) {
+        throw new CategoryMergeError('CATEGORY_MERGE_BUDGET_UNRESOLVABLE', `The budgets of ${month} cannot be added: a percentage of the income base has no base in force that month`);
+      }
+      combinedData.set(budget.id, { monthlyLimit: (sourceCents + targetCents) / 100, incomeSharePercent: null });
+    }
+  }
+
   const counts: MergeCounts = {
     transactions: await tx.transaction.count({ where: { householdId, categoryName: from } }),
     recurringTransactions: await tx.recurringTransaction.count({ where: { householdId, categoryName: from } }),
@@ -136,9 +166,9 @@ async function run(tx: Db, householdId: string, input: MergeInput, write: boolea
   if (write) {
     await tx.transaction.updateMany({ where: { householdId, categoryName: from }, data: { categoryName: target.categoryName } });
     await tx.recurringTransaction.updateMany({ where: { householdId, categoryName: from }, data: { categoryName: target.categoryName } });
-    for (const budget of combine as Array<{ id: string; month: Date; monthlyLimit: Prisma.Decimal }>) {
+    for (const budget of combine as Array<{ id: string; month: Date }>) {
       const into = targetMonths.get(budget.month.getTime())!;
-      await tx.budget.update({ where: { id: into.id }, data: { monthlyLimit: { increment: budget.monthlyLimit } } });
+      await tx.budget.update({ where: { id: into.id }, data: combinedData.get(budget.id)! });
       await tx.budget.delete({ where: { id: budget.id } });
     }
     if (move.length > 0) {

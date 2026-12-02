@@ -4,6 +4,7 @@
  */
 import type { Prisma, PrismaClient } from '../../generated/prisma/client.js';
 import { monthStartOf, pickEffectiveBudgets } from '../budgets/budget-effective.js';
+import { effectiveLimitCents, loadIncomeBasesFor } from '../budgets/budget-income-share.js';
 import { loadTheirShares } from '../people/own-share.js';
 import { isInstallment } from '../recurring-transactions/detect.js';
 import { runDetection } from '../recurring-transactions/recurring-detect.service.js';
@@ -38,7 +39,7 @@ export const DECIDABLE_KINDS: readonly string[] = ['FIXED', 'ANT'];
 
 export type ReviewDb = Pick<
   Prisma.TransactionClient,
-  'account' | 'transaction' | 'transactionShare' | 'recurringTransaction' | 'budget' | 'category' | 'reviewDismissal' | 'reviewDecision'
+  'account' | 'transaction' | 'transactionShare' | 'recurringTransaction' | 'budget' | 'householdIncomeBase' | 'category' | 'reviewDismissal' | 'reviewDecision'
 > & { $transaction: PrismaClient['$transaction'] };
 
 export interface FullReview extends Omit<ReviewResult, 'totals'> {
@@ -338,8 +339,10 @@ export async function reduceCategory(
   if (baseline.cents <= 0) throw new BadRequestError('The category had no spending in the months before: there is nothing to start from');
   const limitCents = reductionLimitCents(baseline.cents, percent);
   const monthStart = monthStartOf(currentMonth);
-  const amounts = { monthlyLimit: limitCents / 100, referenceAmount: baseline.cents / 100 };
-  const currentLimitCents = inForce ? Math.round(inForce.monthlyLimit.toNumber() * 100) : null;
+  // The fixed amount wins (P27 L6): a reduction writes an amount and takes the percentage of the budget it replaces off
+  const amounts = { monthlyLimit: limitCents / 100, referenceAmount: baseline.cents / 100, incomeSharePercent: null };
+  // The ceiling in force today, from the one function every reader uses (a percentage resolves with this month's base)
+  const currentLimitCents = inForce ? effectiveLimitCents(inForce, await loadIncomeBasesFor(db, householdId, [inForce]), currentMonth) : null;
   const higherThanCurrent = currentLimitCents !== null && limitCents > currentLimitCents;
   const answer = { categoryName, percent, baselineCents: baseline.cents, baselineMonths: baseline.months, limitCents, startMonth: currentMonth, currentLimitCents, higherThanCurrent, laterBudgetMonth };
   if (input.dryRun) return { ...answer, budgetId: null };

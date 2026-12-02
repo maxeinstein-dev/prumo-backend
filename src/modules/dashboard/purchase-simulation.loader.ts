@@ -6,6 +6,8 @@ import { INVESTMENT_CONTRIBUTION_WHERE, NOT_INVOICE_PAYMENT } from '../budgets/b
 import { deductionCents, loadTheirShares } from '../people/own-share.js';
 import { defaultSplitParts } from '../recurring-transactions/default-split.js';
 import { dayString } from '../recurring-transactions/recurring-dates.js';
+import { pickEffectiveBudgets, monthStartOf } from '../budgets/budget-effective.js';
+import { effectiveLimitCents, loadIncomeBasesFor } from '../budgets/budget-income-share.js';
 import { expectedIncomeByMonth } from '../transactions/credit-card-commitment.js';
 import { utcToday } from '../transactions/transactions.service.js';
 import { recurrenceEvents } from './cash-flow.loader.js';
@@ -125,6 +127,16 @@ export async function loadPurchaseSimulation(params: PurchaseSimulationParams): 
     }
   }
 
+  // The ceiling of each month shown (P27 L6): a percentage follows the income base of THAT month, so each month gets its
+  // own copy of the budget in force, valid for that month only. One without a calculable ceiling is left out.
+  const incomeBases = await loadIncomeBasesFor(prisma, householdId, budgets);
+  const simulationBudgets = months.flatMap((m) =>
+    pickEffectiveBudgets(budgets, m).flatMap((b) => {
+      const limitCents = effectiveLimitCents(b, incomeBases, m);
+      return limitCents === null ? [] : [{ categoryName: b.categoryName, type: b.type, month: monthStartOf(m), endMonth: monthStartOf(m), limitCents, measure: b.measure }];
+    }),
+  );
+
   return buildPurchaseSimulation({
     months,
     firstMonth,
@@ -132,7 +144,7 @@ export async function loadPurchaseSimulation(params: PurchaseSimulationParams): 
     postedByMonth,
     forecastByMonth,
     incomeByMonth: income,
-    budgets: budgets.map((b) => ({ categoryName: b.categoryName, type: b.type, month: b.month, endMonth: b.endMonth, limitCents: Math.round(b.monthlyLimit.toNumber() * 100), measure: b.measure })),
+    budgets: simulationBudgets,
     categoryName: params.categoryName,
     averageTotalCents,
     theirPostedByMonth,

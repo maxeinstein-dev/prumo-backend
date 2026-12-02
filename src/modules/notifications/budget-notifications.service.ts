@@ -9,8 +9,9 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { CategoryName, CATEGORY_NAME_DISPLAY, GENERAL_BUDGET_CATEGORY } from '../../shared/enums/index.js';
 import { isCustomCategoryName, toCustomCategoryId } from '../../shared/utils/categoryHelpers.js';
 import { budgetAlertCopy, budgetAlertKind } from '../budgets/budget-status.js';
+import { effectiveLimitCents, loadIncomeBasesFor } from '../budgets/budget-income-share.js';
 
-type BudgetRow = { id: string; categoryName: string; type: string; measure?: string | null; monthlyLimit: Prisma.Decimal };
+type BudgetRow = { id: string; categoryName: string; type: string; measure?: string | null; monthlyLimit: Prisma.Decimal; incomeSharePercent?: Prisma.Decimal | null };
 
 /** Display name of a budget category: "Geral" for the General budget, the custom name, or the system name. */
 async function categoryDisplayNameOf(categoryName: string): Promise<string> {
@@ -103,12 +104,15 @@ export async function checkBudgetThresholds(
   });
 
   const notifications = [];
+  // The ceiling of the budget month (P27 L6), from the one function every reader uses
+  const incomeBases = await loadIncomeBasesFor(prisma, householdId, budgets);
 
   for (const budget of budgets) {
-    const limit = budget.monthlyLimit.toNumber();
-    if (limit <= 0) {
-      continue; // Invalid limit
+    const limitCents = effectiveLimitCents(budget, incomeBases, budgetMonth);
+    if (limitCents === null || limitCents <= 0) {
+      continue; // Invalid limit, or a percentage with no income base in force: nothing to compare with
     }
+    const limit = limitCents / 100;
 
     // The spending of the budget in its month: the same definition the budget summary shows (see budget-spending.ts)
     const transactions = await prisma.transaction.findMany({
