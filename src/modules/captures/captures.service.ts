@@ -188,7 +188,14 @@ export async function ingestCaptures(
 
   // P27 L3: a notice says whether one tap can confirm it (the phone then offers "Confirmar", else "Completar")
   const noticeKeys = results.filter((r) => r.notice).map((r) => r.dedupKey);
-  const quick = await quickConfirmableKeys(scope.householdId, noticeKeys);
+  // The captures are already stored: a failure here must not turn the intake into an error (the phone would resend,
+  // get "duplicate" and lose the notice). It only costs the one-tap button: the notice goes out with "Completar".
+  let quick = new Set<string>();
+  try {
+    quick = await quickConfirmableKeys(scope.householdId, noticeKeys);
+  } catch {
+    quick = new Set();
+  }
   return results.map((r) => (r.notice ? { ...r, notice: { ...r.notice, complete: quick.has(r.dedupKey) } } : r));
 }
 

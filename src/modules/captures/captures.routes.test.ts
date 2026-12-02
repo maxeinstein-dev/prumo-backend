@@ -525,6 +525,16 @@ describe('POST /captures reads the notification', () => {
     expect(res.json().data.results[0].notice).toEqual({ kind: 'CARD_PURCHASE', amountCents: 3750, merchant: 'PADARIA ZETA', complete: true });
   });
 
+  it('a failure of the one-tap check never fails the intake: the capture is stored and the notice goes out incomplete', async () => {
+    const { prisma } = await import('../../shared/db/prisma.js');
+    vi.mocked(prisma.captureCardRule.findMany).mockRejectedValueOnce(new Error('db hiccup'));
+    const token = await newToken();
+    const res = await post(token, { items: [item(purchase)] });
+    expect(res.statusCode).toBe(200);
+    expect(store.captures).toHaveLength(1);
+    expect(res.json().data.results[0]).toMatchObject({ status: 'created', notice: { amountCents: 3750, complete: false } });
+  });
+
   it('a notice of another household never reads this one: the card rule of another household does not complete it', async () => {
     const token = await newToken();
     store.cardRules.push({ householdId: SHARED_ID, package: NU, cardLast4: '1234', accountId: 'dd1f4c74-2b2a-4c5a-8c7b-8f8c3d4e5f60' });
