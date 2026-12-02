@@ -140,6 +140,12 @@ export const spendingByMethodQuerySchema = z.object({
   to: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'to must be YYYY-MM').optional(),
 });
 
+/** GET /dashboard/home (P27 L2): the month of the Início. */
+export const homeQuerySchema = z.object({
+  householdId: z.string().uuid().optional(),
+  month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'month must be YYYY-MM'),
+});
+
 export const incomeSplitQuerySchema = z.object({
   householdId: z.string().uuid().optional(),
   month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'month must be YYYY-MM'),
