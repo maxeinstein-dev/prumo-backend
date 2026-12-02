@@ -198,4 +198,25 @@ describe('mergeCategory and the percentage of the income base', () => {
     await expect(mergeCategory(HOUSEHOLD, { sourceId: SRC, targetCategoryId: DST, preview: false })).rejects.toMatchObject({ code: 'CATEGORY_MERGE_BUDGET_UNRESOLVABLE' });
     expect(db.budget).toHaveLength(2);
   });
+
+  it('two percentages that add up to more than 100% are refused, preview and merge, with nothing changed', async () => {
+    db.budget = [
+      budgetOf('b1', `CUSTOM:${SRC}`, '2026-01-01', { incomeSharePercent: 60 }),
+      budgetOf('b3', `CUSTOM:${DST}`, '2026-01-01', { incomeSharePercent: 50 }),
+    ];
+    for (const preview of [true, false]) {
+      await expect(mergeCategory(HOUSEHOLD, { sourceId: SRC, targetCategoryId: DST, preview })).rejects.toMatchObject({ code: 'CATEGORY_MERGE_SHARE_OVER_LIMIT' });
+    }
+    expect(db.budget).toHaveLength(2);
+    expect(db.transaction.find((t) => t.id === 't1')!.categoryName).toBe(`CUSTOM:${SRC}`);
+  });
+
+  it('exactly 100% is accepted', async () => {
+    db.budget = [
+      budgetOf('b1', `CUSTOM:${SRC}`, '2026-01-01', { incomeSharePercent: 60 }),
+      budgetOf('b3', `CUSTOM:${DST}`, '2026-01-01', { incomeSharePercent: 40 }),
+    ];
+    await mergeCategory(HOUSEHOLD, { sourceId: SRC, targetCategoryId: DST, preview: false });
+    expect(Number(db.budget[0]!.incomeSharePercent)).toBe(100);
+  });
 });

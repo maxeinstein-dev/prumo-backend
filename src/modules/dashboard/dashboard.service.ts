@@ -6,6 +6,7 @@ import { forecastBatch } from '../recurring-transactions/recurring-forecast.js';
 import { TransactionType, CategoryType, GENERAL_BUDGET_CATEGORY, getCategoriesByType, getCategoryColor, CATEGORY_NAME_DISPLAY } from '../../shared/enums/index.js';
 import { isCustomCategoryName, toCustomCategoryName } from '../../shared/utils/categoryHelpers.js';
 import { budgetStatusOf } from '../budgets/budget-status.js';
+import { pickEffectiveBudgets } from '../budgets/budget-effective.js';
 import { effectiveLimit, loadIncomeBasesFor } from '../budgets/budget-income-share.js';
 import { NOT_INVOICE_PAYMENT, expenseDelta, incomeDelta, isInvestmentContribution, isRefundRow } from '../budgets/budget-spending.js';
 import type {
@@ -41,7 +42,7 @@ export async function getDashboardOverview(query: DashboardOverviewQuery): Promi
   const [
     currentMonthTransactions,
     previousMonthTransactions,
-    budgets,
+    budgetRows,
     recurringTransactionsRaw,
     last12MonthsData,
     theirShares,
@@ -70,11 +71,11 @@ export async function getDashboardOverview(query: DashboardOverviewQuery): Promi
         account: { select: { type: true } },
       },
     }),
-    // Budgets for current month
+    // Budgets that started on or before the month: the ones in force in it are picked below (a budget repeats)
     prisma.budget.findMany({
       where: {
         householdId,
-        month: { gte: monthStart, lte: monthEnd },
+        month: { lte: monthEnd },
       },
     }),
     // Recurring transactions (active)
@@ -130,6 +131,7 @@ export async function getDashboardOverview(query: DashboardOverviewQuery): Promi
 
   // Budget vs Realized. The ceiling of each budget in this month comes from the one function every reader uses (P27 L6);
   // a percentage with no income base in force has no ceiling to compare with and is left out.
+  const budgets = pickEffectiveBudgets(budgetRows, month);
   const incomeBases = await loadIncomeBasesFor(prisma, householdId, budgets);
   const resolvedBudgets = budgets.flatMap((b) => {
     const monthlyLimit = effectiveLimit(b, incomeBases, month);

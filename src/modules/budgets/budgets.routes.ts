@@ -12,6 +12,7 @@ import {
   listBudgetsQuerySchema,
   budgetSummaryQuerySchema,
   incomeBaseQuerySchema,
+  budgetViewQuerySchema,
   incomeBaseBodySchema,
 } from './budgets.schema.js';
 import * as budgetsService from './budgets.service.js';
@@ -204,10 +205,11 @@ export async function budgetRoutes(app: FastifyInstance) {
     // Verify user has access to the household
     await requireEditor(request, householdId);
 
+    const { month } = budgetViewQuerySchema.parse(request.query);
     const budget = await budgetsService.createBudget({
       ...input,
       householdId,
-    });
+    }, month);
 
     return reply.status(201).send({
       success: true,
@@ -246,7 +248,8 @@ export async function budgetRoutes(app: FastifyInstance) {
     },
     async (request, reply) => {
       const { budgetId } = budgetIdParamSchema.parse(request.params);
-      const budget = await budgetsService.getBudget(budgetId);
+      const { month } = budgetViewQuerySchema.parse(request.query);
+      const budget = await budgetsService.getBudget(budgetId, month);
 
       // Verify user has access to the household
       await requireHouseholdMember(request, budget.householdId);
@@ -295,7 +298,8 @@ export async function budgetRoutes(app: FastifyInstance) {
       const existingBudget = await budgetsService.getBudget(budgetId);
       await requireEditor(request, existingBudget.householdId);
 
-      const budget = await budgetsService.updateBudget(budgetId, input);
+      const { month } = budgetViewQuerySchema.parse(request.query);
+      const budget = await budgetsService.updateBudget(budgetId, input, month);
 
       return reply.send({
         success: true,

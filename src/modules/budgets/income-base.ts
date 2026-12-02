@@ -23,7 +23,9 @@ export function habitualNetSalaryCents(links: readonly LinkForBase[], paymentMon
   let any = false;
   for (const link of links) {
     if (!link.recurrenceActive || !link.recurringTransactionId) continue;
-    const regular = { ...link.data, vacations: [], admissionDate: link.data.admissionDate.slice(0, 7) < competence ? link.data.admissionDate : `${competence}-01` };
+    const admissionMonth = link.data.admissionDate.slice(0, 7);
+    if (admissionMonth > competence) continue; // not started yet: nothing was earned
+    const regular = { ...link.data, vacations: [], admissionDate: admissionMonth < competence ? link.data.admissionDate : `${competence}-01` };
     const event = computeCompetence(regular, competence);
     if (!event) continue;
     total += event.netCents;

@@ -101,3 +101,15 @@ export async function loadIncomeBases(db: IncomeBaseDb, householdId: string): Pr
 export async function loadIncomeBasesFor(db: IncomeBaseDb, householdId: string, budgets: ReadonlyArray<{ incomeSharePercent?: unknown }>): Promise<IncomeBaseRow[]> {
   return budgets.some((b) => b.incomeSharePercent != null) ? loadIncomeBases(db, householdId) : [];
 }
+
+/** The current month ('YYYY-MM') in the server's local calendar, the default month of the budget screens. */
+export function currentMonthKey(now: Date = new Date()): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/** The month a ceiling is shown in: the asked one (default the current month), never before the budget starts. */
+export function viewMonth(budgetMonth: Date, asked?: string): string {
+  const first = monthOfDate(budgetMonth);
+  const wanted = asked ?? currentMonthKey();
+  return wanted < first ? first : wanted;
+}

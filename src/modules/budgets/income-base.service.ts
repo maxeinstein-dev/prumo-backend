@@ -1,13 +1,8 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { loadPayrollLinks } from '../payroll/payroll.links.js';
-import { loadIncomeBases } from './budget-income-share.js';
+import { currentMonthKey as currentMonth, loadIncomeBases } from './budget-income-share.js';
 import { describeIncomeBase, habitualNetSalaryCents, type IncomeBaseView } from './income-base.js';
-
-/** The current month in the server's local calendar, like the rest of the planning screens. */
-function currentMonth(now: Date = new Date()): string {
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-}
 
 /**
  * The income base of the household in `month`: the one in force, the suggestion from the Renda (habitual net salary,

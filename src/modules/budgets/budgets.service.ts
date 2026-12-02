@@ -1,7 +1,7 @@
 import { monthOrRangeWhere } from '../../shared/utils/competence.js';
 import { budgetSpendingWhere, measureOf, measuredAmount, ownSpentOf, sumSpending } from './budget-spending.js';
 import { pickEffectiveBudgets } from './budget-effective.js';
-import { loadIncomeBasesFor, resolveBudgetLimit, type IncomeBaseRow } from './budget-income-share.js';
+import { loadIncomeBasesFor, resolveBudgetLimit, viewMonth, type IncomeBaseRow } from './budget-income-share.js';
 import { monthOfDate } from '../../shared/utils/competence.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
@@ -34,12 +34,13 @@ type StoredBudget = {
 };
 
 /**
- * A budget row as the API answers it: the ceiling in reais already resolved (P27 L6) in the month the budget starts,
+ * A budget row as the API answers it: the ceiling in reais already resolved (P27 L6) in `month` (default the current
+ * month, never before the budget starts; a budget repeats from its month on, so its ceiling depends on the month),
  * with the form in force (`fixed` | `share`) and the percentage. A percentage with no base in force answers
  * `monthlyLimit: null` (no calculable ceiling), never 0.
  */
-function presentBudget<T extends StoredBudget>(budget: T, bases: readonly IncomeBaseRow[]) {
-  const resolved = resolveBudgetLimit(budget, bases, monthOfDate(budget.month));
+function presentBudget<T extends StoredBudget>(budget: T, bases: readonly IncomeBaseRow[], month?: string) {
+  const resolved = resolveBudgetLimit(budget, bases, viewMonth(budget.month, month));
   return {
     ...budget,
     monthlyLimit: resolved.limitCents === null ? null : resolved.limitCents / 100,
@@ -51,7 +52,7 @@ function presentBudget<T extends StoredBudget>(budget: T, bases: readonly Income
 /**
  * Create a new budget
  */
-export async function createBudget(input: CreateBudgetInput) {
+export async function createBudget(input: CreateBudgetInput, asOfMonth?: string) {
   // householdId must be provided (resolved in routes via ensurePersonalHousehold)
   if (!input.householdId) {
     throw new BadRequestError('householdId is required');
@@ -114,13 +115,13 @@ export async function createBudget(input: CreateBudgetInput) {
     });
   });
 
-  return presentBudget(budget, await loadIncomeBasesFor(prisma, householdId, [budget]));
+  return presentBudget(budget, await loadIncomeBasesFor(prisma, householdId, [budget]), asOfMonth);
 }
 
 /**
  * Get budget by ID
  */
-export async function getBudget(budgetId: string) {
+export async function getBudget(budgetId: string, month?: string) {
   const budget = await prisma.budget.findUnique({
     where: { id: budgetId },
   });
@@ -129,14 +130,14 @@ export async function getBudget(budgetId: string) {
     throw new NotFoundError('Budget');
   }
 
-  return presentBudget(budget, await loadIncomeBasesFor(prisma, budget.householdId, [budget]));
+  return presentBudget(budget, await loadIncomeBasesFor(prisma, budget.householdId, [budget]), month);
 }
 
 /**
  * List budgets for a household
  */
 export async function listBudgets(query: ListBudgetsQuery) {
-  const { householdId } = query;
+  const { householdId, month } = query;
 
   const budgets = await prisma.budget.findMany({
     where: { householdId },
@@ -147,13 +148,13 @@ export async function listBudgets(query: ListBudgetsQuery) {
   });
 
   const bases = await loadIncomeBasesFor(prisma, householdId as string, budgets);
-  return budgets.map((budget) => presentBudget(budget, bases));
+  return budgets.map((budget) => presentBudget(budget, bases, month));
 }
 
 /**
  * Update budget
  */
-export async function updateBudget(budgetId: string, input: UpdateBudgetInput) {
+export async function updateBudget(budgetId: string, input: UpdateBudgetInput, month?: string) {
   const updateData: any = {
     // The fixed amount wins (P27 L6): typing one takes the percentage off, and a percentage parks the amount at 0
     ...(input.monthlyLimit !== undefined && {
@@ -210,7 +211,7 @@ export async function updateBudget(budgetId: string, input: UpdateBudgetInput) {
     data: updateData,
   });
 
-  return presentBudget(budget, await loadIncomeBasesFor(prisma, budget.householdId, [budget]));
+  return presentBudget(budget, await loadIncomeBasesFor(prisma, budget.householdId, [budget]), month);
 }
 
 /**

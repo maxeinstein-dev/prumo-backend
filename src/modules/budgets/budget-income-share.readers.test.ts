@@ -1,9 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { matchesWhere, type Row } from '../../shared/__fixtures__/where-eval.js';
 
 // P27 L6: a category ceiling given as a percentage of the income base is ONE number for every reader: the budget
 // summary, the Início, the budget alerts, the goal of the Economias screen, the dashboard and the purchase simulator.
-// The base follows the month (history), and a 13th in the Renda never raises it. Invented data only.
+// The base follows the month (history). That a 13th never raises it is pinned in income-base.service.test.ts. Invented data only.
 const HH = '11111111-1111-4111-8111-111111111111';
 const store = vi.hoisted(() => ({
   budgets: [] as Array<Record<string, unknown>>,
@@ -24,6 +24,7 @@ vi.mock('../../shared/db/prisma.js', () => ({
     account: { findMany: vi.fn(async () => []), findFirst: vi.fn(async () => null) },
     budget: {
       findMany: vi.fn(async (args: { where?: Record<string, unknown> }) => store.budgets.filter((b) => matchesWhere(b as Row, args.where)).map(budgetOut)),
+      findUnique: vi.fn(async (args: { where: { id: string } }) => { const b = store.budgets.find((x) => x.id === args.where.id); return b ? budgetOut(b) : null; }),
       findFirst: vi.fn(async (args: { where: { month: { lte: Date }; categoryName: string } }) => {
         const wanted = args.where.month.lte.toISOString().slice(0, 7);
         const found = store.budgets.filter((x) => x.categoryName === args.where.categoryName && (x.month as Date).toISOString().slice(0, 7) <= wanted).sort((a, b) => (b.month as Date).getTime() - (a.month as Date).getTime())[0];
@@ -50,7 +51,7 @@ vi.mock('../transactions/credit-card-commitment.js', () => ({
 }));
 vi.mock('../dashboard/cash-flow.loader.js', () => ({ recurrenceEvents: vi.fn(async () => []) }));
 
-const { getBudgetSummary } = await import('./budgets.service.js');
+const { getBudgetSummary, listBudgets, getBudget } = await import('./budgets.service.js');
 const { loadHomeSummary } = await import('../dashboard/home-summary.loader.js');
 const { loadSavingsSummary } = await import('../dashboard/savings-summary.loader.js');
 const { getDashboardOverview } = await import('../dashboard/dashboard.service.js');
@@ -97,11 +98,6 @@ describe('the budget summary resolves the percentage with the base of the month'
     expect(summary.totalLimit).toBe(625 + 500 + 300);
   });
 
-  it('a 13th in the Renda does not move the ceiling', async () => {
-    store.income.set('2026-12', 900000); // December pays the 13th: the expected income of the month doubles
-    expect(await lineOf('2026-12', 'GROCERIES')).toMatchObject({ monthlyLimit: 625 });
-  });
-
   it('with no base in force the percentage has no value: null, never zero, and nothing is over it', async () => {
     store.bases.length = 0;
     spend({ amount: -999 });
@@ -143,8 +139,7 @@ describe('every reader shows the same ceiling', () => {
     expect(savings.savings.goalCents).toBe(50000);
     expect(home.savings.goalCents).toBe(50000);
 
-    // The dashboard (it lists the budgets that START in the shown month, so give it one that does)
-    budget('b-dec', 'GROCERIES', { month: utc('2026-12'), incomeSharePercent: 12.5 });
+    // The dashboard lists the budgets in force in the month, like the others (this one starts in January)
     const overview = await getDashboardOverview({ householdId: HH, month: '2026-12' });
     expect(overview.budgetVsRealized.find((b) => b.category === 'GROCERIES')).toMatchObject({ budgeted: 625 });
 
@@ -173,10 +168,61 @@ describe('every reader shows the same ceiling', () => {
     expect((await lineOf('2026-11', 'GROCERIES')).monthlyLimit).toBe(500);
     const savings = await loadSavingsSummary({ householdId: HH, month: '2026-11', today: '2026-12-10' });
     expect(savings.savings.goalCents).toBe(40000);
-    budget('b-nov', 'GROCERIES', { month: utc('2026-11'), incomeSharePercent: 12.5 });
     const overview = await getDashboardOverview({ householdId: HH, month: '2026-11' });
     expect(overview.budgetVsRealized.find((b) => b.category === 'GROCERIES')?.budgeted).toBe(500);
     await checkBudgetThresholds(HH, 'GROCERIES', new Date(2026, 10, 5), 400, 'EXPENSE', '2026-11');
     expect((vi.mocked(createNotification).mock.calls[0]![0] as unknown as { metadata: { limit: number } }).metadata.limit).toBe(500);
+  });
+});
+
+describe('the budget list and the summary give the same ceiling in the same month (item 2)', () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 11, 15, 12) }));
+  afterEach(() => vi.useRealTimers());
+  const listed = async (month?: string) => (await listBudgets({ householdId: HH, ...(month ? { month } : {}) } as never)).find((b) => b.categoryName === 'GROCERIES')!;
+
+  it('a budget from January lists the ceiling of the asked month, as the summary does', async () => {
+    expect((await listed('2026-12')).monthlyLimit).toBe(625);
+    expect((await lineOf('2026-12', 'GROCERIES')).monthlyLimit).toBe(625);
+    expect((await listed('2026-11')).monthlyLimit).toBe(500);
+    expect((await lineOf('2026-11', 'GROCERIES')).monthlyLimit).toBe(500);
+  });
+
+  it('without a month it is the current month', async () => {
+    expect(await listed()).toMatchObject({ monthlyLimit: 625, limitForm: 'share', incomeSharePercent: 12.5 });
+  });
+
+  it('a budget that starts before the first base still has the ceiling of the current month', async () => {
+    store.bases.length = 0;
+    base('2026-06', 4800);
+    expect((await listed()).monthlyLimit).toBe(600);
+  });
+
+  it('never resolves before the budget starts: asking for an earlier month uses its first month', async () => {
+    store.budgets.length = 0;
+    store.bases.length = 0;
+    budget('b-late', 'GROCERIES', { month: utc('2026-03'), incomeSharePercent: 12.5 });
+    base('2026-01', 4000);
+    base('2026-02', 4400);
+    base('2026-04', 5000);
+    expect((await listed('2026-01')).monthlyLimit).toBe(550); // March: the February base
+    expect((await listed('2026-05')).monthlyLimit).toBe(625);
+  });
+
+  it('getBudget answers the same way', async () => {
+    expect((await getBudget('b-food', '2026-11')).monthlyLimit).toBe(500);
+    expect((await getBudget('b-food')).monthlyLimit).toBe(625);
+  });
+});
+
+describe('the dashboard lists the budgets in force, not only the ones that start in the month (item 3)', () => {
+  it('a budget created in January shows in December, with the December ceiling', async () => {
+    const overview = await getDashboardOverview({ householdId: HH, month: '2026-12' });
+    expect(overview.budgetVsRealized.find((b) => b.category === 'GROCERIES')).toMatchObject({ budgeted: 625 });
+    expect(overview.budgetVsRealized.find((b) => b.category === 'TRANSPORT')).toMatchObject({ budgeted: 300 });
+  });
+  it('a budget ended before the month does not show', async () => {
+    store.budgets.find((b) => b.id === 'b-fixed')!.endMonth = utc('2026-10');
+    const overview = await getDashboardOverview({ householdId: HH, month: '2026-12' });
+    expect(overview.budgetVsRealized.find((b) => b.category === 'TRANSPORT')).toBeUndefined();
   });
 });

@@ -24,8 +24,17 @@ describe('habitualNetSalaryCents', () => {
     const plain = habitualNetSalaryCents([link(employment())], '2026-08');
     expect(plain).toBeGreaterThan(0);
     expect(habitualNetSalaryCents([link(employment())], '2026-12')).toBe(plain);
-    const withVacation = employment({ vacations: [{ id: 'v1', period: { startDate: '2026-07-06', endDate: '2026-07-20' } } as never] });
+    const withVacation = employment({ vacations: [{ id: 'v1', sellDays: 0, items: [], start: '2026-07-06', days: 15 } as never] });
     expect(habitualNetSalaryCents([link(withVacation)], '2026-08')).toBe(plain);
+  });
+
+  it('an employment that has not started yet is not counted; one that starts in the competence month is counted whole', () => {
+    const later = employment({ admissionDate: '2026-09-10', salaries: [{ startDate: '2026-01-01', amountCents: 400000 }] });
+    expect(habitualNetSalaryCents([link(later)], '2026-08')).toBeNull(); // competence 2026-07, admitted in September
+    const sameMonth = employment({ admissionDate: '2026-07-20', salaries: [{ startDate: '2026-07-20', amountCents: 400000 }] });
+    expect(habitualNetSalaryCents([link(sameMonth)], '2026-08')).toBe(habitualNetSalaryCents([link(employment())], '2026-08'));
+    const one = habitualNetSalaryCents([link(employment())], '2026-08')!;
+    expect(habitualNetSalaryCents([link(employment()), link(later, { recurringTransactionId: 'rec-2' })], '2026-08')).toBe(one);
   });
 
   it('adds the employments of the household and skips what feeds no active salary recurrence', () => {

@@ -144,7 +144,11 @@ async function run(tx: Db, householdId: string, input: MergeInput, write: boolea
     if (sourceShare === null && targetShare === null) {
       combinedData.set(budget.id, { monthlyLimit: { increment: budget.monthlyLimit as Prisma.Decimal } });
     } else if (sourceShare !== null && targetShare !== null) {
-      combinedData.set(budget.id, { incomeSharePercent: Math.round((sourceShare + targetShare) * 10000) / 10000 });
+      const sum = Math.round((sourceShare + targetShare) * 10000) / 10000;
+      if (sum > 100) {
+        throw new CategoryMergeError('CATEGORY_MERGE_SHARE_OVER_LIMIT', `The budgets of ${monthOfDate(budget.month)} add up to ${sum}% of the income base, more than 100%`);
+      }
+      combinedData.set(budget.id, { incomeSharePercent: sum });
     } else {
       const month = monthOfDate(budget.month);
       const sourceCents = effectiveLimitCents(budget, incomeBases, month);

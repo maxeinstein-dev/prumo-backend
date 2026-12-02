@@ -25,6 +25,8 @@ const OWN_SHARE_ONLY_EXPENSE = 'Only an expense budget can be measured by the ow
 
 /** P27 L6: the ceiling as a percentage of the income base: above 0 and at most 100 (12.5 = 12.5%). */
 const incomeSharePercentSchema = z.coerce.number().gt(0, 'The percentage must be above 0').max(100, 'The percentage must be at most 100');
+/** A 'YYYY-MM' month, from 2000 on. */
+const monthKeySchema = z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/, 'Month must be in YYYY-MM format (from 2000)');
 const AMOUNT_OR_SHARE = 'Send the monthly limit or the income share, exactly one of them';
 
 /**
@@ -75,7 +77,12 @@ export type BudgetIdParam = z.infer<typeof budgetIdParamSchema>;
  */
 export const listBudgetsQuerySchema = z.object({
   householdId: z.string().uuid().optional(), // Optional - will use personal household if not provided
+  // P27 L6: the month the ceilings are resolved in (default: the current month, never before a budget starts)
+  month: monthKeySchema.optional(),
 });
+
+/** P27 L6: ?month= of the single-budget reads and writes (same meaning as in the list). */
+export const budgetViewQuerySchema = z.object({ month: monthKeySchema.optional() });
 
 export type ListBudgetsQuery = z.infer<typeof listBudgetsQuerySchema>;
 
@@ -100,7 +107,7 @@ export type BudgetSummaryQuery = z.infer<typeof budgetSummaryQuerySchema>;
  */
 export const incomeBaseQuerySchema = z.object({
   householdId: z.string().uuid().optional(),
-  month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Month must be in YYYY-MM format').optional(),
+  month: monthKeySchema.optional(),
 });
 
 export type IncomeBaseQuery = z.infer<typeof incomeBaseQuerySchema>;
@@ -108,8 +115,9 @@ export type IncomeBaseQuery = z.infer<typeof incomeBaseQuerySchema>;
 /** PUT /budgets/income-base: a new base in reais that holds from `month` on (default: the current month). */
 export const incomeBaseBodySchema = z.object({
   householdId: z.string().uuid().optional(),
-  amount: z.coerce.number().positive('The income base must be positive').max(1_000_000_000, 'The income base is too large'),
-  month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Month must be in YYYY-MM format').optional(),
+  // R$ 10 million: far above any income, and keeps percent x base inside the safe integers of the cents math
+  amount: z.coerce.number().positive('The income base must be positive').max(10_000_000, 'The income base is too large'),
+  month: monthKeySchema.optional(),
 });
 
 export type IncomeBaseBody = z.infer<typeof incomeBaseBodySchema>;

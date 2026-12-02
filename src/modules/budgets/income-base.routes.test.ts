@@ -106,3 +106,15 @@ describe('POST /budgets and PATCH /budgets/:id with a percentage', () => {
     expect(budgets.updateBudget).not.toHaveBeenCalled();
   });
 });
+
+describe('the month of the budget reads (item 2)', () => {
+  it('GET /budgets and GET /budgets/:id pass ?month= on, and a bad month is a 400', async () => {
+    vi.mocked(budgets.listBudgets).mockResolvedValue([]);
+    vi.mocked(budgets.getBudget).mockResolvedValue({ householdId: HH } as never);
+    expect((await app.inject({ method: 'GET', url: `/budgets?householdId=${HH}&month=2026-11`, headers: AUTH })).statusCode).toBe(200);
+    expect(budgets.listBudgets).toHaveBeenCalledWith(expect.objectContaining({ householdId: HH, month: '2026-11' }));
+    expect((await app.inject({ method: 'GET', url: '/budgets/22222222-2222-4222-8222-222222222222?month=2026-11', headers: AUTH })).statusCode).toBe(200);
+    expect(budgets.getBudget).toHaveBeenCalledWith('22222222-2222-4222-8222-222222222222', '2026-11');
+    expect((await app.inject({ method: 'GET', url: '/budgets?month=1999-01', headers: AUTH })).statusCode).toBe(400);
+  });
+});
