@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { decide, dismiss, getReview, reduceCategory, undecide, undismiss, type ReviewDb } from './review.service.js';
 
+// P27 L6: the automatic income base reads the payroll; these scenarios have none, so only the typed values count
+vi.mock('../payroll/payroll.links.js', () => ({ loadPayrollLinks: vi.fn(async () => []) }));
+
 // Every value below is invented.
 const HH = 'hh-1';
 const dec = (n: number) => ({ toNumber: () => n });
@@ -309,7 +312,7 @@ describe('reduceCategory (L4): a budget with a starting point', () => {
 
   it('P27 L6: reducing a category whose ceiling is a percentage writes a fixed amount and clears the percentage', async () => {
     const budgets = [{ id: 'b-share', categoryName: 'FOOD', type: 'EXPENSE', measure: 'WHOLE', month: utc('2026-12-01'), endMonth: null, monthlyLimit: dec(0), incomeSharePercent: dec(5) }];
-    const incomeBases = [{ month: utc('2026-01-01'), amount: dec(5000) }];
+    const incomeBases = [{ month: utc('2026-12-01'), amount: dec(5000) }]; // typed for the current month (December)
     const { db, raw } = fakeDb({ transactions: food(), budgets, incomeBases });
     await reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10 }, NOW);
     const [arg] = raw.budget.upsert.mock.calls[0] as unknown as [Upsert];
@@ -319,7 +322,7 @@ describe('reduceCategory (L4): a budget with a starting point', () => {
   it('P27 L6: the current limit it compares with is the one the percentage resolves to this month', async () => {
     // 5% of R$ 5.000 = R$ 250 in force; the reduction (R$ 180) is lower, so nothing needs confirming
     const budgets = [{ id: 'b-share', categoryName: 'FOOD', type: 'EXPENSE', measure: 'WHOLE', month: utc('2026-01-01'), endMonth: null, monthlyLimit: dec(0), incomeSharePercent: dec(5) }];
-    const incomeBases = [{ month: utc('2026-01-01'), amount: dec(5000) }];
+    const incomeBases = [{ month: utc('2026-12-01'), amount: dec(5000) }]; // typed for the current month (December)
     const { db } = fakeDb({ transactions: food(), budgets, incomeBases });
     const preview = await reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10, dryRun: true }, NOW);
     expect(preview).toMatchObject({ currentLimitCents: 25000, higherThanCurrent: false });

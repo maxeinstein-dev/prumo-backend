@@ -14,6 +14,7 @@ import {
   incomeBaseQuerySchema,
   budgetViewQuerySchema,
   incomeBaseBodySchema,
+  incomeBaseDeleteQuerySchema,
 } from './budgets.schema.js';
 import * as budgetsService from './budgets.service.js';
 import * as incomeBaseService from './income-base.service.js';
@@ -26,6 +27,18 @@ const incomeBaseResponse = {
       type: 'object',
       properties: {
         month: { type: 'string' },
+        effective: { type: ['number', 'null'] },
+        source: { type: ['string', 'null'], enum: ['manual', 'automatic', null] },
+        automatic: {
+          type: ['object', 'null'],
+          properties: {
+            amount: { type: 'number' },
+            salary: { type: 'number' },
+            benefits: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, amount: { type: 'number' }, source: { type: 'string', enum: ['received', 'forecast'] } } } },
+          },
+        },
+        manual: { type: ['object', 'null'], properties: { amount: { type: 'number' } } },
+        // Compatibility with the screen that still reads the old fields
         current: { type: ['object', 'null'], properties: { amount: { type: 'number' }, since: { type: 'string' } } },
         suggestion: { type: ['object', 'null'], properties: { amount: { type: 'number' } } },
         differs: { type: 'boolean' },
@@ -125,12 +138,13 @@ export async function budgetRoutes(app: FastifyInstance) {
 
   /**
    * GET /budgets/income-base
-   * The income base the percentage ceilings apply to: the base in force in the month, the suggestion from the Renda
-   * (habitual net salary, no 13th or vacation), whether they differ and the latest changes.
+   * The income base the percentage ceilings apply to in the month: the effective one (typed by hand for that month,
+   * else automatic), the automatic one (habitual net salary + cash benefits of the month, no 13th or vacation) and the
+   * manual one.
    */
   app.get('/income-base', {
     schema: {
-      description: 'Income base of the household: in force, suggested by the Renda, and recent history',
+      description: 'Income base of the household in a month: effective, automatic (salary + benefits) and manual',
       tags: ['Budgets'],
       security: [{ bearerAuth: [] }],
       querystring: {
@@ -151,11 +165,11 @@ export async function budgetRoutes(app: FastifyInstance) {
 
   /**
    * PUT /budgets/income-base
-   * Sets the base from a month on (EDITOR+). The base only changes when the user confirms here.
+   * Types the base of one month (EDITOR+). It holds for that month only and wins over the automatic base.
    */
   app.put('/income-base', {
     schema: {
-      description: 'Set the income base from a month on (EDITOR+); earlier months keep the base they had',
+      description: 'Type the income base of one month (EDITOR+); other months keep their own',
       tags: ['Budgets'],
       security: [{ bearerAuth: [] }],
       response: { 200: incomeBaseResponse },
@@ -165,6 +179,32 @@ export async function budgetRoutes(app: FastifyInstance) {
     const householdId = body.householdId || await ensurePersonalHousehold(request);
     await requireEditor(request, householdId);
     return reply.send({ success: true, data: await incomeBaseService.setIncomeBase(householdId, body) });
+  });
+
+  /**
+   * DELETE /budgets/income-base?householdId&month
+   * Removes the value typed for that month (EDITOR+): the month goes back to the automatic base.
+   */
+  app.delete('/income-base', {
+    schema: {
+      description: 'Remove the income base typed for a month (EDITOR+); the month goes back to the automatic base',
+      tags: ['Budgets'],
+      security: [{ bearerAuth: [] }],
+      querystring: {
+        type: 'object',
+        properties: {
+          householdId: { type: 'string', format: 'uuid' },
+          month: { type: 'string' },
+        },
+        required: ['month'],
+      },
+      response: { 200: incomeBaseResponse },
+    },
+  }, async (request, reply) => {
+    const query = incomeBaseDeleteQuerySchema.parse(request.query);
+    const householdId = query.householdId || await ensurePersonalHousehold(request);
+    await requireEditor(request, householdId);
+    return reply.send({ success: true, data: await incomeBaseService.deleteIncomeBase(householdId, query.month) });
   });
 
   /**

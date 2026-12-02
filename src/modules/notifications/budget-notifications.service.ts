@@ -9,7 +9,8 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { CategoryName, CATEGORY_NAME_DISPLAY, GENERAL_BUDGET_CATEGORY } from '../../shared/enums/index.js';
 import { isCustomCategoryName, toCustomCategoryId } from '../../shared/utils/categoryHelpers.js';
 import { budgetAlertCopy, budgetAlertKind } from '../budgets/budget-status.js';
-import { effectiveLimitCents, loadIncomeBasesFor } from '../budgets/budget-income-share.js';
+import { effectiveLimitCents } from '../budgets/budget-income-share.js';
+import { loadIncomeBasesFor } from '../budgets/income-base.loader.js';
 
 type BudgetRow = { id: string; categoryName: string; type: string; measure?: string | null; monthlyLimit: Prisma.Decimal; incomeSharePercent?: Prisma.Decimal | null };
 

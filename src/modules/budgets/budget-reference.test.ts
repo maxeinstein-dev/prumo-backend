@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const { update } = vi.hoisted(() => ({
   update: vi.fn(async (args?: { data: Record<string, unknown> }) => ({ id: 'b-1', householdId: 'hh-1', month: new Date('2026-12-01T00:00:00Z'), ...(args?.data ?? {}), monthlyLimit: { toNumber: () => 180 } })),
 }));
+// P27 L6: the automatic income base reads the payroll; these scenarios have none, so only the typed values count
+vi.mock('../payroll/payroll.links.js', () => ({ loadPayrollLinks: vi.fn(async () => []) }));
 vi.mock('../../shared/db/prisma.js', () => ({
   prisma: {
     householdIncomeBase: { findMany: vi.fn(async () => []) },

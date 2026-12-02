@@ -52,16 +52,16 @@ describe.skipIf(!adminUrl)('income base and percentage ceilings (P27 L6), on a r
     await admin.end().catch(() => undefined);
   });
 
-  it('a percentage budget with no base has no ceiling; then follows the base of each month', async () => {
+  it('a percentage budget with no base has no ceiling; then follows the value typed for each month, and back to none when it is removed', async () => {
     const created = await budgets.createBudget({ householdId, categoryName: 'GROCERIES', incomeSharePercent: 12.5, month: new Date(2026, 0, 1), type: 'EXPENSE', measure: 'WHOLE' } as never);
     expect(created).toMatchObject({ limitForm: 'share', incomeSharePercent: 12.5, monthlyLimit: null });
 
     expect(await limitOf('2026-12', 'GROCERIES')).toMatchObject({ monthlyLimit: null, limitForm: 'share', isOverBudget: false });
 
-    await base.setIncomeBase(householdId, { amount: 4000, month: '2026-01' });
+    await base.setIncomeBase(householdId, { amount: 4000, month: '2026-11' });
     const view = await base.setIncomeBase(householdId, { amount: 5000, month: '2026-12' });
     expect(view.current).toEqual({ amount: 5000, since: '2026-12' });
-    expect(view.history.map((h) => h.month)).toEqual(['2026-12', '2026-01']);
+    expect(view.history.map((h) => h.month)).toEqual(['2026-12', '2026-11']);
     expect(await limitOf('2026-12', 'GROCERIES')).toMatchObject({ monthlyLimit: 625 });
     expect(await limitOf('2026-11', 'GROCERIES')).toMatchObject({ monthlyLimit: 500 });
 
@@ -70,6 +70,15 @@ describe.skipIf(!adminUrl)('income base and percentage ceilings (P27 L6), on a r
     expect(await prisma.householdIncomeBase.count({ where: { householdId } })).toBe(2);
     expect(await limitOf('2026-12', 'GROCERIES')).toMatchObject({ monthlyLimit: 650 });
     expect(await limitOf('2026-11', 'GROCERIES')).toMatchObject({ monthlyLimit: 500 });
+    // A value holds for its own month only: October has none (no salary in this scenario, so no automatic base either)
+    expect(await limitOf('2026-10', 'GROCERIES')).toMatchObject({ monthlyLimit: null });
+
+    // Removing the value of December brings the automatic base back (none here): the ceiling is not calculable again
+    const removed = await base.deleteIncomeBase(householdId, '2026-12');
+    expect(removed).toMatchObject({ source: null, manual: null, effective: null });
+    expect(await prisma.householdIncomeBase.count({ where: { householdId } })).toBe(1);
+    expect(await limitOf('2026-12', 'GROCERIES')).toMatchObject({ monthlyLimit: null });
+    await base.setIncomeBase(householdId, { amount: 5200, month: '2026-12' });
   });
 
   it('typing a fixed amount takes the percentage off the row', async () => {

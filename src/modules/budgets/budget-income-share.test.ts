@@ -9,18 +9,19 @@ const bases = [
   { month: '2026-03', amountCents: 500000 },
 ];
 
-describe('pickIncomeBase: the base in force in a month', () => {
-  it('is the newest one that starts on or before the month; none before the first', () => {
+describe('pickIncomeBase: the value typed by hand for a month', () => {
+  it('is the row of exactly that month; any other month has none (the automatic base answers there)', () => {
     expect(pickIncomeBase(bases, '2025-12')).toBeNull();
     expect(pickIncomeBase(bases, '2026-01')).toBe(400000);
-    expect(pickIncomeBase(bases, '2026-02')).toBe(400000);
+    expect(pickIncomeBase(bases, '2026-02')).toBeNull();
     expect(pickIncomeBase(bases, '2026-03')).toBe(500000);
-    expect(pickIncomeBase(bases, '2027-08')).toBe(500000);
+    expect(pickIncomeBase(bases, '2026-04')).toBeNull();
+    expect(pickIncomeBase(bases, '2027-08')).toBeNull();
   });
 
   it('does not depend on the order of the rows, and reads stored dates (UTC midnight) as their own month', () => {
     const shuffled = [{ month: new Date(Date.UTC(2026, 2, 1)), amountCents: 500000 }, { month: new Date(Date.UTC(2026, 0, 1)), amountCents: 400000 }];
-    expect(pickIncomeBase(shuffled, '2026-02')).toBe(400000);
+    expect(pickIncomeBase(shuffled, '2026-02')).toBeNull();
     expect(pickIncomeBase(shuffled, '2026-03')).toBe(500000);
   });
 });
@@ -45,13 +46,20 @@ describe('effectiveLimitCents: the one place that turns a budget into a ceiling 
     expect(effectiveLimitCents({ monthlyLimit: 300 }, bases, '2026-02')).toBe(30000); // no percentage field at all
   });
 
-  it('a percentage follows the base in force in THAT month: changing it in March leaves February as it was', () => {
-    expect(effectiveLimitCents(share, bases, '2026-02')).toBe(50000);
+  it('a percentage follows the base of THAT month only: a value typed for March leaves the other months alone', () => {
+    expect(effectiveLimitCents(share, bases, '2026-01')).toBe(50000);
     expect(effectiveLimitCents(share, bases, '2026-03')).toBe(62500);
-    expect(effectiveLimitCents(share, bases, '2026-12')).toBe(62500);
+    expect(effectiveLimitCents(share, bases, '2026-02')).toBeNull(); // no hand value, no automatic base here
+    expect(effectiveLimitCents(share, bases, '2026-12')).toBeNull();
   });
 
-  it('a percentage without a base in force has no ceiling (null), not zero', () => {
+  it('a percentage reads the automatic base of a month that has no hand value (the resolver of the household)', () => {
+    const resolver = { baseCents: (m: string) => (m === '2026-02' ? 480000 : null) };
+    expect(effectiveLimitCents(share, resolver, '2026-02')).toBe(60000);
+    expect(effectiveLimitCents(share, resolver, '2026-03')).toBeNull();
+  });
+
+  it('a percentage without a base has no ceiling (null), not zero', () => {
     expect(effectiveLimitCents(share, bases, '2025-12')).toBeNull();
     expect(effectiveLimitCents(share, [], '2026-02')).toBeNull();
   });

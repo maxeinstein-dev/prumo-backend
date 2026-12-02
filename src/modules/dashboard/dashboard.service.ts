@@ -7,7 +7,8 @@ import { TransactionType, CategoryType, GENERAL_BUDGET_CATEGORY, getCategoriesBy
 import { isCustomCategoryName, toCustomCategoryName } from '../../shared/utils/categoryHelpers.js';
 import { budgetStatusOf } from '../budgets/budget-status.js';
 import { pickEffectiveBudgets } from '../budgets/budget-effective.js';
-import { effectiveLimit, loadIncomeBasesFor } from '../budgets/budget-income-share.js';
+import { effectiveLimit } from '../budgets/budget-income-share.js';
+import { loadIncomeBasesFor } from '../budgets/income-base.loader.js';
 import { NOT_INVOICE_PAYMENT, expenseDelta, incomeDelta, isInvestmentContribution, isRefundRow } from '../budgets/budget-spending.js';
 import type {
   DashboardOverviewQuery,
