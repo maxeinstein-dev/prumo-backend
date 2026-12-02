@@ -15,6 +15,31 @@ export interface ApiDocsOptions {
 export async function registerApiDocs(app: FastifyInstance, options: ApiDocsOptions): Promise<void> {
   if (!options.enabled) return;
 
+  // Protect Swagger endpoints (UI and JSON spec) with basic auth if configured
+  if (env.SWAGGER_USERNAME && env.SWAGGER_PASSWORD) {
+    app.addHook('onRequest', async (request, reply) => {
+      // Protect all /docs/* routes
+      if (request.url.startsWith('/docs')) {
+        const auth = request.headers.authorization;
+        
+        if (!auth || !auth.startsWith('Basic ')) {
+          reply.header('WWW-Authenticate', 'Basic realm="Swagger Documentation"');
+          reply.code(401).send({ error: 'Unauthorized' });
+          return;
+        }
+
+        const credentials = Buffer.from(auth.slice(6), 'base64').toString('utf-8');
+        const [username, password] = credentials.split(':');
+
+        if (username !== env.SWAGGER_USERNAME || password !== env.SWAGGER_PASSWORD) {
+          reply.header('WWW-Authenticate', 'Basic realm="Swagger Documentation"');
+          reply.code(401).send({ error: 'Unauthorized' });
+          return;
+        }
+      }
+    });
+  }
+
   await app.register(swagger, {
     openapi: {
       openapi: '3.0.0',
