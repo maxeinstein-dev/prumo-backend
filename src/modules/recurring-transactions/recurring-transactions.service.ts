@@ -94,7 +94,9 @@ function plain<T extends { amount: { toNumber(): number }; dailyRate?: { toNumbe
  * Create a new recurring transaction (rule only, no transactions created)
  */
 export async function createRecurringTransaction(
-  input: CreateRecurringTransactionInput
+  input: CreateRecurringTransactionInput,
+  /** The requesting user: the default split cannot name the person linked to them ("you", PERSON_IS_SELF). */
+  userId?: string
 ) {
   // householdId must be provided (resolved in routes via ensurePersonalHousehold)
   if (!input.householdId) {
@@ -147,7 +149,7 @@ export async function createRecurringTransaction(
   }
 
   // P19: the default split is checked before anything is written
-  if (defaultShares) await assertDefaultSharesUsable(prisma, householdId, defaultShares);
+  if (defaultShares) await assertDefaultSharesUsable(prisma, householdId, defaultShares, userId);
 
   const recurring = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
   await lockCustomCategory(tx, householdId, categoryName);
@@ -344,7 +346,8 @@ export async function listRecurringTransactions(
 export async function updateRecurringTransaction(
   recurringId: string,
   householdId: string,
-  input: UpdateRecurringTransactionInput
+  input: UpdateRecurringTransactionInput,
+  userId?: string
 ) {
   const existing = await prisma.recurringTransaction.findFirst({
     where: { id: recurringId, householdId },
@@ -393,7 +396,7 @@ export async function updateRecurringTransaction(
       where: { householdId, recurringTransactionId: recurringId },
       select: { personId: true },
     });
-    await assertDefaultSharesUsable(prisma, householdId, newDefaultShares, new Set(stored.map((s) => s.personId)));
+    await assertDefaultSharesUsable(prisma, householdId, newDefaultShares, userId, new Set(stored.map((s) => s.personId)));
   }
 
   const recurring = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {

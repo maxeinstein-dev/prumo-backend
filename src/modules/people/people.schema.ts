@@ -54,8 +54,10 @@ export const updatePersonSchema = z
     name: personName.optional(),
     aliases: aliasList.optional(),
     isActive: z.boolean().optional(),
+    /** true: this person is me (linked to the requesting user); false: it is no longer. Never takes a user id. */
+    isMe: z.boolean().optional(),
   })
-  .refine((value) => value.name !== undefined || value.aliases !== undefined || value.isActive !== undefined, {
+  .refine((value) => value.name !== undefined || value.aliases !== undefined || value.isActive !== undefined || value.isMe !== undefined, {
     message: 'Nothing to update',
   });
 

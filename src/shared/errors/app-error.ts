@@ -93,6 +93,13 @@ export class BadRequestError extends AppError {
   }
 }
 
+/** 400: a split or settlement names the person who stands for the requesting user ("you" is never someone to split with) */
+export class PersonIsSelfError extends AppError {
+  constructor(message: string = 'This person is you: you cannot split a cost or settle with yourself') {
+    super(message, 400, 'PERSON_IS_SELF');
+  }
+}
+
 /** 400: category is referenced by transactions, budgets or recurring (use code CATEGORY_IN_USE for i18n) */
 export class CategoryInUseError extends AppError {
   constructor(message: string = 'Category is in use') {

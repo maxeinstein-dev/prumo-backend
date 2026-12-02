@@ -418,7 +418,7 @@ export async function confirmCapture(
   // and marked, unless the user turned it into an expense on purpose. The marker is never taken from the client.
   const asRefund = (capture.parsed as { kind?: unknown } | null)?.kind === 'REFUND' && fields.type !== 'EXPENSE';
   const splitFacts = { type: asRefund ? 'INCOME' : (fields.type ?? ''), amountCents: Math.round(fields.amount * 100) };
-  if (split) await checkNewTransactionSplit(prisma, householdId, splitFacts, split);
+  if (split) await checkNewTransactionSplit(prisma, householdId, splitFacts, split, userId);
 
   const sourceRef = captureSourceRef(capture.dedupKey);
   try {
@@ -432,7 +432,7 @@ export async function confirmCapture(
             data: { status: 'CONFIRMED', transactionId: created.id },
           });
           if (claimed.count !== 1) throw new ConflictError('The capture is no longer pending');
-          if (split) await writeNewTransactionSharesInTx(tx, householdId, created.id, splitFacts, split);
+          if (split) await writeNewTransactionSharesInTx(tx, householdId, created.id, splitFacts, split, userId);
         },
       }
     );
@@ -483,7 +483,7 @@ async function confirmInInstallments(
   if (amounts.some((cents) => cents < 1)) throw new BadRequestError('The amount is too small to be divided in that many installments');
   if (split) {
     // Every installment gets the split of ITS value: the first one may be a few cents larger than the others.
-    for (const cents of new Set(amounts)) await checkNewTransactionSplit(prisma, householdId, { type: 'EXPENSE', amountCents: cents }, split);
+    for (const cents of new Set(amounts)) await checkNewTransactionSplit(prisma, householdId, { type: 'EXPENSE', amountCents: cents }, split, userId);
   }
 
   const dates = installmentDates(fields.date, installments);
@@ -539,7 +539,7 @@ async function confirmInInstallments(
           if (split) {
             const rows = [created.id, ...ids];
             for (let i = 0; i < rows.length; i++) {
-              await writeNewTransactionSharesInTx(tx, householdId, rows[i]!, { type: 'EXPENSE', amountCents: amounts[i]! }, split);
+              await writeNewTransactionSharesInTx(tx, householdId, rows[i]!, { type: 'EXPENSE', amountCents: amounts[i]! }, split, userId);
             }
           }
         },

@@ -1,10 +1,10 @@
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/app-error.js';
+import { BadRequestError, ConflictError, NotFoundError, PersonIsSelfError } from '../../shared/errors/app-error.js';
 import { CategoryName, CategoryType, TransactionType, getCategoriesByType } from '../../shared/enums/index.js';
 import { isCustomCategoryName, toCustomCategoryId } from '../../shared/utils/categoryHelpers.js';
 import { parseLocalDateString, storedDateString } from '../transactions/maxfin-import.helpers.js';
 import { createTransaction, deleteTransaction } from '../transactions/transactions.service.js';
-import { conflictOnUnique, decimalFromCents } from './people.common.js';
+import { conflictOnUnique, decimalFromCents, isLinkedTo } from './people.common.js';
 import type { CreateSettlementInput } from './people.schema.js';
 import type { SettlementDirection, SettlementDto } from './people.types.js';
 import { findPersonOrThrow } from './people.service.js';
@@ -84,8 +84,11 @@ export async function createSettlement(
   householdId: string,
   personId: string,
   input: CreateSettlementInput,
+  /** The requesting user: a settlement with the person linked to them ("you") is refused (PERSON_IS_SELF). */
+  userId?: string,
 ): Promise<SettlementDto> {
   const person = await findPersonOrThrow(prisma, householdId, personId);
+  if (isLinkedTo(person, userId)) throw new PersonIsSelfError();
   const amountCents = toCents(input.amount);
   if (amountCents < 1) throw new BadRequestError('Amount must be at least 0.01');
   const date = parseLocalDateString(input.date);

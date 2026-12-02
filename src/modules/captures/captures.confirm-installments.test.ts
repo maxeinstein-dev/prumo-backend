@@ -89,6 +89,7 @@ const { createTransaction, createInstallmentRowsInTx } = transactionsService;
 
 const HH = 'hh-1';
 const ANA = '33333333-3333-4333-8333-333333333333';
+const SELF_PERSON = '88888888-8888-4888-8888-888888888888';
 const CARD = '11111111-1111-4111-8111-111111111111';
 const CHECKING = '22222222-2222-4222-8222-222222222222';
 const KEY = 'ab'.repeat(20);
@@ -102,7 +103,7 @@ beforeEach(() => {
   state.transactions = [];
   state.people = [
     { id: ANA, householdId: HH, name: 'Ana Teste', isActive: true },
-    { id: 'self-person', householdId: HH, name: 'Eu Teste', isActive: true, userId: 'u1' },
+    { id: SELF_PERSON, householdId: HH, name: 'Eu Teste', isActive: true, userId: 'u1' },
   ];
 });
 
@@ -272,7 +273,7 @@ describe('confirmCapture in installments', () => {
   });
 
   it('a split with the confirming user\'s own person (PERSON_IS_SELF) refuses everything before writing', async () => {
-    await expect(confirm({ installments: 3, shares: { strategy: 'equal', entries: [{ personId: 'self-person' }] } })).rejects.toMatchObject({ statusCode: 400, code: 'PERSON_IS_SELF' });
+    await expect(confirm({ installments: 3, shares: { strategy: 'equal', entries: [{ personId: SELF_PERSON }] } })).rejects.toMatchObject({ statusCode: 400, code: 'PERSON_IS_SELF' });
     expect(createTransaction).not.toHaveBeenCalled();
     expect(state.shares).toEqual([]);
     expect(state.capture!.status).toBe('PENDING');

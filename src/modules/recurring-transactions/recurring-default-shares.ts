@@ -1,5 +1,5 @@
 import { Prisma } from '../../generated/prisma/client.js';
-import { BadRequestError, NotFoundError } from '../../shared/errors/index.js';
+import { BadRequestError, NotFoundError, PersonIsSelfError } from '../../shared/errors/index.js';
 import { defaultSplitParts, validateDefaultShares, type DefaultShareInput, type DefaultShareRule } from './default-split.js';
 
 type Db = Prisma.TransactionClient;
@@ -18,14 +18,19 @@ export const RECURRING_SHARE_SOURCE = 'recurring';
 const num = (value: { toNumber(): number } | null | undefined): number | null => (value ? value.toNumber() : null);
 
 /**
- * Validates a default split typed by the user (shape and the people: each an active person of the household).
- * @throws BadRequestError / NotFoundError('Person')
+ * Validates a default split typed by the user (shape and the people: each an active person of the household, none of
+ * them "you": the person linked to `userId`, the user saving the rule).
+ * @throws BadRequestError / PersonIsSelfError / NotFoundError('Person')
  */
 export async function assertDefaultSharesUsable(
   db: Db,
   householdId: string,
   entries: readonly DefaultShareInput[],
-  /** On an edit: people already in the stored split. Deactivated since, they may stay (the occurrence skips them). */
+  userId: string | undefined,
+  /**
+   * On an edit: people already in the stored split. Deactivated since (or linked to the user since), they may stay: an
+   * edit of another field resends the stored split, and only NEW entries are refused.
+   */
   alreadyInSplit: ReadonlySet<string> = new Set(),
 ): Promise<void> {
   const problem = validateDefaultShares(entries);
@@ -33,12 +38,13 @@ export async function assertDefaultSharesUsable(
   if (entries.length === 0) return;
   const people = await db.person.findMany({
     where: { householdId, id: { in: entries.map((e) => e.personId) } },
-    select: { id: true, name: true, isActive: true },
+    select: { id: true, name: true, isActive: true, userId: true },
   });
   const byId = new Map(people.map((p) => [p.id, p]));
   for (const entry of entries) {
     const person = byId.get(entry.personId);
     if (!person) throw new NotFoundError('Person');
+    if (!alreadyInSplit.has(person.id) && person.userId !== null && userId !== undefined && person.userId === userId) throw new PersonIsSelfError();
     if (!person.isActive && !alreadyInSplit.has(person.id)) throw new BadRequestError(`${person.name} is inactive: reactivate the person before sharing with them`);
   }
 }

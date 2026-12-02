@@ -152,12 +152,12 @@ export async function recurringTransactionRoutes(app: FastifyInstance) {
     const householdId = input.householdId || await ensurePersonalHousehold(request);
     
     // Verify user has access to the household
-    await requireEditor(request, householdId);
+    const membership = await requireEditor(request, householdId);
 
     const recurring = await recurringTransactionsService.createRecurringTransaction({
       ...input,
       householdId,
-    });
+    }, membership.userId);
 
     return reply.status(201).send({
       success: true,
@@ -300,12 +300,13 @@ export async function recurringTransactionRoutes(app: FastifyInstance) {
       // Get recurring transaction to verify household access
       const existing =
         await recurringTransactionsService.getRecurringTransaction(recurringId);
-      await requireEditor(request, existing.householdId);
+      const membership = await requireEditor(request, existing.householdId);
 
       const recurring = await recurringTransactionsService.updateRecurringTransaction(
         recurringId,
         existing.householdId,
-        input
+        input,
+        membership.userId
       );
 
       return reply.send({
