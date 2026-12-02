@@ -17,6 +17,7 @@ import {
   confirmTransferSchema,
   countCapturesQuerySchema,
   createCapturesSchema,
+  deviceCaptureActionSchema,
   listCapturesQuerySchema,
   replaceAccountRulesSchema,
   replaceCardRulesSchema,
@@ -84,6 +85,8 @@ export async function captureRoutes(app: FastifyInstance) {
                           kind: { type: 'string' },
                           amountCents: { type: 'integer' },
                           merchant: { type: 'string' },
+                          // P27 L3: one tap on the notice can confirm it
+                          complete: { type: 'boolean' },
                         },
                       },
                     },
@@ -104,6 +107,32 @@ export async function captureRoutes(app: FastifyInstance) {
       items
     );
     return reply.status(200).send({ success: true, data: { results } });
+  });
+
+  /**
+   * POST /captures/device/confirm and /captures/device/dismiss (P27 L3): the buttons of the phone notice. Device token
+   * only, the same check as the intake (an EDITOR or OWNER of the token's household). The body names the capture by its
+   * dedup key and nothing else; confirm uses the server's own suggestion and answers 409 (CAPTURE_INCOMPLETE,
+   * CAPTURE_OWN_TRANSFER, CAPTURE_INVESTMENT) when the screen is needed. Static paths, so they win over /:id/confirm.
+   */
+  const deviceRoute = (description: string) => ({
+    config: capturesRateLimit,
+    preHandler: deviceAuthMiddleware(),
+    schema: { description, tags: ['Captures'], security: [{ bearerAuth: [] }], body: looseObject, response: { 200: objectResponse, 201: objectResponse } },
+  });
+
+  app.post('/device/confirm', deviceRoute('Confirm a capture from the phone notice with the server suggestion (device token)'), async (request, reply) => {
+    const device = getDevice(request);
+    const { dedupKey } = deviceCaptureActionSchema.parse(request.body);
+    const result = await capturesService.confirmFromDevice({ householdId: device.householdId, userId: device.userId }, dedupKey);
+    return reply.status(result.created ? 201 : 200).send({ success: true, data: { created: result.created, capture: result.capture } });
+  });
+
+  app.post('/device/dismiss', deviceRoute('Dismiss a capture from the phone notice (device token)'), async (request, reply) => {
+    const device = getDevice(request);
+    const { dedupKey } = deviceCaptureActionSchema.parse(request.body);
+    const capture = await capturesService.dismissFromDevice(device.householdId, dedupKey);
+    return reply.status(200).send({ success: true, data: { id: capture.id, status: capture.status } });
   });
 
   // The routes below take the user's own login (never a device token) and work on one household. Fastify matches

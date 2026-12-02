@@ -1,17 +1,18 @@
 import { createHash } from 'node:crypto';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
+import { AppError, BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
 import { buildPaginationArgs, createPaginatedResponse } from '../../shared/utils/pagination.js';
 import { createInstallmentRowsInTx, createTransaction, createTransfer, getTransactionWithHousehold, resolveAccountForTransaction } from '../transactions/transactions.service.js';
 import type { CreateTransactionInput } from '../transactions/transactions.schema.js';
 import { checkNewTransactionSplit, writeNewTransactionSharesInTx } from '../people/shares.service.js';
 import { buildCategoryHints, type CategoryHints } from './capture-category.js';
-import { buildSuggestion, suggestedPlace, type SuggestionCardRule, type SuggestionRule } from './capture-suggestion.js';
+import { buildSuggestion, parsedKind, suggestedPlace, type SuggestionCardRule, type SuggestionRule } from './capture-suggestion.js';
+import { quickConfirmBody, type QuickConfirmBody, type QuickRefusal } from './capture-quick.js';
 import { PARSED_PACKAGES, PARSER_VERSION, parseCapture, type ParsedCapture } from './parsers/index.js';
 import { isAllowedGmailSender } from './parsers/gmail.js';
 import { DUPLICATE_WINDOW_MS, GMAIL_PACKAGE, duplicatesToDismiss, isAppOutflow, isEmailOutflow } from './capture-duplicates.js';
-import type { AccountRuleInput, CaptureItemInput, CaptureStatusValue, CardRuleInput, ConfirmCaptureInput, ConfirmTransferInput } from './captures.schema.js';
+import { confirmCaptureSchema, type AccountRuleInput, type CaptureItemInput, type CaptureStatusValue, type CardRuleInput, type ConfirmCaptureInput, type ConfirmTransferInput } from './captures.schema.js';
 import { readingOf } from './capture-pairing.js';
 import { captureInstallmentPlanId, captureInstallmentRef, installmentAmountsCents, installmentDates } from './capture-installments.js';
 import { isXpKind } from './capture-xp.js';
@@ -37,6 +38,8 @@ export interface CaptureNotice {
   kind: ParsedCapture['kind'];
   amountCents: number;
   merchant?: string;
+  /** P27 L3: one tap on the notice can confirm it (the server's suggestion is complete); set on every answered notice. */
+  complete?: boolean;
 }
 
 export interface CaptureResult {
@@ -173,7 +176,7 @@ export async function ingestCaptures(
   );
 
   const reported = new Set<string>();
-  return prepared.map(({ dedupKey, parsed, ignored }) => {
+  const results: CaptureResult[] = prepared.map(({ dedupKey, parsed, ignored }) => {
     if (ignored) return { dedupKey, status: 'ignored' as const };
     const isCreator = created.has(dedupKey) && !reported.has(dedupKey);
     reported.add(dedupKey);
@@ -182,6 +185,11 @@ export async function ingestCaptures(
     const notice = dismissed.has(dedupKey) ? undefined : noticeOfReading(parsed);
     return { dedupKey, status: 'created' as const, ...(notice ? { notice } : {}) };
   });
+
+  // P27 L3: a notice says whether one tap can confirm it (the phone then offers "Confirmar", else "Completar")
+  const noticeKeys = results.filter((r) => r.notice).map((r) => r.dedupKey);
+  const quick = await quickConfirmableKeys(scope.householdId, noticeKeys);
+  return results.map((r) => (r.notice ? { ...r, notice: { ...r.notice, complete: quick.has(r.dedupKey) } } : r));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -775,4 +783,83 @@ export async function reparseCaptures(householdId: string): Promise<ReparseResul
   // A capture read again may now be the twin of another one (e.g. an app Pix sent that the older reader did not read).
   await dismissDuplicates(householdId, reread);
   return result;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// P27 L3: the buttons of the phone notice (device token). The phone names the capture by its dedup key, the only id it
+// has; everything else comes from the server (see capture-quick.ts).
+// ---------------------------------------------------------------------------------------------------------------
+
+const QUICK_REFUSAL_CODES: Record<QuickRefusal, string> = {
+  incomplete: 'CAPTURE_INCOMPLETE',
+  'own-transfer': 'CAPTURE_OWN_TRANSFER',
+  investment: 'CAPTURE_INVESTMENT',
+};
+
+/** 409: the capture cannot be confirmed from the notice; the phone offers "Completar" (the capture box) instead. */
+export class CaptureNotQuickError extends AppError {
+  constructor(reason: QuickRefusal) {
+    super(`This capture needs the screen to be confirmed (${reason})`, 409, QUICK_REFUSAL_CODES[reason]);
+  }
+}
+
+async function loadCaptureByKey(householdId: string, dedupKey: string) {
+  const capture = await prisma.capturedNotification.findFirst({
+    where: { householdId, dedupKey },
+    select: { ...CAPTURE_SELECT, dedupKey: true },
+  });
+  if (!capture) throw new NotFoundError('Capture');
+  return capture;
+}
+
+/**
+ * The one-tap body of each capture, or why it has none: the same suggestion the capture box opens with (account rules,
+ * card rules, category of the place) and the same own-transfer pairing. Every query is scoped to the household.
+ */
+async function quickBodies(
+  householdId: string,
+  rows: readonly CaptureRow[],
+): Promise<Map<string, { ok: true; body: QuickConfirmBody } | { ok: false; reason: QuickRefusal }>> {
+  const [rules, cardRules] = await Promise.all([
+    prisma.captureAccountRule.findMany({ where: { householdId }, select: { package: true, kind: true, accountId: true } }),
+    prisma.captureCardRule.findMany({ where: { householdId }, select: { package: true, cardLast4: true, accountId: true } }),
+  ]);
+  const [hints, pairs] = await Promise.all([loadCategoryHints(householdId, rows), loadTransferPairs(householdId, rows, rules, cardRules)]);
+  return new Map(
+    rows.map((row) => [
+      row.id,
+      quickConfirmBody(buildSuggestion(row, rules, cardRules, hints), { kind: parsedKind(row.parsed), transferPair: pairs.has(row.id) }),
+    ]),
+  );
+}
+
+/** The dedup keys, among `dedupKeys`, of PENDING captures one tap can confirm (the notice then offers "Confirmar"). */
+export async function quickConfirmableKeys(householdId: string, dedupKeys: readonly string[]): Promise<Set<string>> {
+  if (dedupKeys.length === 0) return new Set();
+  const rows = await prisma.capturedNotification.findMany({
+    where: { householdId, status: 'PENDING', dedupKey: { in: [...dedupKeys] } },
+    select: { ...CAPTURE_SELECT, dedupKey: true },
+  });
+  const bodies = await quickBodies(householdId, rows);
+  return new Set(rows.filter((row) => bodies.get(row.id)?.ok).map((row) => row.dedupKey));
+}
+
+/** "Confirmar" on the notice: confirms with the server's own suggestion, or 409 when it is not complete. */
+export async function confirmFromDevice(scope: { householdId: string; userId: string }, dedupKey: string): Promise<ConfirmResult> {
+  const capture = await loadCaptureByKey(scope.householdId, dedupKey);
+  if (capture.status === 'CONFIRMED') {
+    if (!capture.transactionId) throw new CaptureTransactionRemovedError();
+    return confirmedResult(scope.householdId, capture.id, capture.transactionId, false);
+  }
+  if (capture.status !== 'PENDING') throw new ConflictError(`A ${capture.status.toLowerCase()} capture cannot be confirmed`);
+  const quick = (await quickBodies(scope.householdId, [capture])).get(capture.id)!;
+  if (!quick.ok) throw new CaptureNotQuickError(quick.reason);
+  // Through the same schema as the screen: the day becomes the date the transaction takes, and the body is checked again
+  return confirmCapture(scope, capture.id, confirmCaptureSchema.parse(quick.body));
+}
+
+/** "Descartar" on the notice. */
+export async function dismissFromDevice(householdId: string, dedupKey: string) {
+  const capture = await loadCaptureByKey(householdId, dedupKey);
+  return dismissCapture(householdId, capture.id);
 }

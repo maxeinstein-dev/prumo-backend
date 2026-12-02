@@ -21,6 +21,9 @@ const store = vi.hoisted(() => ({
   captures: [] as CaptureRow[],
   members: new Map<string, string>(), // `${householdId}:${userId}` -> role
   userUpdates: 0,
+  // P27 L3: what the one-tap check of a notice reads (card rules and the history of the place)
+  cardRules: [] as Record<string, unknown>[],
+  history: [] as Record<string, unknown>[],
   personalHousehold: { id: '' },
 }));
 
@@ -76,6 +79,15 @@ vi.mock('../../shared/db/prisma.js', () => ({
         return { count: rows.length };
       }),
     },
+    captureAccountRule: { findMany: vi.fn(async () => []) },
+    captureCardRule: {
+      findMany: vi.fn(async ({ where }: { where: { householdId: string } }) => store.cardRules.filter((r) => r.householdId === where.householdId)),
+    },
+    transaction: {
+      findMany: vi.fn(async ({ where }: { where: { householdId: string } }) => store.history.filter((t) => t.householdId === where.householdId)),
+    },
+    recurringTransaction: { findMany: vi.fn(async () => []) },
+    category: { findMany: vi.fn(async () => []) },
     capturedNotification: {
       createManyAndReturn: vi.fn(async ({ data }: { data: CaptureRow[] }) => {
         const created: CaptureRow[] = [];
@@ -87,12 +99,15 @@ vi.mock('../../shared/db/prisma.js', () => ({
         }
         return created.map((r) => ({ dedupKey: r.dedupKey }));
       }),
-      // The duplicate pass reads a window of the household's captures and dismisses a pending e-mail by id.
-      findMany: vi.fn(async ({ where, select }: { where: { householdId: string; postedAt: { gte: Date; lte: Date } }; select?: Record<string, boolean> }) =>
+      // The duplicate pass reads a window of the household's captures and dismisses a pending e-mail by id; the one-tap
+      // check of the notices (P27 L3) reads the new captures by dedup key.
+      findMany: vi.fn(async ({ where, select }: { where: { householdId: string; status?: string; dedupKey?: { in: string[] }; postedAt?: { gte: Date; lte: Date } }; select?: Record<string, boolean> }) =>
         store.captures
           .filter((c) => c.householdId === where.householdId
-            && (c.postedAt as Date).getTime() >= where.postedAt.gte.getTime() && (c.postedAt as Date).getTime() <= where.postedAt.lte.getTime())
-          .map((c) => pick(c, select))),
+            && (!where.status || c.status === where.status)
+            && (!where.dedupKey || where.dedupKey.in.includes(c.dedupKey))
+            && (!where.postedAt || ((c.postedAt as Date).getTime() >= where.postedAt.gte.getTime() && (c.postedAt as Date).getTime() <= where.postedAt.lte.getTime())))
+          .map((c) => pick({ id: c.id ?? '', ...c }, select))),
       updateMany: vi.fn(async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
         const rows = store.captures.filter((c) => matches(c, where));
         rows.forEach((c) => Object.assign(c, data));
@@ -137,6 +152,8 @@ beforeEach(() => {
   store.captures.length = 0;
   store.members.clear();
   store.userUpdates = 0;
+  store.cardRules = [];
+  store.history = [];
   store.personalHousehold = { id: PERSONAL_ID };
   store.members.set(`${PERSONAL_ID}:${USER_ID}`, 'OWNER');
   store.members.set(`${SHARED_ID}:${USER_ID}`, 'EDITOR');
@@ -497,7 +514,23 @@ describe('POST /captures reads the notification', () => {
     const res = await post(token, { items: [item(purchase)] });
 
     const [first] = res.json().data.results;
-    expect(first.notice).toEqual({ kind: 'CARD_PURCHASE', amountCents: 3750, merchant: 'PADARIA ZETA' });
+    expect(first.notice).toEqual({ kind: 'CARD_PURCHASE', amountCents: 3750, merchant: 'PADARIA ZETA', complete: false });
+  });
+
+  it('the notice says when one tap can confirm it: the account of the card and the category of the place are known (P27 L3)', async () => {
+    const token = await newToken();
+    store.cardRules.push({ householdId: PERSONAL_ID, package: NU, cardLast4: '1234', accountId: 'dd1f4c74-2b2a-4c5a-8c7b-8f8c3d4e5f60' });
+    store.history.push({ householdId: PERSONAL_ID, type: 'EXPENSE', description: 'PADARIA ZETA', categoryName: 'FOOD', date: new Date('2026-10-01T12:00:00Z'), createdAt: new Date('2026-10-01T12:00:00Z') });
+    const res = await post(token, { items: [item(purchase)] });
+    expect(res.json().data.results[0].notice).toEqual({ kind: 'CARD_PURCHASE', amountCents: 3750, merchant: 'PADARIA ZETA', complete: true });
+  });
+
+  it('a notice of another household never reads this one: the card rule of another household does not complete it', async () => {
+    const token = await newToken();
+    store.cardRules.push({ householdId: SHARED_ID, package: NU, cardLast4: '1234', accountId: 'dd1f4c74-2b2a-4c5a-8c7b-8f8c3d4e5f60' });
+    store.history.push({ householdId: SHARED_ID, type: 'EXPENSE', description: 'PADARIA ZETA', categoryName: 'FOOD', date: new Date('2026-10-01T12:00:00Z'), createdAt: new Date('2026-10-01T12:00:00Z') });
+    const res = await post(token, { items: [item(purchase)] });
+    expect(res.json().data.results[0].notice.complete).toBe(false);
   });
 
   it('answers no notice for a duplicate, an income, a notice or a text it did not understand (P01 D3)', async () => {

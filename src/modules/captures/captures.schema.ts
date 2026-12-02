@@ -25,6 +25,12 @@ export const createCapturesSchema = z.object({
   items: z.array(captureItemSchema).min(1, 'At least one item').max(MAX_CAPTURE_ITEMS, `At most ${MAX_CAPTURE_ITEMS} items`),
 });
 
+/**
+ * P27 L3: the buttons of the phone notice name the capture by its dedup key (sha1 hex, the only id the phone has) and
+ * nothing else. Strict: any other field (an amount, an account, a category) is a 400, so a device can never choose them.
+ */
+export const deviceCaptureActionSchema = z.object({ dedupKey: z.string().regex(/^[0-9a-f]{40}$/, 'dedupKey must be 40 hex characters') }).strict();
+
 export type CaptureItemInput = z.infer<typeof captureItemSchema>;
 export type CreateCapturesInput = z.infer<typeof createCapturesSchema>;
 

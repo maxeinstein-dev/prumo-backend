@@ -1,0 +1,59 @@
+import { isXpKind } from './capture-xp.js';
+import type { CaptureSuggestion } from './capture-suggestion.js';
+
+/**
+ * P27 L3: confirming a capture from the buttons of the phone notice, without opening the app.
+ *
+ * The phone sends only which capture (its dedup key); the body of the transaction is the server's own suggestion, the
+ * same one the capture box opens with. So a leaked device token can only confirm drafts as the server already reads
+ * them: it can never choose an amount, an account or a category. A suggestion missing any field is refused
+ * ("incomplete") and the phone offers "Completar" instead: there is no default category here (it would pile up in
+ * "Outras despesas" and spoil the budgets). An investment draft (XP) and money that may move between own accounts are
+ * refused too: both need the screen.
+ */
+
+/** The household's zone (production runs in it): the transaction day of a capture is its local day there. */
+export const QUICK_TIME_ZONE = 'America/Sao_Paulo';
+
+/** The longest description a transaction takes (confirmCaptureSchema). */
+const DESCRIPTION_MAX = 255;
+
+export type QuickRefusal = 'incomplete' | 'own-transfer' | 'investment';
+
+export interface QuickConfirmBody {
+  type: 'INCOME' | 'EXPENSE';
+  accountId: string;
+  categoryName: string;
+  amount: number;
+  date: string;
+  paid: true;
+  description?: string;
+}
+
+const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: QUICK_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/** 'YYYY-MM-DD' of an instant in the household's zone; null when it does not parse. */
+function localDay(iso: string): string | null {
+  const instant = new Date(iso);
+  return Number.isNaN(instant.getTime()) ? null : dayFormat.format(instant);
+}
+
+export function quickConfirmBody(
+  suggestion: CaptureSuggestion,
+  context: { kind: string | null; transferPair: boolean },
+): { ok: true; body: QuickConfirmBody } | { ok: false; reason: QuickRefusal } {
+  if (isXpKind(context.kind)) return { ok: false, reason: 'investment' };
+  if (suggestion.warning === 'POSSIBLE_OWN_TRANSFER' || context.transferPair) return { ok: false, reason: 'own-transfer' };
+
+  const cents = typeof suggestion.amount === 'number' && Number.isFinite(suggestion.amount) ? Math.round(suggestion.amount * 100) : 0;
+  const date = localDay(suggestion.date);
+  const { type, accountId, categoryName } = suggestion;
+  if ((type !== 'INCOME' && type !== 'EXPENSE') || !accountId || !categoryName || cents <= 0 || !date) {
+    return { ok: false, reason: 'incomplete' };
+  }
+
+  const body: QuickConfirmBody = { type, accountId, categoryName, amount: cents / 100, date, paid: true };
+  const description = suggestion.description?.trim();
+  if (description) body.description = description.slice(0, DESCRIPTION_MAX);
+  return { ok: true, body };
+}
