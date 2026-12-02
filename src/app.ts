@@ -3,13 +3,12 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
-import swagger from '@fastify/swagger';
-import swaggerUi from '@fastify/swagger-ui';
 
 import { env, isProduction, isLocalAuth } from './shared/config/env.js';
 import { initializeFirebase } from './shared/config/firebase.js';
 import { connectDatabase, disconnectDatabase, prisma } from './shared/db/prisma.js';
 import { runMigrations, shouldRunStartupMigrations } from './shared/db/migrations.js';
+import { registerApiDocs } from './shared/docs/api-docs.js';
 import { errorHandler } from './shared/errors/error-handler.js';
 
 // Routes
@@ -99,93 +98,11 @@ export async function buildApp(): Promise<FastifyInstance> {
   // PLUGINS
   // ============================================================================
 
-  // Swagger/OpenAPI Documentation
-  await app.register(swagger, {
-    openapi: {
-      openapi: '3.0.0',
-      info: {
-        title: 'Recta API',
-        description: 'Personal finance backend with household collaboration support',
-        version: '1.0.0',
-      },
-      servers: [
-        {
-          url: isProduction
-            ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN || 'your-railway-app.up.railway.app'}`
-            : `http://localhost:${env.PORT}`,
-          description: isProduction ? 'Production server' : 'Development server',
-        },
-      ],
-      components: {
-        securitySchemes: {
-          bearerAuth: {
-            type: 'http',
-            scheme: 'bearer',
-            bearerFormat: 'JWT',
-            description: 'Firebase ID Token',
-          },
-        },
-      },
-      tags: [
-        { name: 'Health', description: 'Health check endpoints' },
-        { name: 'Auth', description: 'Authentication endpoints' },
-        { name: 'Users', description: 'User management endpoints' },
-        { name: 'Households', description: 'Household management endpoints' },
-        { name: 'Accounts', description: 'Account management endpoints' },
-        { name: 'Categories', description: 'Transaction category endpoints' },
-        { name: 'Transactions', description: 'Transaction management endpoints' },
-        { name: 'Budgets', description: 'Budget management endpoints' },
-        { name: 'Savings Goals', description: 'Savings goal endpoints' },
-        { name: 'Recurring Transactions', description: 'Recurring transaction endpoints' },
-        { name: 'Feedback', description: 'User feedback endpoints' },
-        { name: 'People', description: 'People, shared expenses, balances and settlements' },
-        { name: 'Devices', description: 'Device tokens for the Android capture app' },
-        { name: 'Captures', description: 'Raw bank notification intake from the Android app' },
-        { name: 'Open Finance', description: 'Read-only preview of the accounts linked through Meu Pluggy' },
-      ],
-    },
-  });
-
-  // Swagger UI with optional authentication
-  await app.register(swaggerUi, {
-    routePrefix: '/docs',
-    uiConfig: {
-      docExpansion: 'list',
-      deepLinking: true,
-    },
-    uiHooks: {
-      onRequest: function (request, reply, next) {
-        next();
-      },
-      preHandler: function (request, reply, next) {
-        // Protect Swagger UI with basic auth if credentials are provided
-        if (env.SWAGGER_USERNAME && env.SWAGGER_PASSWORD) {
-          const auth = request.headers.authorization;
-          
-          if (!auth || !auth.startsWith('Basic ')) {
-            reply.header('WWW-Authenticate', 'Basic realm="Swagger UI"');
-            reply.code(401).send({ error: 'Unauthorized' });
-            return;
-          }
-
-          const credentials = Buffer.from(auth.slice(6), 'base64').toString('utf-8');
-          const [username, password] = credentials.split(':');
-
-          if (username !== env.SWAGGER_USERNAME || password !== env.SWAGGER_PASSWORD) {
-            reply.header('WWW-Authenticate', 'Basic realm="Swagger UI"');
-            reply.code(401).send({ error: 'Unauthorized' });
-            return;
-          }
-        }
-        next();
-      },
-    },
-    staticCSP: true,
-    transformStaticCSP: (header) => header,
-    transformSpecification: (swaggerObject, request, reply) => {
-      return swaggerObject;
-    },
-    transformSpecificationClone: true,
+  // Swagger/OpenAPI documentation: not served in production
+  await registerApiDocs(app, {
+    enabled: !isProduction,
+    serverUrl: `http://localhost:${env.PORT}`,
+    serverDescription: 'Development server',
   });
 
   // CORS
@@ -352,7 +269,6 @@ export async function startServer(): Promise<void> {
    
    Port:       ${port}
    Health:     http://0.0.0.0:${port}/health
-   Swagger UI: http://0.0.0.0:${port}/docs
    Environment: ${env.NODE_ENV}
 `);
 
