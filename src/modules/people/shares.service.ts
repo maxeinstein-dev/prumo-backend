@@ -1,6 +1,6 @@
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, NotFoundError } from '../../shared/errors/app-error.js';
-import { conflictOnUnique, decimalFromCents, type Db } from './people.common.js';
+import { BadRequestError, NotFoundError, PersonIsSelfError } from '../../shared/errors/app-error.js';
+import { conflictOnUnique, decimalFromCents, isLinkedTo, type Db } from './people.common.js';
 import type { PutSharesInput } from './people.schema.js';
 import type { SharePreviewResponse, TransactionShareDto, TransactionSharesResponse } from './people.types.js';
 import { fromCents, storedToCents } from './money.js';
@@ -31,23 +31,27 @@ async function loadTransaction(db: Db, householdId: string, transactionId: strin
   return { id: transaction.id, type: transaction.type, amountCents: storedToCents(transaction.amount) };
 }
 
-/** Every person of an entry list must be an active person of this household. */
-async function assertPeopleUsable(db: Db, householdId: string, personIds: string[]): Promise<void> {
+/**
+ * Every person of an entry list must be an active person of this household, and none may be "you": the person linked
+ * to the user doing the split (PERSON_IS_SELF). `userId` is the requesting user; without one only the first two hold.
+ */
+async function assertPeopleUsable(db: Db, householdId: string, personIds: string[], userId?: string): Promise<void> {
   if (personIds.length === 0) return;
   const people = await db.person.findMany({
     where: { householdId, id: { in: personIds } },
-    select: { id: true, name: true, isActive: true },
+    select: { id: true, name: true, isActive: true, userId: true },
   });
   const byId = new Map(people.map((p) => [p.id, p]));
   for (const id of personIds) {
     const person = byId.get(id);
     if (!person) throw new NotFoundError('Person');
+    if (isLinkedTo(person, userId)) throw new PersonIsSelfError();
     if (!person.isActive) throw new BadRequestError(`${person.name} is inactive: reactivate the person before sharing with them`);
   }
 }
 
-async function resolveSplit(db: Db, householdId: string, transaction: TransactionFacts, input: PutSharesInput): Promise<SplitResult> {
-  await assertPeopleUsable(db, householdId, input.entries.map((e) => e.personId));
+async function resolveSplit(db: Db, householdId: string, transaction: TransactionFacts, input: PutSharesInput, userId?: string): Promise<SplitResult> {
+  await assertPeopleUsable(db, householdId, input.entries.map((e) => e.personId), userId);
   return computeSplit({
     totalCents: transaction.amountCents,
     strategy: input.strategy,
@@ -94,9 +98,10 @@ export async function previewTransactionShares(
   householdId: string,
   transactionId: string,
   input: PutSharesInput,
+  userId?: string,
 ): Promise<SharePreviewResponse> {
   const transaction = await loadTransaction(prisma, householdId, transactionId);
-  const result = await resolveSplit(prisma, householdId, transaction, input);
+  const result = await resolveSplit(prisma, householdId, transaction, input, userId);
   return {
     shares: result.parts.map((part) => ({ personId: part.personId, amount: fromCents(part.amountCents) })),
     myPart: fromCents(result.myPartCents),
@@ -111,10 +116,11 @@ export async function putTransactionShares(
   householdId: string,
   transactionId: string,
   input: PutSharesInput,
+  userId?: string,
 ): Promise<TransactionSharesResponse> {
-  // Early answers (404, inactive person, bad split) without opening a transaction
+  // Early answers (404, inactive person, "you", bad split) without opening a transaction
   const first = await loadTransaction(prisma, householdId, transactionId);
-  await resolveSplit(prisma, householdId, first, input);
+  await resolveSplit(prisma, householdId, first, input, userId);
 
   const transaction = await conflictOnUnique('The shares of this transaction changed meanwhile; try again', () =>
     prisma.$transaction(async (tx) => {
@@ -127,7 +133,7 @@ export async function putTransactionShares(
         throw new BadRequestError('Only income and expense transactions can be shared');
       }
       const current: TransactionFacts = { id: transactionId, type: row.type, amountCents: storedToCents(Number(row.amount.toString())) };
-      const result = await resolveSplit(tx, householdId, current, input);
+      const result = await resolveSplit(tx, householdId, current, input, userId);
 
       await tx.transactionShare.deleteMany({ where: { transactionId, direction: input.direction } });
       if (result.parts.length > 0) {
@@ -158,16 +164,18 @@ export interface NewTransactionSplit {
 /**
  * The parts a split of a NEW transaction gives, checked before the transaction is written: only an expense (the
  * people owe me their part), active people of the household, parts within the amount.
- * @throws BadRequestError / NotFoundError('Person')
+ * @throws BadRequestError / PersonIsSelfError / NotFoundError('Person')
  */
 export async function checkNewTransactionSplit(
   db: Db,
   householdId: string,
   transaction: { type: string; amountCents: number },
   split: NewTransactionSplit,
+  /** The user who creates it: the person linked to them ("you") cannot be in the split (PERSON_IS_SELF). */
+  userId: string,
 ): Promise<SplitResult['parts']> {
   if (transaction.type !== 'EXPENSE') throw new BadRequestError('Only an expense can be split when it is created');
-  await assertPeopleUsable(db, householdId, split.entries.map((e) => e.personId));
+  await assertPeopleUsable(db, householdId, split.entries.map((e) => e.personId), userId);
   return computeSplit({ totalCents: transaction.amountCents, strategy: split.strategy, entries: split.entries }).parts;
 }
 
@@ -181,8 +189,9 @@ export async function writeNewTransactionSharesInTx(
   transactionId: string,
   transaction: { type: string; amountCents: number },
   split: NewTransactionSplit,
+  userId: string,
 ): Promise<void> {
-  const parts = await checkNewTransactionSplit(tx, householdId, transaction, split);
+  const parts = await checkNewTransactionSplit(tx, householdId, transaction, split, userId);
   if (parts.length === 0) return;
   await tx.transactionShare.createMany({
     data: parts.map((part) => ({

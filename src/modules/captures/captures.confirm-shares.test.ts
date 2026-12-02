@@ -64,6 +64,8 @@ const { createTransaction } = await import('../transactions/transactions.service
 const HH = 'hh-1';
 const ANA = '33333333-3333-4333-8333-333333333333';
 const GONE = '44444444-4444-4444-8444-444444444444';
+const SELF = '66666666-6666-4666-8666-666666666666';
+const HERS = '77777777-7777-4777-8777-777777777777';
 const ACC = '11111111-1111-4111-8111-111111111111';
 
 beforeEach(() => {
@@ -74,6 +76,8 @@ beforeEach(() => {
   state.people = [
     { id: ANA, householdId: HH, name: 'Ana Teste', isActive: true },
     { id: GONE, householdId: HH, name: 'Pessoa Inativa', isActive: false },
+    { id: SELF, householdId: HH, name: 'Eu Teste', isActive: true, userId: 'u1' },
+    { id: HERS, householdId: HH, name: 'Parceira Teste', isActive: true, userId: 'u2' },
   ];
 });
 
@@ -105,6 +109,19 @@ describe('confirmCapture with a split (P19 L3)', () => {
     expect(state.capture!.status).toBe('PENDING');
     // Refused before the transaction is even attempted
     expect(createTransaction).not.toHaveBeenCalled();
+  });
+
+  it('refuses the person who is the confirming user (PERSON_IS_SELF), creating nothing, and takes a person of another user', async () => {
+    await expect(confirmCapture({ householdId: HH, userId: 'u1' }, 'cap-1', body({ shares: { strategy: 'equal', entries: [{ personId: SELF }] } }))).rejects.toMatchObject({ statusCode: 400, code: 'PERSON_IS_SELF' });
+    expect(state.transactions).toEqual([]);
+    expect(state.shares).toEqual([]);
+    expect(state.capture!.status).toBe('PENDING');
+    expect(createTransaction).not.toHaveBeenCalled();
+
+    // The same person is somebody else for the partner who confirms
+    const result = await confirmCapture({ householdId: HH, userId: 'u2' }, 'cap-1', body({ shares: { strategy: 'equal', entries: [{ personId: SELF }] } }));
+    expect(result.created).toBe(true);
+    expect(state.shares).toEqual([expect.objectContaining({ personId: SELF })]);
   });
 
   it('the schema takes only percent, exact and equal, with at least one person', () => {

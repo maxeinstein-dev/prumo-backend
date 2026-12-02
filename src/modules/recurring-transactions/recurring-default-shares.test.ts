@@ -32,6 +32,8 @@ const ACC = '11111111-1111-4111-8111-111111111111';
 const MAE = '22222222-2222-4222-8222-222222222222';
 const ANA = '33333333-3333-4333-8333-333333333333';
 const GONE = '44444444-4444-4444-8444-444444444444';
+const SELF = '66666666-6666-4666-8666-666666666666';
+const ME = 'user-me';
 
 beforeEach(() => {
   resetStore();
@@ -40,6 +42,7 @@ beforeEach(() => {
   seedPerson({ id: MAE, householdId: HH, name: 'Mae Teste' });
   seedPerson({ id: ANA, householdId: HH, name: 'Ana Teste' });
   seedPerson({ id: GONE, householdId: HH, name: 'Pessoa Inativa', isActive: false });
+  seedPerson({ id: SELF, householdId: HH, name: 'Eu Teste', userId: ME });
 });
 
 const occurrences = (recurringId: string) => rowsOf('transaction').filter((t) => t.recurringTransactionId === recurringId);
@@ -177,5 +180,26 @@ describe('default split on the recurrence itself (P19 L1)', () => {
     await expect(createRecurringTransaction({ ...base, defaultShares: [{ personId: '55555555-5555-4555-8555-555555555555', percent: 50 }] } as never)).rejects.toThrow(/Person/);
     expect(rowsOf('recurringTransaction')).toHaveLength(0);
     expect(rowsOf('recurringTransactionShare')).toHaveLength(0);
+  });
+
+  it('refuses the person who is the requesting user (PERSON_IS_SELF) on create and on update, saving nothing; a person of another user is fine', async () => {
+    const self = { statusCode: 400, code: 'PERSON_IS_SELF' };
+    await expect(createRecurringTransaction({ ...base, defaultShares: [{ personId: SELF, percent: 50 }] } as never, ME)).rejects.toMatchObject(self);
+    expect(rowsOf('recurringTransaction')).toHaveLength(0);
+    expect(rowsOf('recurringTransactionShare')).toHaveLength(0);
+
+    const created = await createRecurringTransaction({ ...base, defaultShares: [{ personId: MAE, percent: 100 }] } as never, ME);
+    await expect(updateRecurringTransaction(created.id, HH, { defaultShares: [{ personId: SELF, percent: 50 }] } as never, ME)).rejects.toMatchObject(self);
+    expect(rowsOf('recurringTransactionShare')).toEqual([expect.objectContaining({ personId: MAE })]);
+
+    // For the user the person SELF is linked to, nothing is wrong; for somebody else it is just a person
+    await expect(updateRecurringTransaction(created.id, HH, { defaultShares: [{ personId: SELF, percent: 50 }] } as never, 'user-partner')).resolves.toBeTruthy();
+  });
+
+  it('an edit that resends a stored split that already has "you" in it still works (only new entries are refused)', async () => {
+    const created = await createRecurringTransaction({ ...base, defaultShares: [{ personId: MAE, percent: 100 }] } as never, 'user-partner');
+    await updateRecurringTransaction(created.id, HH, { defaultShares: [{ personId: SELF, percent: 40 }] } as never, 'user-partner');
+    const edited = await updateRecurringTransaction(created.id, HH, { amount: 210, defaultShares: [{ personId: SELF, percent: 40 }] } as never, ME);
+    expect(edited.amount).toBe(210);
   });
 });

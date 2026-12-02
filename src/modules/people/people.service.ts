@@ -2,7 +2,7 @@ import { prisma } from '../../shared/db/prisma.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/app-error.js';
 import { storedDateString } from '../transactions/maxfin-import.helpers.js';
 import { buildLedger, compareLedgerRows, computeBalance, type BalanceCents } from './balance.js';
-import { MAX_PEOPLE_PER_HOUSEHOLD, buildKeyRows, conflictOnUnique, labelKey, type Db } from './people.common.js';
+import { MAX_PEOPLE_PER_HOUSEHOLD, buildKeyRows, conflictOnUnique, isLinkedTo, labelKey, type Db } from './people.common.js';
 import type { LedgerEntryDto, LedgerPage, PersonBalanceDto, PersonDto } from './people.types.js';
 import { fromCents, storedToCents } from './money.js';
 
@@ -24,13 +24,15 @@ interface AliasRow {
 
 const NAME_CONFLICT = 'That name or alias is already used by another person';
 
-function toPersonDto(person: PersonRow, aliases: AliasRow[]): PersonDto {
+/** `viewerUserId`: the user the answer is for; the person linked to them is "you" (isMe). */
+function toPersonDto(person: PersonRow, aliases: AliasRow[], viewerUserId?: string): PersonDto {
   return {
     id: person.id,
     householdId: person.householdId,
     name: person.name,
     aliases: aliases.filter((a) => a.personId === person.id && !a.isName).map((a) => a.label),
     userId: person.userId,
+    isMe: isLinkedTo(person, viewerUserId),
     isActive: person.isActive,
   };
 }
@@ -72,13 +74,13 @@ export async function loadAliasIndex(db: Db, householdId: string): Promise<Map<s
   return new Map(rows.map((r) => [r.key, r.personId]));
 }
 
-export async function listPeople(householdId: string, includeInactive = false): Promise<PersonDto[]> {
+export async function listPeople(householdId: string, includeInactive = false, viewerUserId?: string): Promise<PersonDto[]> {
   const people = await prisma.person.findMany({
     where: { householdId, ...(includeInactive ? {} : { isActive: true }) },
   });
   if (people.length === 0) return [];
   const aliases = await loadAliasRows(prisma, householdId);
-  return [...people].sort(byNameThenId).map((p) => toPersonDto(p, aliases));
+  return [...people].sort(byNameThenId).map((p) => toPersonDto(p, aliases, viewerUserId));
 }
 
 /** 409 when a key is already used by a person other than `exceptPersonId`. */
@@ -92,7 +94,7 @@ async function assertKeysFree(db: Db, householdId: string, keys: string[], excep
   if (clash) throw new ConflictError(`"${clash.label}" is already used by another person`);
 }
 
-export async function createPerson(input: { householdId: string; name: string; aliases?: string[] }): Promise<PersonDto> {
+export async function createPerson(input: { householdId: string; name: string; aliases?: string[] }, viewerUserId?: string): Promise<PersonDto> {
   const { householdId } = input;
   const rows = buildKeyRows(input.name, input.aliases ?? []);
   return conflictOnUnique(NAME_CONFLICT, () =>
@@ -105,15 +107,25 @@ export async function createPerson(input: { householdId: string; name: string; a
       await tx.personAlias.createMany({
         data: rows.map((r) => ({ householdId, personId: person.id, label: r.label, key: r.key, isName: r.isName })),
       });
-      return toPersonDto(person, rows.map((r) => ({ ...r, personId: person.id })));
+      return toPersonDto(person, rows.map((r) => ({ ...r, personId: person.id })), viewerUserId);
     }),
   );
 }
 
+/**
+ * `isMe` links the person to the requesting user (`viewerUserId`) or unlinks it:
+ * - true: the person becomes "you". Any other person of the SAME household linked to this user is unlinked in the same
+ *   transaction (at most one per user per household); other households are untouched. A person already linked to
+ *   ANOTHER user is not taken over (409). There is no unique index on (householdId, userId): two concurrent calls for
+ *   different people could leave two linked, and the next `isMe: true` repairs it.
+ * - false: unlinks only a person linked to the requester; for anybody else's link (or no link) it is a no-op.
+ * The route never takes a user id from the client: only the one of the request is ever written.
+ */
 export async function updatePerson(
   householdId: string,
   personId: string,
-  input: { name?: string; aliases?: string[]; isActive?: boolean },
+  input: { name?: string; aliases?: string[]; isActive?: boolean; isMe?: boolean },
+  viewerUserId?: string,
 ): Promise<PersonDto> {
   return conflictOnUnique(NAME_CONFLICT, () =>
     prisma.$transaction(async (tx) => {
@@ -137,14 +149,27 @@ export async function updatePerson(
         aliasRows = rows.map((r) => ({ ...r, personId }));
       }
 
+      let link: { userId: string | null } | undefined;
+      if (input.isMe !== undefined && viewerUserId !== undefined) {
+        const mine = isLinkedTo(person, viewerUserId);
+        if (input.isMe) {
+          if (person.userId !== null && !mine) throw new ConflictError('This person is linked to another user');
+          await tx.person.updateMany({ where: { householdId, userId: viewerUserId, id: { not: personId } }, data: { userId: null } });
+          if (!mine) link = { userId: viewerUserId };
+        } else if (mine) {
+          link = { userId: null };
+        }
+      }
+
       const updated = await tx.person.update({
         where: { id: personId },
         data: {
           ...(name !== person.name ? { name } : {}),
           ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+          ...(link ?? {}),
         },
       });
-      return toPersonDto(updated, aliasRows);
+      return toPersonDto(updated, aliasRows, viewerUserId);
     }),
   );
 }
@@ -155,9 +180,9 @@ export type DeletePersonResult = { deleted: true } | { deleted: false; person: P
  * Deletes a person with no history; one with shares or settlements is only deactivated (the data stays). A person who
  * owns an employment cannot be deleted (409): deactivating is allowed, and the employment must be moved or deleted first.
  */
-export async function deletePerson(householdId: string, personId: string): Promise<DeletePersonResult> {
+export async function deletePerson(householdId: string, personId: string, viewerUserId?: string): Promise<DeletePersonResult> {
   try {
-    return await deletePersonLocked(householdId, personId);
+    return await deletePersonLocked(householdId, personId, viewerUserId);
   } catch (error) {
     // The person was deleted by somebody else between our lookup and our write
     if ((error as { code?: unknown } | null)?.code === 'P2025') throw new NotFoundError('Person');
@@ -165,7 +190,7 @@ export async function deletePerson(householdId: string, personId: string): Promi
   }
 }
 
-async function deletePersonLocked(householdId: string, personId: string): Promise<DeletePersonResult> {
+async function deletePersonLocked(householdId: string, personId: string, viewerUserId?: string): Promise<DeletePersonResult> {
   return prisma.$transaction(async (tx) => {
     const person = await findPersonOrThrow(tx, householdId, personId);
     // Row lock: a share or settlement being inserted for this person holds a key-share lock until it commits, so
@@ -183,7 +208,7 @@ async function deletePersonLocked(householdId: string, personId: string): Promis
     if (shares + settlements + defaultSplitRules > 0) {
       const updated = await tx.person.update({ where: { id: personId }, data: { isActive: false } });
       const aliases = (await loadAliasRows(tx, householdId)).filter((a) => a.personId === personId);
-      return { deleted: false as const, person: toPersonDto(updated, aliases) };
+      return { deleted: false as const, person: toPersonDto(updated, aliases, viewerUserId) };
     }
     await tx.person.delete({ where: { id: personId } });
     return { deleted: true as const };
@@ -206,8 +231,11 @@ function balanceDto(person: PersonDto, balance: BalanceCents): PersonBalanceDto 
   };
 }
 
-/** Balance of every active person (zero included) and of the inactive ones that still have a balance. */
-export async function listBalances(householdId: string): Promise<PersonBalanceDto[]> {
+/**
+ * Balance of every active person (zero included) and of the inactive ones that still have a balance. The person linked
+ * to `viewerUserId` ("you") is not a counterparty and is left out.
+ */
+export async function listBalances(householdId: string, viewerUserId?: string): Promise<PersonBalanceDto[]> {
   const [people, aliases, shares, settlements] = await Promise.all([
     prisma.person.findMany({ where: { householdId } }),
     loadAliasRows(prisma, householdId),
@@ -229,13 +257,14 @@ export async function listBalances(householdId: string): Promise<PersonBalanceDt
   }
 
   return [...people]
+    .filter((person) => !isLinkedTo(person, viewerUserId))
     .sort(byNameThenId)
     .map((person) => ({
       person,
       balance: computeBalance(sharesBy.get(person.id) ?? [], settlementsBy.get(person.id) ?? []),
     }))
     .filter(({ person, balance }) => person.isActive || balance.balance !== 0)
-    .map(({ person, balance }) => balanceDto(toPersonDto(person, aliases), balance));
+    .map(({ person, balance }) => balanceDto(toPersonDto(person, aliases, viewerUserId), balance));
 }
 
 const SETTLEMENT_LABEL = { RECEIVED: 'Acerto recebido', PAID: 'Acerto pago' } as const;

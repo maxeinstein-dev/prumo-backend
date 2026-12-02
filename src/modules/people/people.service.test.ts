@@ -59,6 +59,7 @@ describe('people: create, list, update, delete', () => {
       aliases: ['Biazinha', 'B.'],
       userId: null,
       isActive: true,
+      isMe: false,
     });
     expect(await listPeople(HH)).toEqual([created]);
   });
@@ -903,5 +904,121 @@ describe('cleanPersonName', () => {
     // no lone surrogate survives
     expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(cleaned)).toBe(false);
     expect(cleanPersonName('**  Ana   Maria ')).toBe('Ana Maria');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// "This is me": the person who stands for the requesting user (owns the salary, never appears as someone to split with)
+// ---------------------------------------------------------------------------------------------------------------
+
+describe('person is me', () => {
+  const ME = 'user-me';
+  const PARTNER = 'user-partner';
+  const selfError = expect.objectContaining({ statusCode: 400, code: 'PERSON_IS_SELF' });
+
+  it('isMe is true only for the person linked to the user asking, and userId is kept', async () => {
+    const me = seedPerson({ householdId: HH, name: 'Eu Teste', userId: ME });
+    const partner = seedPerson({ householdId: HH, name: 'Parceira Teste', userId: PARTNER });
+    const loose = seedPerson({ householdId: HH, name: 'Sem Vinculo' });
+
+    const mine = await listPeople(HH, false, ME);
+    expect(mine.map((p) => [p.name, p.isMe, p.userId])).toEqual([
+      ['Eu Teste', true, ME],
+      ['Parceira Teste', false, PARTNER],
+      ['Sem Vinculo', false, null],
+    ]);
+    const hers = await listPeople(HH, false, PARTNER);
+    expect(hers.find((p) => p.id === partner.id)!.isMe).toBe(true);
+    expect(hers.find((p) => p.id === me.id)!.isMe).toBe(false);
+    expect(hers.find((p) => p.id === loose.id)!.isMe).toBe(false);
+    // Nobody is "me" when the viewer is unknown: a null userId never matches
+    expect((await listPeople(HH)).every((p) => !p.isMe)).toBe(true);
+  });
+
+  it('isMe: true links the person to the requester and the update answers isMe', async () => {
+    const eu = seedPerson({ householdId: HH, name: 'Eu Teste' });
+    const updated = await updatePerson(HH, eu.id as string, { isMe: true }, ME);
+    expect(updated).toMatchObject({ id: eu.id, userId: ME, isMe: true });
+    expect(rowsOf('person').find((p) => p.id === eu.id)!.userId).toBe(ME);
+  });
+
+  it('linking another person unlinks the previous one of the same household, and leaves other households alone', async () => {
+    const first = seedPerson({ householdId: HH, name: 'Primeira', userId: ME });
+    const second = seedPerson({ householdId: HH, name: 'Segunda' });
+    const elsewhere = seedPerson({ householdId: OTHER, name: 'Outra Casa', userId: ME });
+    const partner = seedPerson({ householdId: HH, name: 'Parceira', userId: PARTNER });
+
+    await updatePerson(HH, second.id as string, { isMe: true }, ME);
+
+    const byId = (id: unknown) => rowsOf('person').find((p) => p.id === id)!;
+    expect(byId(second.id).userId).toBe(ME);
+    expect(byId(first.id).userId).toBeNull();
+    expect(byId(elsewhere.id).userId).toBe(ME);
+    expect(byId(partner.id).userId).toBe(PARTNER);
+  });
+
+  it('refuses to take over a person linked to another user (409) and changes nothing', async () => {
+    const hers = seedPerson({ householdId: HH, name: 'Parceira', userId: PARTNER });
+    const mine = seedPerson({ householdId: HH, name: 'Eu Teste', userId: ME });
+    await expect(updatePerson(HH, hers.id as string, { isMe: true }, ME)).rejects.toEqual(error(409));
+    expect(rowsOf('person').find((p) => p.id === hers.id)!.userId).toBe(PARTNER);
+    expect(rowsOf('person').find((p) => p.id === mine.id)!.userId).toBe(ME);
+  });
+
+  it('isMe: false unlinks only a person linked to the requester; a person of another user stays as it is', async () => {
+    const mine = seedPerson({ householdId: HH, name: 'Eu Teste', userId: ME });
+    const hers = seedPerson({ householdId: HH, name: 'Parceira', userId: PARTNER });
+
+    expect(await updatePerson(HH, mine.id as string, { isMe: false }, ME)).toMatchObject({ userId: null, isMe: false });
+    const untouched = await updatePerson(HH, hers.id as string, { isMe: false }, ME);
+    expect(untouched).toMatchObject({ userId: PARTNER, isMe: false });
+    expect(rowsOf('person').find((p) => p.id === hers.id)!.userId).toBe(PARTNER);
+  });
+
+  it('isMe can come together with a rename, and a person of another household is still a 404', async () => {
+    const eu = seedPerson({ householdId: HH, name: 'Eu Teste' });
+    const updated = await updatePerson(HH, eu.id as string, { name: 'Eu Renomeado', isMe: true }, ME);
+    expect(updated).toMatchObject({ name: 'Eu Renomeado', isMe: true });
+    const foreign = seedPerson({ householdId: OTHER, name: 'Alheia' });
+    await expect(updatePerson(HH, foreign.id as string, { isMe: true }, ME)).rejects.toEqual(error(404));
+  });
+
+  it('balances leave "you" out, even with shares on it, and keep the others', async () => {
+    const eu = seedPerson({ householdId: HH, name: 'Eu Teste', userId: ME });
+    const bia = seedPerson({ householdId: HH, name: 'Bia' });
+    const tx = seedTransaction({ householdId: HH, amount: 100 });
+    seedShare({ householdId: HH, transactionId: tx.id as string, personId: eu.id as string, amount: 10 });
+    seedShare({ householdId: HH, transactionId: tx.id as string, personId: bia.id as string, amount: 20 });
+
+    const mine = await listBalances(HH, ME);
+    expect(mine.map((b) => b.person.name)).toEqual(['Bia']);
+    // For the partner's session the same person is just somebody else
+    expect((await listBalances(HH, PARTNER)).map((b) => b.person.name)).toEqual(['Bia', 'Eu Teste']);
+  });
+
+  it('shares of a transaction refuse "you" (400 PERSON_IS_SELF), on put and on preview, and accept a person of another user', async () => {
+    const eu = seedPerson({ householdId: HH, name: 'Eu Teste', userId: ME });
+    const hers = seedPerson({ householdId: HH, name: 'Parceira', userId: PARTNER });
+    const tx = seedTransaction({ householdId: HH, amount: 100, description: 'Jantar', date: '2026-10-03' });
+    const input = (personId: unknown) => ({ direction: 'THEY_OWE_ME' as const, strategy: 'equal' as const, entries: [{ personId: personId as string }] });
+
+    await expect(putTransactionShares(HH, tx.id as string, input(eu.id), ME)).rejects.toEqual(selfError);
+    await expect(previewTransactionShares(HH, tx.id as string, input(eu.id), ME)).rejects.toEqual(selfError);
+    expect(rowsOf('transactionShare')).toHaveLength(0);
+
+    const saved = await putTransactionShares(HH, tx.id as string, input(hers.id), ME);
+    expect(saved.shares).toEqual([expect.objectContaining({ personId: hers.id, amount: 50 })]);
+    // ...and the roles swap for the partner's session
+    await expect(putTransactionShares(HH, tx.id as string, input(hers.id), PARTNER)).rejects.toEqual(selfError);
+  });
+
+  it('a settlement refuses "you" (400 PERSON_IS_SELF), and accepts a person of another user', async () => {
+    const eu = seedPerson({ householdId: HH, name: 'Eu Teste', userId: ME });
+    const hers = seedPerson({ householdId: HH, name: 'Parceira', userId: PARTNER });
+    const body = { householdId: HH, direction: 'RECEIVED' as const, amount: 10, date: '2026-10-05' };
+
+    await expect(createSettlement(HH, eu.id as string, body, ME)).rejects.toEqual(selfError);
+    expect(rowsOf('settlement')).toHaveLength(0);
+    await expect(createSettlement(HH, hers.id as string, body, ME)).resolves.toMatchObject({ personId: hers.id });
   });
 });

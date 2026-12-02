@@ -36,9 +36,15 @@ const transactionParamSchema = z.object({ transactionId: z.string().uuid() });
 
 type Access = 'member' | 'editor';
 
-async function authorize(request: FastifyRequest, householdId: string, access: Access): Promise<void> {
-  if (access === 'editor') await requireEditor(request, householdId);
-  else await requireHouseholdMember(request, householdId);
+/** The authorized household and the user who asks (from their membership, never from the client). */
+interface Scope {
+  householdId: string;
+  userId: string;
+}
+
+async function authorize(request: FastifyRequest, householdId: string, access: Access): Promise<Scope> {
+  const membership = access === 'editor' ? await requireEditor(request, householdId) : await requireHouseholdMember(request, householdId);
+  return { householdId, userId: membership.userId };
 }
 
 /**
@@ -54,22 +60,20 @@ async function resolveHousehold(
   lookup: () => Promise<string | null>,
   access: Access,
   resource: string,
-): Promise<string> {
-  if (hint) {
-    await authorize(request, hint, access);
-    return hint;
-  }
+): Promise<Scope> {
+  if (hint) return authorize(request, hint, access);
   const householdId = await lookup();
   if (!householdId) throw new NotFoundError(resource);
+  let membership;
   try {
-    await requireHouseholdMember(request, householdId);
+    membership = await requireHouseholdMember(request, householdId);
   } catch (error) {
     // Not an instanceof check: AppError subclasses all end up with AppError's prototype.
     if ((error as { code?: string }).code === 'FORBIDDEN') throw new NotFoundError(resource);
     throw error;
   }
-  if (access === 'editor') await requireEditor(request, householdId);
-  return householdId;
+  if (access === 'editor') membership = await requireEditor(request, householdId);
+  return { householdId, userId: membership.userId };
 }
 
 function personHousehold(request: FastifyRequest, personId: string, hint: string | undefined, access: Access) {
@@ -92,39 +96,39 @@ export async function peopleRoutes(app: FastifyInstance) {
 
   app.get('/', { schema: docs('List the people of a household (read: member)') }, async (request, reply) => {
     const query = listPeopleQuerySchema.parse(request.query);
-    await requireHouseholdMember(request, query.householdId);
-    const data = await listPeople(query.householdId, query.includeInactive === true);
+    const { userId } = await authorize(request, query.householdId, 'member');
+    const data = await listPeople(query.householdId, query.includeInactive === true, userId);
     return reply.send({ success: true, data });
   });
 
   app.post('/', { schema: docs('Create a person with optional aliases (EDITOR+). 409 when a name or alias is taken') }, async (request, reply) => {
     const input = createPersonSchema.parse(request.body);
-    await requireEditor(request, input.householdId);
-    const data = await createPerson(input);
+    const { userId } = await authorize(request, input.householdId, 'editor');
+    const data = await createPerson(input, userId);
     return reply.status(201).send({ success: true, data });
   });
 
-  app.get('/balances', { schema: docs('Balance of each person: positive means the person owes me (read: member)') }, async (request, reply) => {
+  app.get('/balances', { schema: docs('Balance of each person ("you" is left out): positive means the person owes me (read: member)') }, async (request, reply) => {
     const query = householdQuerySchema.parse(request.query);
-    await requireHouseholdMember(request, query.householdId);
-    const data = await listBalances(query.householdId);
+    const { userId } = await authorize(request, query.householdId, 'member');
+    const data = await listBalances(query.householdId, userId);
     return reply.send({ success: true, data });
   });
 
-  app.patch('/:id', { schema: docs('Rename a person, replace the aliases, activate or deactivate (EDITOR+)') }, async (request, reply) => {
+  app.patch('/:id', { schema: docs('Rename a person, replace the aliases, activate or deactivate, or mark it as me with isMe (links it to the requesting user, EDITOR+)') }, async (request, reply) => {
     const { id } = idParamSchema.parse(request.params);
     const { householdId: hint } = householdHintQuerySchema.parse(request.query);
     const input = updatePersonSchema.parse(request.body);
-    const householdId = await personHousehold(request, id, hint, 'editor');
-    const data = await updatePerson(householdId, id, input);
+    const { householdId, userId } = await personHousehold(request, id, hint, 'editor');
+    const data = await updatePerson(householdId, id, input, userId);
     return reply.send({ success: true, data });
   });
 
   app.delete('/:id', { schema: docs('Delete a person without data (204), or deactivate one that has shares or settlements (200 with the person) (EDITOR+)') }, async (request, reply) => {
     const { id } = idParamSchema.parse(request.params);
     const { householdId: hint } = householdHintQuerySchema.parse(request.query);
-    const householdId = await personHousehold(request, id, hint, 'editor');
-    const result = await deletePerson(householdId, id);
+    const { householdId, userId } = await personHousehold(request, id, hint, 'editor');
+    const result = await deletePerson(householdId, id, userId);
     if (result.deleted) return reply.status(204).send();
     return reply.status(200).send({ success: true, data: result.person });
   });
@@ -148,8 +152,8 @@ export async function peopleRoutes(app: FastifyInstance) {
   app.post('/:id/settlements', { schema: docs('Register a settlement, linking a transaction or creating it on an account (EDITOR+)') }, async (request, reply) => {
     const { id } = idParamSchema.parse(request.params);
     const input = createSettlementSchema.parse(request.body);
-    await requireEditor(request, input.householdId);
-    const data = await createSettlement(input.householdId, id, input);
+    const { userId } = await authorize(request, input.householdId, 'editor');
+    const data = await createSettlement(input.householdId, id, input, userId);
     return reply.status(201).send({ success: true, data });
   });
 }
@@ -161,7 +165,7 @@ export async function transactionSharesRoutes(app: FastifyInstance) {
   app.get('/:transactionId/shares', { schema: docs('Shares of a transaction and my part (read: member)') }, async (request, reply) => {
     const { transactionId } = transactionParamSchema.parse(request.params);
     const { householdId: hint } = householdHintQuerySchema.parse(request.query);
-    const householdId = await transactionHousehold(request, transactionId, hint, 'member');
+    const { householdId } = await transactionHousehold(request, transactionId, hint, 'member');
     const data = await getTransactionShares(householdId, transactionId);
     return reply.send({ success: true, data });
   });
@@ -170,8 +174,8 @@ export async function transactionSharesRoutes(app: FastifyInstance) {
     const { transactionId } = transactionParamSchema.parse(request.params);
     const { householdId: hint } = householdHintQuerySchema.parse(request.query);
     const input = putSharesSchema.parse(request.body);
-    const householdId = await transactionHousehold(request, transactionId, hint, 'editor');
-    const data = await putTransactionShares(householdId, transactionId, input);
+    const { householdId, userId } = await transactionHousehold(request, transactionId, hint, 'editor');
+    const data = await putTransactionShares(householdId, transactionId, input, userId);
     return reply.send({ success: true, data });
   });
 
@@ -179,8 +183,8 @@ export async function transactionSharesRoutes(app: FastifyInstance) {
     const { transactionId } = transactionParamSchema.parse(request.params);
     const { householdId: hint } = householdHintQuerySchema.parse(request.query);
     const input = putSharesSchema.parse(request.body);
-    const householdId = await transactionHousehold(request, transactionId, hint, 'member');
-    const data = await previewTransactionShares(householdId, transactionId, input);
+    const { householdId, userId } = await transactionHousehold(request, transactionId, hint, 'member');
+    const data = await previewTransactionShares(householdId, transactionId, input, userId);
     return reply.send({ success: true, data });
   });
 }
@@ -192,7 +196,7 @@ export async function settlementRoutes(app: FastifyInstance) {
   app.delete('/:id', { schema: docs('Delete a settlement; the transaction it is linked to is kept (EDITOR+)') }, async (request, reply) => {
     const { id } = idParamSchema.parse(request.params);
     const { householdId: hint } = householdHintQuerySchema.parse(request.query);
-    const householdId = await resolveHousehold(request, hint, () => findSettlementHousehold(id), 'editor', 'Settlement');
+    const { householdId } = await resolveHousehold(request, hint, () => findSettlementHousehold(id), 'editor', 'Settlement');
     await deleteSettlement(householdId, id);
     return reply.status(204).send();
   });

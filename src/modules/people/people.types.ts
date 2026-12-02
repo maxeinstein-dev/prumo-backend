@@ -9,6 +9,8 @@ export interface PersonDto {
   name: string;
   aliases: string[];
   userId: string | null;
+  /** true when the person is linked to the user asking ("you"): owns the salary, is never offered to split with */
+  isMe: boolean;
   isActive: boolean;
 }
 

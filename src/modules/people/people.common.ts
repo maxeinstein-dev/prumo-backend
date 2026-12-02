@@ -33,6 +33,11 @@ export async function conflictOnUnique<T>(message: string, second: string | (() 
   }
 }
 
+/** True when the person is linked to the user asking: a null link never matches (and neither does an unknown viewer). */
+export function isLinkedTo(person: { userId: string | null }, userId: string | undefined | null): boolean {
+  return person.userId !== null && userId !== undefined && userId !== null && person.userId === userId;
+}
+
 /** A decimal(12,2) value from integer cents. */
 export function decimalFromCents(cents: number): Prisma.Decimal {
   return new Prisma.Decimal((cents / 100).toFixed(2));
