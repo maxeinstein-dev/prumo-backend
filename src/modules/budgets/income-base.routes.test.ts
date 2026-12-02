@@ -21,12 +21,22 @@ vi.mock('../../shared/middleware/authorization.middleware.js', () => ({
   requireHouseholdMember: vi.fn(),
   ensurePersonalHousehold: vi.fn(async () => '11111111-1111-4111-8111-111111111111'),
 }));
-vi.mock('./income-base.service.js', () => ({ getIncomeBase: vi.fn(), setIncomeBase: vi.fn() }));
+vi.mock('./income-base.service.js', () => ({ getIncomeBase: vi.fn(), setIncomeBase: vi.fn(), deleteIncomeBase: vi.fn() }));
 vi.mock('./budgets.service.js', () => ({ createBudget: vi.fn(), getBudget: vi.fn(), listBudgets: vi.fn(), updateBudget: vi.fn(), deleteBudget: vi.fn(), getBudgetSummary: vi.fn() }));
 
 const HH = '11111111-1111-4111-8111-111111111111';
 const AUTH = { authorization: 'Bearer test' };
-const view = { month: '2026-12', current: { amount: 5000, since: '2026-12' }, suggestion: { amount: 5200 }, differs: true, history: [{ month: '2026-12', amount: 5000 }] };
+const view = {
+  month: '2026-12',
+  effective: 5000,
+  source: 'manual' as const,
+  automatic: { amount: 5200, salary: 4490, benefits: [{ name: 'Vale teste', amount: 710, source: 'received' as const }] },
+  manual: { amount: 5000 },
+  current: { amount: 5000, since: '2026-12' },
+  suggestion: { amount: 5200 },
+  differs: false as const,
+  history: [{ month: '2026-12', amount: 5000 }],
+};
 
 let app: FastifyInstance;
 beforeAll(async () => {
@@ -40,10 +50,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(incomeBase.getIncomeBase).mockResolvedValue(view);
   vi.mocked(incomeBase.setIncomeBase).mockResolvedValue(view);
+  vi.mocked(incomeBase.deleteIncomeBase).mockResolvedValue(view);
 });
 
 describe('GET /budgets/income-base', () => {
-  it('needs a login, checks membership and answers the base, the suggestion and the difference', async () => {
+  it('needs a login, checks membership and answers the effective base, its source, the automatic and the manual one', async () => {
     expect((await app.inject({ method: 'GET', url: '/budgets/income-base' })).statusCode).toBe(401);
     const res = await app.inject({ method: 'GET', url: `/budgets/income-base?householdId=${HH}&month=2026-12`, headers: AUTH });
     expect(res.statusCode).toBe(200);
@@ -58,7 +69,7 @@ describe('GET /budgets/income-base', () => {
 });
 
 describe('PUT /budgets/income-base', () => {
-  it('needs an editor and saves the amount from the month', async () => {
+  it('needs an editor and saves the amount for that month only', async () => {
     const res = await app.inject({ method: 'PUT', url: '/budgets/income-base', headers: AUTH, payload: { householdId: HH, amount: 5000, month: '2026-12' } });
     expect(res.statusCode).toBe(200);
     expect(requireEditor).toHaveBeenCalledWith(expect.anything(), HH);
@@ -77,6 +88,25 @@ describe('PUT /budgets/income-base', () => {
       expect((await app.inject({ method: 'PUT', url: '/budgets/income-base', headers: AUTH, payload })).statusCode).toBe(400);
     }
     expect(incomeBase.setIncomeBase).not.toHaveBeenCalled();
+  });
+});
+
+describe('DELETE /budgets/income-base', () => {
+  it('needs an editor and removes the hand value of that month, answering the view', async () => {
+    const res = await app.inject({ method: 'DELETE', url: `/budgets/income-base?householdId=${HH}&month=2026-12`, headers: AUTH });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ success: true, data: view });
+    expect(requireEditor).toHaveBeenCalledWith(expect.anything(), HH);
+    expect(incomeBase.deleteIncomeBase).toHaveBeenCalledWith(HH, '2026-12');
+  });
+
+  it('needs a login, a month, and a viewer is refused without deleting anything', async () => {
+    expect((await app.inject({ method: 'DELETE', url: `/budgets/income-base?month=2026-12` })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'DELETE', url: `/budgets/income-base?householdId=${HH}`, headers: AUTH })).statusCode).toBe(400);
+    expect((await app.inject({ method: 'DELETE', url: `/budgets/income-base?householdId=${HH}&month=2026-13`, headers: AUTH })).statusCode).toBe(400);
+    vi.mocked(requireEditor).mockRejectedValueOnce(new InsufficientRoleError('EDITOR'));
+    expect((await app.inject({ method: 'DELETE', url: `/budgets/income-base?householdId=${HH}&month=2026-12`, headers: AUTH })).statusCode).toBe(403);
+    expect(incomeBase.deleteIncomeBase).not.toHaveBeenCalled();
   });
 });
 

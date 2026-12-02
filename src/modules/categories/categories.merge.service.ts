@@ -9,7 +9,8 @@ import {
 } from '../../shared/enums/index.js';
 import { toCustomCategoryName } from '../../shared/utils/categoryHelpers.js';
 import { monthOfDate } from '../../shared/utils/competence.js';
-import { effectiveLimitCents, loadIncomeBasesFor } from '../budgets/budget-income-share.js';
+import { effectiveLimitCents } from '../budgets/budget-income-share.js';
+import { loadIncomeBasesFor } from '../budgets/income-base.loader.js';
 
 /**
  * Everything that stores a category reference is listed here (the schema was grepped for category_name):

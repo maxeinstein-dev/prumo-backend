@@ -33,6 +33,19 @@ Set `DATABASE_URL`, pick an [auth mode](#auth-mode) and, in production, `ALLOWED
 
 You don't need Firebase to run a working instance — `local` auth mode plus PostgreSQL is enough.
 
+### Migrations on deploy (how the Prumo instance on Render is set up)
+
+The server does **not** migrate when it starts (only with `FIRST_RUN=true`). The deploy migrates in the build step, so
+a new version never goes live without its migrations — and a failed migration fails the build while the old version
+keeps running. These two settings live in the Render dashboard, not in this repository; recreate them if the service
+moves:
+
+- **Build Command:**
+  `npm ci --include=dev && npm run build && test -n "$DIRECT_DATABASE_URL" && DATABASE_URL="$DIRECT_DATABASE_URL" npx prisma migrate deploy`
+- **Environment:** `DATABASE_URL` = the pooled connection (Neon: host with `-pooler`), used by the app; `DIRECT_DATABASE_URL`
+  = the same database **without** the pooler, used only by the migration. Prisma's advisory lock does not hold through
+  a transaction pooler (PgBouncer): migrating through it can leave the lock taken and the next deploy timing out.
+
 ## How to run
 
 ### Prerequisites
@@ -113,7 +126,7 @@ Local mode details worth knowing when you host it:
 
 Other optional vars: `PORT` (default 3000), `REDIS_URL`, `SWAGGER_USERNAME`/`SWAGGER_PASSWORD`, `ALLOWED_ORIGINS`, `FIRST_RUN`. See `env.example`.
 
-> In production use `npm run db:deploy` (not `db:migrate`) to apply migrations, or set `FIRST_RUN=true` on the first boot to run them automatically, then remove it.
+> In production use `npm run db:deploy` (not `db:migrate`) to apply migrations, or set `FIRST_RUN=true` on the first boot to run them automatically, then remove it. The server does not migrate on start just because it is production: run `prisma migrate deploy` in the deploy's build step, through a direct (non-pooled) connection — on a pooler such as Neon's the migration's advisory lock can stay held.
 
 ### 3. Run migrations
 

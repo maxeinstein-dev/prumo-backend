@@ -103,7 +103,7 @@ export type BudgetSummaryQuery = z.infer<typeof budgetSummaryQuerySchema>;
 
 
 /**
- * P27 L6: income base. GET /budgets/income-base?month=YYYY-MM (the base in force in the month, default the current one).
+ * P27 L6: income base. GET /budgets/income-base?month=YYYY-MM (the base of the month, default the current one).
  */
 export const incomeBaseQuerySchema = z.object({
   householdId: z.string().uuid().optional(),
@@ -112,7 +112,13 @@ export const incomeBaseQuerySchema = z.object({
 
 export type IncomeBaseQuery = z.infer<typeof incomeBaseQuerySchema>;
 
-/** PUT /budgets/income-base: a new base in reais that holds from `month` on (default: the current month). */
+/** DELETE /budgets/income-base?month=YYYY-MM: removes the value typed for that month (the month is required). */
+export const incomeBaseDeleteQuerySchema = z.object({
+  householdId: z.string().uuid().optional(),
+  month: monthKeySchema,
+});
+
+/** PUT /budgets/income-base: a base in reais typed for ONE month (default: the current month); it holds for that month only. */
 export const incomeBaseBodySchema = z.object({
   householdId: z.string().uuid().optional(),
   // R$ 10 million: far above any income, and keeps percent x base inside the safe integers of the cents math
