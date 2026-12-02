@@ -271,6 +271,8 @@ export async function getBudgetSummary(query: BudgetSummaryQuery) {
         budgetId: budget.id,
         categoryName: budget.categoryName,
         categoryColor: categoryColor(budget.categoryName),
+        // INCOME or EXPENSE: the Início (P27 L2) flags only an expense budget
+        type: budget.type,
         monthlyLimit: limit,
         // First month in force and last one (null = no end): the budget repeats in between
         month: monthOfDate(budget.month),

@@ -126,6 +126,13 @@ describe('budget summary: the mode decides what the percentage, the remaining an
     expect(r.map((b) => [b.categoryName, b.referenceAmount])).toEqual([['GROCERIES', 120], ['GENERAL', null]]);
   });
 
+  it('each line says whether the budget is of income or of expense (P27 L2: only an expense can be over)', async () => {
+    budget({ monthlyLimit: 100 });
+    budget({ categoryName: 'SALARY', type: 'INCOME', monthlyLimit: 500 });
+    const r = (await summary()).budgets as Array<Line & { type?: string }>;
+    expect(r.map((b) => [b.categoryName, b.type])).toEqual([['GROCERIES', 'EXPENSE'], ['SALARY', 'INCOME']]);
+  });
+
   it('a budget row without the column (older data) is measured as WHOLE', async () => {
     budget({ measure: undefined });
     share(tx({ amount: -80 }), 30);

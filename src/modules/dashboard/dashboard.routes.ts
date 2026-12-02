@@ -5,11 +5,12 @@ import {
   requireEditor,
   ensurePersonalHousehold,
 } from '../../shared/middleware/authorization.middleware.js';
-import { cashFlowQuerySchema, dashboardOverviewQuerySchema, incomeSplitQuerySchema, monthCloseBodySchema, monthCloseQuerySchema, netWorthQuerySchema, purchaseSimulationBodySchema, spendingByMethodQuerySchema } from './dashboard.schema.js';
+import { cashFlowQuerySchema, dashboardOverviewQuerySchema, homeQuerySchema, incomeSplitQuerySchema, monthCloseBodySchema, monthCloseQuerySchema, netWorthQuerySchema, purchaseSimulationBodySchema, spendingByMethodQuerySchema } from './dashboard.schema.js';
 import { loadSpendingByMethod } from './spending-by-method.loader.js';
 import { loadCashFlow } from './cash-flow.loader.js';
 import { loadMonthClose, saveMonthClosing } from './month-close.js';
 import { loadNetWorth } from './net-worth.loader.js';
+import { loadHomeSummary } from './home-summary.loader.js';
 import { loadIncomeSplit } from './income-split.loader.js';
 import { loadPurchaseSimulation } from './purchase-simulation.loader.js';
 import * as dashboardService from './dashboard.service.js';
@@ -444,6 +445,78 @@ export async function dashboardRoutes(app: FastifyInstance) {
     await requireHouseholdMember(request, householdId);
 
     const data = await loadIncomeSplit({ householdId, month: query.month });
+    return reply.send({ success: true, data });
+  });
+
+  /**
+   * GET /dashboard/home
+   * The Início of the phone (P27 L2): saved this month against the Investimentos budget, the accumulated investments and
+   * reserves, and what to look at (categories over or ahead of their budget, possible double charges, new places).
+   * Read-only; the rules are in home-summary.ts.
+   */
+  const watchItem = { type: 'object', properties: { kind: { type: 'string' }, key: { type: 'string' }, label: { type: 'string' }, cents: { type: 'integer' } } };
+  const watchCategory = {
+    type: 'object',
+    properties: {
+      categoryName: { type: 'string' },
+      state: { type: 'string', enum: ['over', 'forecast', 'ahead'] },
+      paidCents: { type: 'integer' },
+      forecastCents: { type: 'integer' },
+      limitCents: { type: 'integer' },
+      pacePercent: { type: ['integer', 'null'] },
+    },
+  };
+  app.get('/home', {
+    schema: {
+      description: 'The Início: saved this month against the Investimentos budget, accumulated, and what to look at',
+      tags: ['Dashboard'],
+      security: [{ bearerAuth: [] }],
+      querystring: {
+        type: 'object',
+        required: ['month'],
+        properties: {
+          householdId: { type: 'string', format: 'uuid' },
+          month: { type: 'string', pattern: '^\\d{4}-(0[1-9]|1[0-2])$' },
+        },
+      },
+      response: {
+        200: {
+          type: 'object',
+          properties: {
+            success: { type: 'boolean' },
+            data: {
+              type: 'object',
+              properties: {
+                month: { type: 'string' },
+                elapsedPercent: { type: 'integer' },
+                savings: {
+                  type: 'object',
+                  properties: {
+                    savedCents: { type: 'integer' },
+                    goalCents: { type: ['integer', 'null'] },
+                    accumulatedCents: { type: 'integer' },
+                    estimated: { type: 'boolean' },
+                  },
+                },
+                watch: {
+                  type: 'object',
+                  properties: { items: { type: 'array', items: watchItem }, categories: { type: 'array', items: watchCategory } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const query = homeQuerySchema.parse(request.query);
+    const householdId = query.householdId || await ensurePersonalHousehold(request);
+    await requireHouseholdMember(request, householdId);
+
+    // The server runs in the household's zone (America/Sao_Paulo): its local day is the user's today
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const data = await loadHomeSummary({ householdId, month: query.month, today });
     return reply.send({ success: true, data });
   });
 
