@@ -70,11 +70,6 @@ export interface MaxFinExportInput {
   /** A superset is fine: the month membership is decided here. */
   transactions: MaxFinExportTransaction[];
   customCategories: Array<{ id: string; name: string }>;
-  /**
-   * The app forecast of the month ("Saldo previsto" of Início, maxfin-export.savings.ts), in cents, for "Economia
-   * Prevista". Absent: the sheet formula, income forecast minus expense forecast.
-   */
-  projectedSavingsCents?: number | null;
 }
 
 export interface MaxFinExportResult {
@@ -328,8 +323,8 @@ export function buildMaxFinGrid(input: MaxFinExportInput): MaxFinExportResult {
       8: formatCents(inRealized - outRealized),
     }),
   );
-  const economy = typeof input.projectedSavingsCents === 'number' ? input.projectedSavingsCents : inPlanned - outPlanned;
-  grid.push(row({ 3: 'Economia Prevista', 6: formatCents(economy) }));
+  // The tab's own formula, so the cell closes with its rows (the app forecasts go in as rows, maxfin-export.pending.ts)
+  grid.push(row({ 3: 'Economia Prevista', 6: formatCents(inPlanned - outPlanned) }));
   grid.push(row({ 3: 'Saldo', 6: formatCents(inRealized - outRealized) }));
 
   return { month: input.month, tabName: maxfinTabName(input.month), rows: grid };

@@ -177,20 +177,7 @@ describe('buildMaxFinGrid: forecast (Previsto), paid (Realizado) and what is lef
 
   const economy = (out: { rows: string[][] }) => out.rows.find((r) => r[3] === 'Economia Prevista')!;
 
-  it('Economia Prevista is the app forecast of the month (Saldo previsto) when it is given', () => {
-    const out = buildMaxFinGrid({
-      ...input([tx({ type: 'INCOME', description: 'Bico', amount: 50, categoryName: CategoryName.OTHER_INCOME })]),
-      projectedSavingsCents: 123456,
-    });
-    expect(economy(out)[6]).toBe('R$ 1.234,56');
-  });
-
-  it('a negative forecast keeps its sign', () => {
-    const out = buildMaxFinGrid({ ...input([]), projectedSavingsCents: -2050 });
-    expect(economy(out)[6]).toBe('-R$ 20,50');
-  });
-
-  it('without the app forecast, Economia Prevista is the sheet formula: income forecast minus expense forecast', () => {
+  it('Economia Prevista is the sheet formula: income forecast minus expense forecast', () => {
     const { out } = roundTrip([
       tx({ type: 'INCOME', description: 'Bico', amount: 50, categoryName: CategoryName.OTHER_INCOME }),
       tx({ description: 'Energia', amount: 20, plannedAmount: 30, paid: false, recurringTransactionId: 'rec-2' }),

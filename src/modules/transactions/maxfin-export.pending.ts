@@ -8,10 +8,11 @@
 import { prisma } from '../../shared/db/prisma.js';
 import { addMonths } from '../../shared/utils/competence.js';
 import type { CashFlowEventInput } from '../dashboard/cash-flow.js';
-import { recurrenceEvents } from '../dashboard/cash-flow.loader.js';
+import { payrollEvents, recurrenceEvents } from '../dashboard/cash-flow.loader.js';
+import { loadPayrollLinks } from '../payroll/payroll.links.js';
+import { CategoryName } from '../../shared/enums/index.js';
 import { localTodayString } from '../recurring-transactions/recurring-forecast.js';
 import type { MaxFinExportDb } from './maxfin-export.loader.js';
-import { loadProjectedSavings } from './maxfin-export.savings.js';
 import type { MaxFinExportTransaction } from './maxfin-export.js';
 
 export interface PendingRecurrence {
@@ -20,11 +21,43 @@ export interface PendingRecurrence {
   competenceOffsetMonths: number | null;
 }
 
-/** Open forecast rows from the projected recurrence events (other events and zero amounts are left out). */
+/** A payroll income still to come (13th, vacation, FGTS birthday withdrawal, a benefit) as an open row of its month. */
+function payrollRow(event: CashFlowEventInput): MaxFinExportTransaction {
+  const amount = Math.abs(event.amountCents) / 100;
+  return {
+    id: `payroll:${event.sourceId}:${event.date}:${event.description}`,
+    type: event.amountCents > 0 ? 'INCOME' : 'EXPENSE',
+    accountId: event.accountId,
+    categoryName: CategoryName.SALARY,
+    description: event.description,
+    amount,
+    plannedAmount: amount,
+    date: event.date,
+    notes: null,
+    paid: false,
+    competenceMonth: event.date.slice(0, 7),
+    isRefund: false,
+    installmentNumber: null,
+    totalInstallments: null,
+    recurringTransactionId: null,
+    sourceRef: null,
+    isInvoicePayment: false,
+    shares: [],
+  };
+}
+
+/**
+ * Open forecast rows from the projected events: recurrence occurrences not generated yet and payroll incomes still to
+ * come. Other events (pending entries are already stored rows; invoices are the card rows) and zero amounts are left out.
+ */
 export function pendingRowsFromEvents(events: readonly CashFlowEventInput[], recurrences: readonly PendingRecurrence[]): MaxFinExportTransaction[] {
   const byId = new Map(recurrences.map((r) => [r.id, r]));
   const rows: MaxFinExportTransaction[] = [];
   for (const event of events) {
+    if (event.source === 'payroll') {
+      if (event.amountCents !== 0) rows.push(payrollRow(event));
+      continue;
+    }
     const recurrence = event.source === 'recurrence' ? byId.get(event.sourceId) : undefined;
     if (!recurrence || event.amountCents === 0) continue;
     // The projection carries the discounted amount while an early-payment discount can still be had; the sheet's
@@ -66,23 +99,29 @@ function endOfNextMonth(month: string): string {
 async function loadPendingOccurrences({ householdId, month }: { householdId: string; month: string }): Promise<MaxFinExportTransaction[]> {
   const accounts = await prisma.account.findMany({ where: { householdId }, select: { id: true } });
   if (accounts.length === 0) return [];
-  const events = await recurrenceEvents(householdId, accounts.map((a) => a.id), localTodayString(), endOfNextMonth(month));
+  const accountIds = accounts.map((a) => a.id);
+  const today = localTodayString();
+  const end = endOfNextMonth(month);
+  // The employments set the value of the salary occurrences and add the 13th, vacation and FGTS, like the cash flow
+  const payroll = await loadPayrollLinks(householdId);
+  const events = [
+    ...(await recurrenceEvents(householdId, accountIds, today, end, payroll)),
+    ...payrollEvents(payroll, new Set(accountIds), today, end),
+  ];
   const ids = [...new Set(events.filter((e) => e.source === 'recurrence').map((e) => e.sourceId))];
-  if (ids.length === 0) return [];
-  const recurrences = await prisma.recurringTransaction.findMany({
+  const recurrences = ids.length === 0 ? [] : await prisma.recurringTransaction.findMany({
     where: { householdId, id: { in: ids } },
     select: { id: true, categoryName: true, competenceOffsetMonths: true },
   });
   return pendingRowsFromEvents(events, recurrences);
 }
 
-/** The database the export reads in production: the stored rows, the occurrences still to be generated and the month forecast. */
+/** The database the export reads in production: the stored rows plus what the app still forecasts for the month. */
 export function prismaMaxFinExportDb(): MaxFinExportDb {
   return {
     account: prisma.account,
     category: prisma.category,
     transaction: prisma.transaction,
     pendingOccurrences: loadPendingOccurrences,
-    projectedSavings: loadProjectedSavings,
   } as unknown as MaxFinExportDb;
 }
