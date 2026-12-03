@@ -5,7 +5,7 @@ const db = vi.hoisted(() => ({
   employment: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
   employmentItem: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
   account: { findFirst: vi.fn() },
-  recurringTransaction: { findFirst: vi.fn() },
+  recurringTransaction: { findFirst: vi.fn(), updateMany: vi.fn() },
 }));
 const income = vi.hoisted(() => ({ isIncomeCategory: vi.fn() }));
 
@@ -296,6 +296,47 @@ describe('items: calculation mode', () => {
       recurringTransactionId: null,
       values: [{ id: 'v1', amount: 12.5, startDate: '2026-01-01' }],
     });
+  });
+});
+
+describe('items: the linked recurrence inherits the reference month of the benefit', () => {
+  const create = (body: Record<string, unknown>) =>
+    items.create(HH, EMP, { name: 'Meal voucher', kind: 'EARNING', inInssBase: false, inIrrfBase: false, inFgtsBase: false, ...body });
+  beforeEach(() => {
+    db.employmentItem.findFirst.mockResolvedValue(null);
+    db.employment.findFirst.mockResolvedValueOnce({ id: EMP }).mockResolvedValue(null);
+    db.recurringTransaction.updateMany.mockResolvedValue({ count: 1 });
+  });
+
+  it('a benefit paid the month before (offset 1) makes its recurrence count each payment for the next month', async () => {
+    db.employmentItem.create.mockResolvedValue(itemRow({ recurringTransactionId: REC, referenceMonthOffset: 1 }));
+    await create({ calcMode: 'PER_BUSINESS_DAY', payDay: 25, referenceMonthOffset: 1, recurringTransactionId: REC });
+    expect(db.recurringTransaction.updateMany).toHaveBeenCalledWith({ where: { id: REC, householdId: HH }, data: { competenceOffsetMonths: 1 } });
+  });
+
+  it('a benefit of the same month clears the offset of its recurrence', async () => {
+    db.employmentItem.findFirst.mockResolvedValue(itemRow({ recurringTransactionId: REC }));
+    db.employmentItem.update.mockResolvedValue(itemRow({ recurringTransactionId: REC, referenceMonthOffset: 0 }));
+    await items.update(HH, EMP, 'item-1', { referenceMonthOffset: 0 });
+    expect(db.recurringTransaction.updateMany).toHaveBeenCalledWith({ where: { id: REC, householdId: HH }, data: { competenceOffsetMonths: null } });
+  });
+
+  it('a benefit with no recurrence, or a fixed monthly item, touches no recurrence', async () => {
+    // no recurrence to validate: every employment lookup is the item's own employment
+    db.employment.findFirst.mockReset();
+    db.employment.findFirst.mockResolvedValue({ id: EMP });
+    db.employmentItem.create.mockResolvedValue(itemRow({ recurringTransactionId: null }));
+    await create({ calcMode: 'PER_BUSINESS_DAY', payDay: 25, referenceMonthOffset: 1 });
+    db.employmentItem.create.mockResolvedValue(itemRow({ calcMode: 'FIXED_MONTHLY', referenceMonthOffset: 0, recurringTransactionId: null }));
+    await create({ calcMode: 'FIXED_MONTHLY' });
+    expect(db.recurringTransaction.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('a rename leaves the recurrence alone', async () => {
+    db.employmentItem.findFirst.mockResolvedValue(itemRow({ recurringTransactionId: REC }));
+    db.employmentItem.update.mockResolvedValue(itemRow({ recurringTransactionId: REC, name: 'Renamed' }));
+    await items.update(HH, EMP, 'item-1', { name: 'Renamed' });
+    expect(db.recurringTransaction.updateMany).not.toHaveBeenCalled();
   });
 });
 

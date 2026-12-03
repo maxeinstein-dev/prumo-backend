@@ -21,6 +21,7 @@ import type {
   VacationInput,
   VacationUpdateInput,
 } from './payroll.schema.js';
+import { recurrenceOffsetOf } from '../recurring-transactions/recurring-linked-benefit.js';
 
 export const todayString = (now: Date = new Date()): string => dayString(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())));
 
@@ -520,6 +521,18 @@ async function resolveItemCalc(householdId: string, body: ItemWrite, current?: O
   return { calcMode: mode, marginDays: pick2('marginDays'), payDay, referenceMonthOffset: pick2('referenceMonthOffset'), accountId, isAvailableCash, recurringTransactionId };
 }
 
+/**
+ * The recurrence a per-business-day benefit feeds takes the benefit's reference month: a voucher paid the month before
+ * (offset 1) makes each occurrence count for the next month, like the payroll already does.
+ */
+async function syncLinkedRecurrenceOffset(householdId: string, item: { calcMode: string; recurringTransactionId: string | null; referenceMonthOffset: number | null }): Promise<void> {
+  if (item.calcMode !== 'PER_BUSINESS_DAY' || !item.recurringTransactionId) return;
+  await prisma.recurringTransaction.updateMany({
+    where: { id: item.recurringTransactionId, householdId },
+    data: { competenceOffsetMonths: recurrenceOffsetOf(item.referenceMonthOffset) },
+  });
+}
+
 /** A recurrence that already feeds an employment's salary cannot also feed a benefit. */
 async function ensureRecurrenceFree(recurringId: string | null | undefined): Promise<void> {
   if (!recurringId) return;
@@ -554,6 +567,7 @@ export const items: SubService = {
         include: itemInclude,
       }),
     );
+    await syncLinkedRecurrenceOffset(householdId, row);
     return serializeItem(row);
   },
   async update(householdId, employmentId, subId, body) {
@@ -570,6 +584,7 @@ export const items: SubService = {
         include: itemInclude,
       }),
     );
+    if (calc) await syncLinkedRecurrenceOffset(householdId, row);
     return serializeItem(row);
   },
   async remove(householdId, employmentId, subId) {

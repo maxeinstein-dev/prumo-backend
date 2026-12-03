@@ -21,6 +21,7 @@ import type {
   ListRecurringTransactionsQuery,
   ExecuteRecurringTransactionInput,
 } from './recurring-transactions.schema.js';
+import { linkedBenefitOf } from './recurring-linked-benefit.js';
 
 /**
  * Calculate next run date based on frequency
@@ -309,6 +310,7 @@ export async function listRecurringTransactions(
       account: {
         select: { id: true, name: true, type: true },
       },
+      employmentItem: { select: { name: true, calcMode: true, referenceMonthOffset: true } },
     },
     orderBy: [{ isActive: 'desc' }, { nextRunAt: 'asc' }],
   });
@@ -324,8 +326,11 @@ export async function listRecurringTransactions(
   return recurring.map((r, i) => {
     // The discount of the next occurrence while it can still be had (absent otherwise): `amount` stays the full amount
     const earlyDiscount = earlyDiscountQuoteOf(r, forecasts[i]!.amount, dayString(r.nextRunAt), today);
+    const { employmentItem: _item, ...rest } = r;
     return {
-      ...plain(r),
+      ...plain(rest),
+      // The benefit feeding this recurrence: the screen warns when the reference months differ
+      linkedBenefit: linkedBenefitOf(r),
       lastOccurrenceDate: last.get(r.id) ?? null,
       forecast: forecasts[i],
       defaultShares: defaultShares.get(r.id) ?? [],
