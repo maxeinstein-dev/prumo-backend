@@ -19,6 +19,8 @@ import { isXpKind } from './capture-xp.js';
 import { loadInvestmentHints, type InvestmentHint } from './captures.xp.js';
 import { TRANSFER_WINDOW_MS, isTransferIn, isTransferOut, ownTransferPairs } from './capture-transfer.js';
 import { effectiveAccountRules } from './capture-bank-accounts.js';
+import { canBeInvoicePayment } from './capture-invoice-payment.js';
+import { findWrittenInvoicePayments } from './capture-invoice-payment.query.js';
 
 /**
  * A notice is dismissed (decided 13/11/2026; "restore" brings it back); anything else waits for the user. XP (P21 L6): a
@@ -815,6 +817,7 @@ const QUICK_REFUSAL_CODES: Record<QuickRefusal, string> = {
   'own-transfer': 'CAPTURE_OWN_TRANSFER',
   investment: 'CAPTURE_INVESTMENT',
   'over-limit': 'CAPTURE_OVER_LIMIT',
+  'invoice-payment': 'CAPTURE_INVOICE_PAYMENT',
 };
 
 /** 409: the capture cannot be confirmed from the notice; the phone offers "Completar" (the capture box) instead. */
@@ -845,13 +848,32 @@ async function quickBodies(
     loadSuggestionRules(householdId),
     prisma.captureCardRule.findMany({ where: { householdId }, select: { package: true, cardLast4: true, accountId: true } }),
   ]);
-  const [hints, pairs] = await Promise.all([loadCategoryHints(householdId, rows), loadTransferPairs(householdId, rows, rules, cardRules)]);
+  const [hints, pairs, invoicePayments] = await Promise.all([
+    loadCategoryHints(householdId, rows),
+    loadTransferPairs(householdId, rows, rules, cardRules),
+    capturesWithWrittenInvoicePayment(householdId, rows),
+  ]);
   return new Map(
     rows.map((row) => [
       row.id,
-      quickConfirmBody(buildSuggestion(row, rules, cardRules, hints), { kind: parsedKind(row.parsed), transferPair: pairs.has(row.id) }),
+      quickConfirmBody(buildSuggestion(row, rules, cardRules, hints), {
+        kind: parsedKind(row.parsed),
+        transferPair: pairs.has(row.id),
+        invoicePayment: invoicePayments.has(row.id),
+      }),
     ]),
   );
+}
+
+/** The captures that may be an invoice payment already written (same value, near day): one tap must not add an expense. */
+async function capturesWithWrittenInvoicePayment(householdId: string, rows: readonly CaptureRow[]): Promise<Set<string>> {
+  const found = new Set<string>();
+  for (const row of rows) {
+    const reading = readingOf(row.parsed);
+    if (!reading || !canBeInvoicePayment(row.parsed)) continue;
+    if ((await findWrittenInvoicePayments(householdId, reading.cents, row.postedAt)).length > 0) found.add(row.id);
+  }
+  return found;
 }
 
 /** The dedup keys, among `dedupKeys`, of PENDING captures one tap can confirm (the notice then offers "Confirmar"). */
