@@ -64,9 +64,9 @@ describe('dashboard overview: cash summary of the month', () => {
 
   it('leaves out transfers between own accounts and nets a refund off the spending', async () => {
     tx({ type: 'TRANSFER', categoryName: 'TRANSFER', amount: -500 });
-    tx({ amount: -200 });
-    tx({ type: 'INCOME', categoryName: 'GROCERIES', amount: 50, isRefund: true });
+    tx({ amount: -210 });
+    tx({ type: 'INCOME', categoryName: 'GROCERIES', amount: 55, isRefund: true });
     const o = await getDashboardOverview({ householdId: HH, month: '2026-10' });
-    expect(o.cashSummary).toEqual({ totalIncome: 0, totalExpense: 150, balance: -150 });
+    expect(o.cashSummary).toEqual({ totalIncome: 0, totalExpense: 155, balance: -155 });
   });
 });
