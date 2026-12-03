@@ -303,7 +303,7 @@ export async function recurrenceEvents(
  * from today on (what already happened is not forecast), on the account that receives them (when it is in the set);
  * plus the own events of the per-business-day benefits.
  */
-function payrollEvents(links: readonly PayrollLink[], scopeIds: ReadonlySet<string>, today: string, end: string): CashFlowEventInput[] {
+export function payrollEvents(links: readonly PayrollLink[], scopeIds: ReadonlySet<string>, today: string, end: string): CashFlowEventInput[] {
   const events: CashFlowEventInput[] = [];
   for (const link of links) {
     const receiving = link.receivingAccountId;
