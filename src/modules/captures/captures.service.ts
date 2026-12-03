@@ -19,6 +19,7 @@ import { isXpKind } from './capture-xp.js';
 import { loadInvestmentHints, type InvestmentHint } from './captures.xp.js';
 import { TRANSFER_WINDOW_MS, isTransferIn, isTransferOut, ownTransferPairs } from './capture-transfer.js';
 import { effectiveAccountRules } from './capture-bank-accounts.js';
+import { capturesThatMayPayBills } from './capture-payment.query.js';
 
 /**
  * A notice is dismissed (decided 13/11/2026; "restore" brings it back); anything else waits for the user. XP (P21 L6): a
@@ -232,10 +233,11 @@ function toCaptureDto(
   hints?: CategoryHints,
   transferPair: TransferPairDto | null = null,
   investment?: InvestmentHint,
+  mayPayBills = false,
 ) {
   // Explicit fields: the rows of the transition routes also carry the dedupKey, which is not part of the API.
   const { id, package: pkg, title, text, postedAt, status, parsed, transactionId } = row;
-  return { id, package: pkg, title, text, postedAt, status, parsed, transactionId, suggestion: { ...buildSuggestion(row, rules, cardRules, hints), ...(investment ? { investment } : {}) }, transferPair };
+  return { id, package: pkg, title, text, postedAt, status, parsed, transactionId, suggestion: { ...buildSuggestion(row, rules, cardRules, hints), ...(investment ? { investment } : {}) }, transferPair, mayPayBills };
 }
 
 /**
@@ -331,13 +333,16 @@ export async function listCaptures(householdId: string, query: { status: Capture
     prisma.captureCardRule.findMany({ where: { householdId }, select: { package: true, cardLast4: true, accountId: true } }),
   ]);
   const page = createPaginatedResponse(rows, query.limit);
-  const [hints, pairs, investments] = await Promise.all([
+  const [hints, pairs, investments, bills] = await Promise.all([
     loadCategoryHints(householdId, page.data),
     loadTransferPairs(householdId, page.data, rules, cardRules),
     loadInvestmentHints(householdId, page.data),
+    // Only PENDING captures can still be confirmed: the others need no hint (nor its queries)
+    query.status === 'PENDING' ? capturesThatMayPayBills(householdId, page.data) : Promise.resolve(new Set<string>()),
   ]);
   return {
-    data: page.data.map((row) => toCaptureDto(row, rules, cardRules, hints, pairs.get(row.id) ?? null, investments.get(row.id))),
+    data: page.data.map((row) =>
+      toCaptureDto(row, rules, cardRules, hints, pairs.get(row.id) ?? null, investments.get(row.id), bills.has(row.id))),
     pagination: page.pagination,
   };
 }
@@ -346,7 +351,7 @@ export async function countCaptures(householdId: string, status: CaptureStatusVa
   return prisma.capturedNotification.count({ where: { householdId, status } });
 }
 
-async function loadCapture(householdId: string, id: string) {
+export async function loadCapture(householdId: string, id: string) {
   const capture = await prisma.capturedNotification.findFirst({
     where: { id, householdId },
     select: { ...CAPTURE_SELECT, dedupKey: true },
@@ -360,7 +365,7 @@ export function captureSourceRef(dedupKey: string): string {
   return `notif:${dedupKey}`;
 }
 
-const isUniqueViolation = (error: unknown): boolean => (error as { code?: unknown })?.code === 'P2002';
+export const isUniqueViolation = (error: unknown): boolean => (error as { code?: unknown })?.code === 'P2002';
 
 /**
  * 409: the capture is CONFIRMED but its transaction was deleted afterwards (the FK sets transaction_id to NULL).
@@ -815,6 +820,7 @@ const QUICK_REFUSAL_CODES: Record<QuickRefusal, string> = {
   'own-transfer': 'CAPTURE_OWN_TRANSFER',
   investment: 'CAPTURE_INVESTMENT',
   'over-limit': 'CAPTURE_OVER_LIMIT',
+  'bill-payment': 'CAPTURE_BILL_PAYMENT',
 };
 
 /** 409: the capture cannot be confirmed from the notice; the phone offers "Completar" (the capture box) instead. */
@@ -845,11 +851,19 @@ async function quickBodies(
     loadSuggestionRules(householdId),
     prisma.captureCardRule.findMany({ where: { householdId }, select: { package: true, cardLast4: true, accountId: true } }),
   ]);
-  const [hints, pairs] = await Promise.all([loadCategoryHints(householdId, rows), loadTransferPairs(householdId, rows, rules, cardRules)]);
+  const [hints, pairs, bills] = await Promise.all([
+    loadCategoryHints(householdId, rows),
+    loadTransferPairs(householdId, rows, rules, cardRules),
+    capturesThatMayPayBills(householdId, rows),
+  ]);
   return new Map(
     rows.map((row) => [
       row.id,
-      quickConfirmBody(buildSuggestion(row, rules, cardRules, hints), { kind: parsedKind(row.parsed), transferPair: pairs.has(row.id) }),
+      quickConfirmBody(buildSuggestion(row, rules, cardRules, hints), {
+        kind: parsedKind(row.parsed),
+        transferPair: pairs.has(row.id),
+        billPayment: bills.has(row.id),
+      }),
     ]),
   );
 }

@@ -75,4 +75,8 @@ describe('quickConfirmBody', () => {
   it('is refused when the date does not parse', () => {
     expect(quickConfirmBody(suggestion({ date: 'not a date' }), plain)).toEqual({ ok: false, reason: 'incomplete' });
   });
+
+  it('an outflow whose value matches bills of the month needs the screen (it may be their payment)', () => {
+    expect(quickConfirmBody(suggestion(), { kind: 'PIX_OUT', transferPair: false, billPayment: true })).toEqual({ ok: false, reason: 'bill-payment' });
+  });
 });

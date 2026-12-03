@@ -346,10 +346,16 @@ export async function calculateCreditCardInvoice(
   };
 }
 
+/** What a caller other than the "Pagar fatura" button adds to a payment (a captured notification confirmed as one). */
+export interface PayInvoiceOptions {
+  /** Stored on the payment: a reference of the capture, unique per household, so a retried confirm writes one payment. */
+  sourceRef?: string;
+}
+
 /**
  * Pay credit card invoice
  */
-export async function payCreditCardInvoice(input: PayInvoiceInput) {
+export async function payCreditCardInvoice(input: PayInvoiceInput, options: PayInvoiceOptions = {}) {
   // householdId must be provided (resolved in routes via ensurePersonalHousehold)
   if (!input.householdId) {
     throw new BadRequestError('householdId is required');
@@ -524,6 +530,7 @@ export async function payCreditCardInvoice(input: PayInvoiceInput) {
         date: paymentDate ?? new Date(),
         paid: true,
         ...paymentLink,
+        ...(options.sourceRef ? { sourceRef: options.sourceRef } : {}),
       },
     });
 
