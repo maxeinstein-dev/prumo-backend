@@ -85,6 +85,7 @@ model Household {
   people                Person[]
   settlements           Settlement[]
   capturedNotifications CapturedNotification[]
+  capturePayments       CapturePayment[]
   deviceTokens          DeviceToken[]
   captureAccountRules   CaptureAccountRule[]
   captureCardRules      CaptureCardRule[]
@@ -409,6 +410,7 @@ model Transaction {
   shares                TransactionShare[] // Partes de outras pessoas (despesas compartilhadas, sem exigir conta de usuário)
   settlement            Settlement? // Acerto de pessoa ao qual esta transação está vinculada
   capturedNotifications CapturedNotification[] // Notificações do banco que originaram esta transação
+  capturePayments       CapturePayment[] // Capturas confirmadas como o pagamento desta transação
 
   // Indexes for common queries
   @@index([householdId])
@@ -903,10 +905,28 @@ model CapturedNotification {
   household   Household    @relation(fields: [householdId], references: [id], onDelete: Cascade)
   user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   transaction Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+  payments    CapturePayment[]
 
   @@unique([householdId, dedupKey])
   @@index([householdId, status, postedAt])
   @@map("captured_notifications")
+}
+
+// A capture confirmed as the payment of bills (a card invoice, occurrences of recurrences, rows already paid): one row per
+// transaction it paid. A transaction is paid by at most one capture (unique), so a debit is never linked twice.
+model CapturePayment {
+  id            String   @id @default(uuid()) @db.Uuid
+  householdId   String   @map("household_id") @db.Uuid
+  captureId     String   @map("capture_id") @db.Uuid
+  transactionId String   @unique @map("transaction_id") @db.Uuid
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  household   Household            @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  capture     CapturedNotification @relation(fields: [captureId], references: [id], onDelete: Cascade)
+  transaction Transaction          @relation(fields: [transactionId], references: [id], onDelete: Cascade)
+
+  @@index([householdId, captureId])
+  @@map("capture_payments")
 }
 
 // Long-lived, revocable credential of one device, limited to POST /captures. Only the SHA-256 of the token is stored;

@@ -8,7 +8,7 @@
  * All installments share `installmentId = notif:<dedupKey>`.
  */
 
-const CAPTURE_REF_PREFIX = 'notif:';
+export const CAPTURE_REF_PREFIX = 'notif:';
 
 /** sourceRef of installment `number` (1-based) of the purchase a capture became. */
 export function captureInstallmentRef(dedupKey: string, number: number): string {
