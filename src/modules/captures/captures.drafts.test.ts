@@ -20,6 +20,7 @@ const store = vi.hoisted(() => ({
   invoicePayments: [] as Row[], // invoice payments already written (the query without a type filter)
   occurrences: [] as Row[], // occurrences of recurrences (the query on recurringTransactionId)
   events: [] as Row[], // occurrences not generated yet (cash-flow recurrenceEvents)
+  invoices: {} as Record<string, Row>, // open invoices by `${cardId}:${month}` (calculateCreditCardInvoice)
   listedAccounts: [] as Row[], // what account.findMany answers (the bill tests)
   recurrences: [] as Row[],
   customCategories: [] as Row[],
@@ -172,6 +173,11 @@ vi.mock('../../shared/config/firebase.js', () => ({
 // createTransaction is replaced by a stand-in that honours what confirm relies on: the (householdId, sourceRef)
 // unique constraint (P2002 for the loser) and the in-transaction hook, which runs before the row becomes visible.
 vi.mock('../transactions/transactions.service.js', () => ({
+  calculateCreditCardInvoice: vi.fn(async (cardId: string, month: string) => {
+    const data = store.invoices[`${cardId}:${month}`];
+    if (!data) throw new Error('no invoice');
+    return { data };
+  }),
   createTransaction: vi.fn(async (input: Row, _userId: string, hooks?: { inTransaction?: (tx: unknown, created: { id: string }) => Promise<void> }) => {
     store.createCalls += 1;
     await Promise.resolve(); // lets a concurrent confirm get past its own pre-check first
@@ -261,6 +267,7 @@ beforeEach(() => {
   store.invoicePayments = [];
   store.occurrences = [];
   store.events = [];
+  store.invoices = {};
   store.listedAccounts = [];
   store.recurrences = [];
   store.customCategories = [];
@@ -359,6 +366,22 @@ describe('GET /captures', () => {
     const { data } = (await get('/captures')).json();
     const flag = Object.fromEntries(data.map((c: { id: string; mayPayBills: boolean }) => [c.id, c.mayPayBills]));
     expect(flag).toEqual({ [capId(1)]: true, [capId(2)]: false, [capId(3)]: false });
+  });
+
+  it('marks an outflow with the value still owed on an open card invoice, computing each invoice once per request', async () => {
+    store.listedAccounts = [
+      { id: ACCOUNT_ID, householdId: PERSONAL_ID, isActive: true, type: 'CHECKING', name: 'Conta Teste' },
+      { id: CARD_ID, householdId: PERSONAL_ID, isActive: true, type: 'CREDIT', name: 'Cartão Teste' },
+    ];
+    store.invoices = { [`${CARD_ID}:2026-11`]: { total: 1234.56, statementTotal: 1300, dueDate: '2026-11-10' } };
+    addCapture(1, { parsed: { kind: 'PIX_OUT', type: 'EXPENSE', amountCents: 123456, amount: 1234.56 } });
+    addCapture(2, { parsed: { kind: 'PIX_OUT', type: 'EXPENSE', amountCents: 5000, amount: 50 } });
+    const { data } = (await get('/captures')).json();
+    const flag = Object.fromEntries(data.map((c: { id: string; mayPayBills: boolean }) => [c.id, c.mayPayBills]));
+    expect(flag).toEqual({ [capId(1)]: true, [capId(2)]: false });
+    const { calculateCreditCardInvoice } = await import('../transactions/transactions.service.js');
+    const calls = vi.mocked(calculateCreditCardInvoice).mock.calls.map((c) => `${c[0]}:${c[1]}`);
+    expect(calls).toEqual([...new Set(calls)]); // two captures of the same month: each invoice read once
   });
 
   it('when the bills cannot be read, an outflow is marked anyway (one tap must not risk a second expense)', async () => {

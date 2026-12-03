@@ -21,6 +21,7 @@ const store = vi.hoisted(() => ({
   invoicePayments: [] as Row[], // invoice payments already written (the query without a type filter)
   occurrences: [] as Row[], // occurrences of recurrences (the query on recurringTransactionId)
   events: [] as Row[], // occurrences not generated yet (cash-flow recurrenceEvents)
+  invoices: {} as Record<string, Row>, // open invoices by `${cardId}:${month}` (calculateCreditCardInvoice)
   recurrences: [] as Row[],
   customCategories: [] as Row[],
   members: new Map<string, string>(), // `${householdId}:${userId}` -> role
@@ -176,6 +177,11 @@ vi.mock('../../shared/config/firebase.js', () => ({
 // createTransaction is replaced by a stand-in that honours what confirm relies on: the (householdId, sourceRef)
 // unique constraint (P2002 for the loser) and the in-transaction hook, which runs before the row becomes visible.
 vi.mock('../transactions/transactions.service.js', () => ({
+  calculateCreditCardInvoice: vi.fn(async (cardId: string, month: string) => {
+    const data = store.invoices[`${cardId}:${month}`];
+    if (!data) throw new Error('no invoice');
+    return { data };
+  }),
   createTransaction: vi.fn(async (input: Row, _userId: string, hooks?: { inTransaction?: (tx: unknown, created: { id: string }) => Promise<void> }) => {
     store.createCalls += 1;
     await Promise.resolve(); // lets a concurrent confirm get past its own pre-check first
@@ -265,6 +271,7 @@ beforeEach(() => {
   store.invoicePayments = [];
   store.occurrences = [];
   store.events = [];
+  store.invoices = {};
   store.recurrences = [];
   store.customCategories = [];
   store.members.clear();
@@ -393,6 +400,14 @@ describe('POST /captures/device/confirm', () => {
     // nor when an occurrence of a recurrence (pending, or already paid in the app) has the same value
     store.occurrences = [{ id: 'occ-1', householdId: PERSONAL_ID, type: 'EXPENSE', amount: { toNumber: () => 25 }, date: new Date(Date.UTC(2026, 10, 9)), paid: false, accountId: ACCOUNT_ID, recurringTransactionId: 'rec-1', description: 'Conta de luz' }];
     expect((await deviceConfirm(cap.dedupKey, device())).json().error).toMatchObject({ code: 'CAPTURE_BILL_PAYMENT' });
+
+    store.occurrences = [];
+    // nor when it is what is still owed on an open card invoice (paid at the bank's app)
+    store.accounts.push({ id: 'card-open', householdId: PERSONAL_ID, isActive: true, type: 'CREDIT', name: 'Cartão Teste' });
+    store.invoices = { 'card-open:2026-11': { total: 25, statementTotal: 25, dueDate: '2026-11-10' } };
+    expect((await deviceConfirm(cap.dedupKey, device())).json().error).toMatchObject({ code: 'CAPTURE_BILL_PAYMENT' });
+    store.invoices = {};
+    store.accounts.pop();
 
     store.occurrences = []; // with no bill of that value the same outflow is confirmed in one tap
     expect((await deviceConfirm(cap.dedupKey, device())).statusCode).toBe(201);

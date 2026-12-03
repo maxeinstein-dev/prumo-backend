@@ -53,6 +53,9 @@ function monthBounds(day: string): { previousStart: Date; end: Date; lastDay: st
 
 export const notTaken = { capturedNotifications: { none: {} }, capturePayments: { none: {} } } as const;
 
+/** Invoices computed in one request, by `${cardId}:${month}`: several captures of a page share them. */
+export type InvoiceCache = Map<string, Promise<{ total: unknown; statementTotal: unknown; dueDate: unknown }>>;
+
 /** The capture fields the candidates are read from. */
 export interface CaptureForBills {
   postedAt: Date;
@@ -62,8 +65,14 @@ export interface CaptureForBills {
 export async function loadBillCandidates(
   householdId: string,
   capture: CaptureForBills,
-  options: { invoices: boolean } = { invoices: true },
+  options: { invoices: boolean; invoiceCache?: InvoiceCache } = { invoices: true },
 ): Promise<CapturePaymentOptions> {
+  const cache: InvoiceCache = options.invoiceCache ?? new Map();
+  const invoiceOf = (cardId: string, month: string) => {
+    const key = `${cardId}:${month}`;
+    if (!cache.has(key)) cache.set(key, calculateCreditCardInvoice(cardId, month, householdId, { limit: 1 }).then((r) => r.data));
+    return cache.get(key)!;
+  };
   const day = captureDay(capture.postedAt);
   const reading = readingOf(capture.parsed);
   const empty = { day, amount: reading ? reading.cents / 100 : null, candidates: [], suggestion: null };
@@ -88,7 +97,7 @@ export async function loadBillCandidates(
   for (const card of options.invoices ? cards : []) {
     for (const month of invoiceMonthsAround(day)) {
       try {
-        const { data } = await calculateCreditCardInvoice(card.id, month, householdId, { limit: 1 });
+        const data = await invoiceOf(card.id, month);
         const remaining = Number(data.total) || 0;
         if (remaining <= 0) continue;
         candidates.push({
@@ -137,15 +146,16 @@ export async function loadBillCandidates(
 }
 
 /**
- * The captures, among `rows`, whose value is a combination of bills (invoices left out), or whose bills could not be read:
- * one tap must not add them as an expense.
+ * The captures, among `rows`, whose value is a combination of bills (open card invoices included), or whose bills could
+ * not be read: one tap must not add them as an expense. Each invoice is computed once for all the rows.
  */
 export async function capturesThatMayPayBills(householdId: string, rows: readonly ({ id: string } & CaptureForBills)[]): Promise<Set<string>> {
   const found = new Set<string>();
+  const invoiceCache: InvoiceCache = new Map();
   for (const row of rows) {
     if (!canBeInvoicePayment(row.parsed)) continue;
     try {
-      const options = await loadBillCandidates(householdId, row, { invoices: false });
+      const options = await loadBillCandidates(householdId, row, { invoices: true, invoiceCache });
       if (options.suggestion) found.add(row.id);
     } catch {
       // Unknown is treated as "may be": the screen asks, one tap must not risk a second expense
