@@ -21,6 +21,7 @@ import { categoryGroupRoutes } from './modules/category-groups/index.js';
 import { transactionRoutes } from './modules/transactions/index.js';
 import { importRoutes } from './modules/transactions/import.routes.js';
 import { maxfinImportRoutes } from './modules/transactions/maxfin-import.routes.js';
+import { maxfinExportRoutes } from './modules/transactions/maxfin-export.routes.js';
 import { cardOfxImportRoutes } from './modules/transactions/card-ofx-import.routes.js';
 import { budgetRoutes } from './modules/budgets/index.js';
 import { savingsGoalRoutes } from './modules/savings-goals/index.js';
@@ -211,6 +212,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(captureRoutes, { prefix: '/captures' });
   await app.register(openFinanceRoutes, { prefix: '/open-finance' });
   await app.register(reviewRoutes, { prefix: '/review' });
+  await app.register(maxfinExportRoutes, { prefix: '/export' });
 
   return app;
 }
