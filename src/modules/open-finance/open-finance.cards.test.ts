@@ -110,6 +110,22 @@ describe('checkCards', () => {
     });
   });
 
+  it('each installment check read from the bank is handed to `record` (the log of differences)', async () => {
+    const record = vi.fn(async () => {});
+    await checkCards({ householdId: 'hh', db: db as never, client: client(), loadInvoice: async (_a, m) => loadInvoice(m), today: '2026-12-10', record });
+    expect(record).toHaveBeenCalledWith('acc-card', { matched: 0, waiting: 0, divergences: [] });
+    const failing = { ...client(), listTransactions: async () => { throw new PluggyError('http', 502); } } as unknown as PluggyClient;
+    record.mockClear();
+    await checkCards({ householdId: 'hh', db: db as never, client: failing, loadInvoice: async (_a, m) => loadInvoice(m), today: '2026-12-10', record });
+    expect(record).not.toHaveBeenCalled(); // nothing was read: nothing to record
+  });
+
+  it('a failure while recording does not break the check', async () => {
+    const record = vi.fn(async () => { throw new Error('database down'); });
+    const result = await checkCards({ householdId: 'hh', db: db as never, client: client(), loadInvoice: async (_a, m) => loadInvoice(m), today: '2026-12-10', record });
+    expect(result).toHaveLength(1);
+  });
+
   it('when the bank transactions cannot be read, the bills still come and the installments say so', async () => {
     const failing = { ...client(), listTransactions: async () => { throw new PluggyError('http', 502); } } as unknown as PluggyClient;
     const [check] = await checkCards({ householdId: 'hh', db: db as never, client: failing, loadInvoice: async (_a, m) => loadInvoice(m), today: '2026-12-10' });

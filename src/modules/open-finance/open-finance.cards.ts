@@ -123,6 +123,8 @@ export async function checkCards(input: {
   loadInvoice: (accountId: string, month: string) => Promise<PrumoInvoice>;
   /** 'YYYY-MM-DD'; defaults to the UTC day. */
   today?: string;
+  /** Keeps the installment check of a card (the log of differences); a failure here never breaks the check. */
+  record?: (accountId: string, check: InstallmentCheck) => Promise<void>;
 }): Promise<CardCheck[]> {
   const today = input.today ?? new Date().toISOString().slice(0, 10);
   const links = (
@@ -150,6 +152,14 @@ export async function checkCards(input: {
     }
     const cards = await input.client.listCards(link.pluggyItemId);
     const card = cards.find((c) => c.id === link.pluggyAccountId);
+    const installments = await checkInstallments(input.db, input.client, input.householdId, account, link.pluggyAccountId!, today);
+    if (installments && input.record) {
+      try {
+        await input.record(account.id, installments);
+      } catch {
+        // The log only helps to look back: the screen still gets its check.
+      }
+    }
     const bills = await compareBills(await input.client.listBills(link.pluggyAccountId!), (month) => input.loadInvoice(account.id, month));
     checks.push({
       prumoAccountId: account.id,
@@ -165,7 +175,7 @@ export async function checkCards(input: {
         dueDate: card?.dueDate ?? null,
       },
       bills,
-      installments: await checkInstallments(input.db, input.client, input.householdId, account, link.pluggyAccountId!, today),
+      installments,
     });
   }
   return checks;
@@ -224,6 +234,7 @@ async function checkInstallments(
         total: t.installment!.total,
         billMonth: t.installment!.billMonth,
         status: t.status,
+        date: t.date,
       })),
     closingDay,
     dueDay: account.dueDay ?? null,

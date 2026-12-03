@@ -35,6 +35,26 @@ export interface BankInstallment {
   /** 'YYYY-MM' or null when the bank did not send it. */
   billMonth: string | null;
   status: string | null;
+  /** 'YYYY-MM-DD' the bank dates the transaction (kept in the record of differences). */
+  date?: string | null;
+}
+
+/** The Prumo row of a divergence, as it was when checked. */
+export interface PrumoSide {
+  transactionId: string;
+  date: string;
+  /** Due month Prumo puts it in. */
+  month: string;
+  amountCents: number;
+}
+
+/** The bank row of a divergence, as it was when checked. */
+export interface BankSide {
+  id: string;
+  date: string | null;
+  month: string;
+  amountCents: number;
+  status: string | null;
 }
 
 export type InstallmentDivergenceKind = 'MONTH' | 'ONLY_PRUMO' | 'ONLY_BANK';
@@ -49,6 +69,12 @@ export interface InstallmentDivergence {
   bankMonth: string | null;
   /** The Prumo transaction, when there is one. */
   transactionId: string | null;
+  /**
+   * Both sides, to look at later: for a month divergence the pair; for an installment on one side only, the closest
+   * installment of the same number and total on the other side (another amount or month), or null when there is none.
+   */
+  prumo: PrumoSide | null;
+  bank: BankSide | null;
 }
 
 export interface InstallmentCheck {
@@ -129,6 +155,20 @@ export function compareInstallments(input: {
   }
 
   const openMonth = dueMonthOf(invoiceMonthOf(input.today, input.closingDay), input);
+  const prumoSide = (p: (typeof prumo)[number]): PrumoSide => ({ transactionId: p.id, date: p.date, month: p.month, amountCents: p.amountCents });
+  const bankSide = (b: (typeof bank)[number]): BankSide => ({ id: b.id, date: b.date ?? null, month: b.billMonth, amountCents: b.amountCents, status: b.status });
+  // The closest installment of the same plan shape on the other side: same number and total, nearest month, then amount
+  const nearest = <T extends { number: number; total: number; amountCents: number }>(
+    of: { number: number; total: number; amountCents: number; month: string },
+    pool: readonly T[],
+    monthOf: (x: T) => string,
+  ): T | null =>
+    [...pool]
+      .filter((x) => x.number === of.number && x.total === of.total)
+      .sort((x, y) =>
+        Math.abs(monthIndex(monthOf(x)) - monthIndex(of.month)) - Math.abs(monthIndex(monthOf(y)) - monthIndex(of.month))
+        || Math.abs(x.amountCents - of.amountCents) - Math.abs(y.amountCents - of.amountCents))[0] ?? null;
+  const pairedPrumo = new Set(pairOf.keys());
   const divergences: InstallmentDivergence[] = [];
   let matched = 0;
   let waiting = 0;
@@ -148,6 +188,11 @@ export function compareInstallments(input: {
       prumoMonth: p.month,
       bankMonth: b ? b.billMonth : null,
       transactionId: p.id,
+      prumo: prumoSide(p),
+      bank: b ? bankSide(b) : (() => {
+        const other = nearest({ ...p }, bank.filter((c) => !used.has(c.id)), (c) => c.billMonth);
+        return other ? bankSide(other) : null;
+      })(),
     });
   }
   for (const b of bank) {
@@ -166,6 +211,11 @@ export function compareInstallments(input: {
       prumoMonth: null,
       bankMonth: b.billMonth,
       transactionId: null,
+      prumo: (() => {
+        const other = nearest({ ...b, month: b.billMonth }, prumo.filter((c) => !pairedPrumo.has(c.id)), (c) => c.month);
+        return other ? prumoSide(other) : null;
+      })(),
+      bank: bankSide(b),
     });
   }
   const monthOf = (d: InstallmentDivergence) => d.prumoMonth ?? d.bankMonth ?? '';
