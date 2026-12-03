@@ -122,37 +122,72 @@ export async function putTransactionShares(
   const first = await loadTransaction(prisma, householdId, transactionId);
   await resolveSplit(prisma, householdId, first, input, userId);
 
-  const transaction = await conflictOnUnique('The shares of this transaction changed meanwhile; try again', () =>
+  const { transaction, installmentsUpdated } = await conflictOnUnique('The shares of this transaction changed meanwhile; try again', () =>
     prisma.$transaction(async (tx) => {
-      // Row lock, then compute against the amount as it is now: a concurrent amount update either finished before
-      // (and its new amount is what we split) or waits for this commit (its guard runs after our shares exist).
-      const locked = await tx.$queryRaw<Array<{ amount: { toString(): string }; type: string }>>`SELECT amount, type::text AS type FROM transactions WHERE id = ${transactionId}::uuid FOR UPDATE`;
-      const row = locked[0];
-      if (!row) throw new NotFoundError('Transaction');
-      if (row.type !== 'INCOME' && row.type !== 'EXPENSE') {
-        throw new BadRequestError('Only income and expense transactions can be shared');
-      }
-      const current: TransactionFacts = { id: transactionId, type: row.type, amountCents: storedToCents(Number(row.amount.toString())) };
-      const result = await resolveSplit(tx, householdId, current, input, userId);
+      const current = await replaceSharesOf(tx, householdId, transactionId, input, userId);
+      if (!input.nextInstallments) return { transaction: current.facts, installmentsUpdated: undefined };
 
-      await tx.transactionShare.deleteMany({ where: { transactionId, direction: input.direction } });
-      if (result.parts.length > 0) {
-        await tx.transactionShare.createMany({
-          data: result.parts.map((part) => ({
-            householdId,
-            transactionId,
-            personId: part.personId,
-            direction: input.direction,
-            amount: decimalFromCents(part.amountCents),
-            source: 'manual',
-            note: part.note,
-          })),
-        });
-      }
-      return current;
+      // The later installments of the same purchase take the same split, each by its own amount. An exact split is
+      // carried as the share of the amount each person had here (installments may differ by a cent).
+      const own = await tx.transaction.findFirst({ where: { id: transactionId, householdId }, select: { installmentId: true, date: true } });
+      if (!own?.installmentId) return { transaction: current.facts, installmentsUpdated: 0 };
+      const later = await tx.transaction.findMany({
+        where: { householdId, installmentId: own.installmentId, date: { gte: own.date }, id: { not: transactionId } },
+        select: { id: true },
+        orderBy: [{ date: 'asc' }, { id: 'asc' }],
+      });
+      const carried: PutSharesInput =
+        input.strategy === 'exact'
+          ? {
+              direction: input.direction,
+              strategy: 'percent',
+              entries: current.parts.map((p) => ({ personId: p.personId, percent: (p.amountCents / current.facts.amountCents) * 100, note: p.note ?? undefined })),
+            }
+          : { ...input, nextInstallments: undefined };
+      for (const next of later) await replaceSharesOf(tx, householdId, next.id, carried, userId);
+      return { transaction: current.facts, installmentsUpdated: later.length };
     }),
   );
-  return buildResponse(prisma, householdId, transaction);
+  const response = await buildResponse(prisma, householdId, transaction);
+  return installmentsUpdated === undefined ? response : { ...response, installmentsUpdated };
+}
+
+/**
+ * Inside a database transaction: locks the row, computes the split against the amount as it is now and replaces the
+ * shares of that direction. A concurrent amount update either finished before (and its new amount is what we split)
+ * or waits for this commit (its guard runs after our shares exist).
+ */
+async function replaceSharesOf(
+  tx: Db,
+  householdId: string,
+  transactionId: string,
+  input: PutSharesInput,
+  userId?: string,
+): Promise<{ facts: TransactionFacts; parts: SplitResult['parts'] }> {
+  const locked = await tx.$queryRaw<Array<{ amount: { toString(): string }; type: string }>>`SELECT amount, type::text AS type FROM transactions WHERE id = ${transactionId}::uuid FOR UPDATE`;
+  const row = locked[0];
+  if (!row) throw new NotFoundError('Transaction');
+  if (row.type !== 'INCOME' && row.type !== 'EXPENSE') {
+    throw new BadRequestError('Only income and expense transactions can be shared');
+  }
+  const facts: TransactionFacts = { id: transactionId, type: row.type, amountCents: storedToCents(Number(row.amount.toString())) };
+  const result = await resolveSplit(tx, householdId, facts, input, userId);
+
+  await tx.transactionShare.deleteMany({ where: { transactionId, direction: input.direction } });
+  if (result.parts.length > 0) {
+    await tx.transactionShare.createMany({
+      data: result.parts.map((part) => ({
+        householdId,
+        transactionId,
+        personId: part.personId,
+        direction: input.direction,
+        amount: decimalFromCents(part.amountCents),
+        source: 'manual',
+        note: part.note,
+      })),
+    });
+  }
+  return { facts, parts: result.parts };
 }
 
 /** A split sent together with a transaction that does not exist yet (P19: capture confirm). */

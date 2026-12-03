@@ -82,6 +82,8 @@ export const putSharesSchema = z.object({
   strategy: z.enum(SPLIT_STRATEGIES),
   entries: z.array(shareEntrySchema).max(MAX_SPLIT_ENTRIES),
   myShares: z.number().int().min(0).max(MAX_SHARES).optional(),
+  /** Also the later installments of the same purchase (same installmentId, later date), each by its own amount. */
+  nextInstallments: z.boolean().optional(),
 });
 export type PutSharesInput = z.infer<typeof putSharesSchema>;
 
