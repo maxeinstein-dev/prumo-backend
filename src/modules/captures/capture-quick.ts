@@ -25,7 +25,7 @@ const DESCRIPTION_MAX = 255;
  */
 export const QUICK_MAX_CENTS = 500000;
 
-export type QuickRefusal = 'incomplete' | 'own-transfer' | 'investment' | 'over-limit' | 'invoice-payment';
+export type QuickRefusal = 'incomplete' | 'own-transfer' | 'investment' | 'over-limit' | 'bill-payment';
 
 export interface QuickConfirmBody {
   type: 'INCOME' | 'EXPENSE';
@@ -47,12 +47,12 @@ function localDay(iso: string): string | null {
 
 export function quickConfirmBody(
   suggestion: CaptureSuggestion,
-  /** invoicePayment: an invoice payment of the same value is already written near the day (the capture may be it). */
-  context: { kind: string | null; transferPair: boolean; invoicePayment?: boolean },
+  /** billPayment: bills of the month add up to the captured value (the capture may be their payment). */
+  context: { kind: string | null; transferPair: boolean; billPayment?: boolean },
 ): { ok: true; body: QuickConfirmBody } | { ok: false; reason: QuickRefusal } {
   if (isXpKind(context.kind)) return { ok: false, reason: 'investment' };
   if (suggestion.warning === 'POSSIBLE_OWN_TRANSFER' || context.transferPair) return { ok: false, reason: 'own-transfer' };
-  if (context.invoicePayment) return { ok: false, reason: 'invoice-payment' };
+  if (context.billPayment) return { ok: false, reason: 'bill-payment' };
 
   const cents = typeof suggestion.amount === 'number' && Number.isFinite(suggestion.amount) ? Math.round(suggestion.amount * 100) : 0;
   const date = localDay(suggestion.date);

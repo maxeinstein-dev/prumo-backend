@@ -19,7 +19,7 @@ export interface WrittenInvoicePayment {
 export async function findWrittenInvoicePayments(householdId: string, cents: number, postedAt: Date): Promise<WrittenInvoicePayment[]> {
   const day = captureDay(postedAt);
   const rows = await prisma.transaction.findMany({
-    where: { householdId, ...isInvoicePaymentWhere(), date: matchWindow(day), capturedNotifications: { none: {} } },
+    where: { householdId, ...isInvoicePaymentWhere(), date: matchWindow(day), capturedNotifications: { none: {} }, capturePayments: { none: {} } },
     select: { id: true, amount: true, date: true, description: true, attachmentUrl: true, invoicePaymentAccountId: true, invoicePaymentMonth: true },
   });
   const candidates = rows.flatMap((row) => {

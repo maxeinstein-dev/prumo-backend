@@ -143,23 +143,38 @@ export const confirmTransferSchema = z.object({
 export type ConfirmTransferInput = z.infer<typeof confirmTransferSchema>;
 
 /**
- * POST /captures/:id/confirm-invoice-payment: the capture is the debit that pays a card invoice. `match`: the payment is
- * already written (by "Pagar fatura"), the capture is confirmed with it and nothing is created. `pay`: the capture becomes
- * the payment, written as "Pagar fatura" writes it (the card's invoice of `month`, from `sourceAccountId`).
+ * POST /captures/:id/confirm-payment: the capture is the debit that paid bills. Each item is one bill: `invoice` pays the
+ * invoice of a card (as "Pagar fatura"); `occurrence` marks a generated, pending occurrence of a recurrence as paid;
+ * `recurrence` pays now the next occurrence of a recurrence not generated yet; `existing` links a row already paid in
+ * the app. The items must add up to the captured value. `sourceAccountId` is the account the money left (needed when an
+ * item writes something).
  */
-export const confirmInvoicePaymentSchema = z.discriminatedUnion('mode', [
-  z.object({ mode: z.literal('match'), transactionId: z.string().uuid() }).strict(),
-  z.object({
-    mode: z.literal('pay'),
-    cardAccountId: z.string().uuid(),
-    month: z.string().regex(COMPETENCE_MONTH_RE, 'Month must be in format YYYY-MM'),
-    sourceAccountId: z.string().uuid(),
-    amount: z.coerce.number().positive('Amount must be positive'),
-    date: localDateSchema,
-    description: z.string().max(255).optional(),
-  }).strict(),
+const paymentMoney = z.coerce.number().positive('Amount must be positive');
+export const capturePaymentItemSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('invoice'), cardAccountId: z.string().uuid(), month: z.string().regex(COMPETENCE_MONTH_RE, 'Month must be in format YYYY-MM'), amount: paymentMoney }).strict(),
+  z.object({ kind: z.literal('occurrence'), transactionId: z.string().uuid(), amount: paymentMoney }).strict(),
+  z.object({ kind: z.literal('recurrence'), recurringId: z.string().uuid(), amount: paymentMoney }).strict(),
+  z.object({ kind: z.literal('existing'), transactionId: z.string().uuid() }).strict(),
 ]);
-export type ConfirmInvoicePaymentInput = z.infer<typeof confirmInvoicePaymentSchema>;
+export type CapturePaymentItem = z.infer<typeof capturePaymentItemSchema>;
+export const MAX_CAPTURE_PAYMENT_ITEMS = 10;
+
+const paymentItemKey = (item: CapturePaymentItem): string =>
+  item.kind === 'invoice' ? `invoice:${item.cardAccountId}:${item.month}` : item.kind === 'recurrence' ? `recurrence:${item.recurringId}` : `tx:${item.transactionId}`;
+
+export const confirmCapturePaymentSchema = z.object({
+  sourceAccountId: z.string().uuid().optional(),
+  date: localDateSchema,
+  items: z.array(capturePaymentItemSchema).min(1).max(MAX_CAPTURE_PAYMENT_ITEMS),
+}).strict().superRefine((body, ctx) => {
+  const seen = new Set<string>();
+  body.items.forEach((item, index) => {
+    const key = paymentItemKey(item);
+    if (seen.has(key)) ctx.addIssue({ code: 'custom', path: ['items', index], message: 'The same bill appears twice' });
+    seen.add(key);
+  });
+});
+export type ConfirmCapturePaymentInput = z.infer<typeof confirmCapturePaymentSchema>;
 
 export const accountRuleSchema = z.object({
   package: z.string().min(1, 'package is required').max(150).refine(noNul, NUL_MESSAGE),

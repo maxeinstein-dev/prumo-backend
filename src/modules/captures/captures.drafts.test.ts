@@ -18,6 +18,9 @@ const store = vi.hoisted(() => ({
   transactions: [] as Row[],
   history: [] as Row[], // past transactions read for the category hint
   invoicePayments: [] as Row[], // invoice payments already written (the query without a type filter)
+  occurrences: [] as Row[], // occurrences of recurrences (the query on recurringTransactionId)
+  events: [] as Row[], // occurrences not generated yet (cash-flow recurrenceEvents)
+  listedAccounts: [] as Row[], // what account.findMany answers (the bill tests)
   recurrences: [] as Row[],
   customCategories: [] as Row[],
   members: new Map<string, string>(), // `${householdId}:${userId}` -> role
@@ -119,15 +122,18 @@ vi.mock('../../shared/db/prisma.js', () => {
     captureCardRule: cardRuleOps,
     account: {
       count: vi.fn(async ({ where }: { where: Row }) => store.accounts.filter((a) => matches(a, where)).length),
-      // the bank guess of the suggestion reads the active accounts; these tests set their accounts by rule
-      findMany: vi.fn(async () => []),
+      // the bank guess of the suggestion reads the active accounts; these tests set their accounts by rule. The bill
+      // tests list theirs in `listedAccounts` (empty by default, so the bank guess stays out of the other tests).
+      findMany: vi.fn(async ({ where }: { where: { householdId: string } }) => store.listedAccounts.filter((a) => a.householdId === where.householdId)),
     },
     transaction: {
       findFirst: vi.fn(async ({ where }: { where: Row }) => store.transactions.find((t) => matches(t, where)) ?? null),
       // Only the household and the type are honoured; the hint itself must cope with any order and any category.
-      findMany: vi.fn(async ({ where, select }: { where: { householdId: string; type?: { in: string[] } }; select?: Record<string, boolean> }) =>
-        where.type
-          ? store.history.filter((t) => t.householdId === where.householdId && where.type!.in.includes(t.type as string)).map((t) => pick(t, select))
+      findMany: vi.fn(async ({ where, select }: { where: { householdId: string; type?: { in: string[] } | string; recurringTransactionId?: unknown }; select?: Record<string, boolean> }) =>
+        where.recurringTransactionId
+          ? store.occurrences.filter((t) => t.householdId === where.householdId)
+          : typeof where.type === 'object'
+          ? store.history.filter((t) => t.householdId === where.householdId && (where.type as { in: string[] }).in.includes(t.type as string)).map((t) => pick(t, select))
           : store.invoicePayments.filter((t) => t.householdId === where.householdId).map((t) => pick(t, select))),
     },
     recurringTransaction: {
@@ -155,6 +161,7 @@ vi.mock('../../shared/db/prisma.js', () => {
   prismaMock.current = prisma;
   return { prisma };
 });
+vi.mock('../dashboard/cash-flow.loader.js', () => ({ recurrenceEvents: vi.fn(async () => store.events) }));
 vi.mock('../households/households.service.js', () => ({
   getOrCreatePersonalHousehold: vi.fn(async () => store.personalHousehold),
 }));
@@ -252,6 +259,9 @@ beforeEach(() => {
   store.transactions = [];
   store.history = [];
   store.invoicePayments = [];
+  store.occurrences = [];
+  store.events = [];
+  store.listedAccounts = [];
   store.recurrences = [];
   store.customCategories = [];
   store.members.clear();
@@ -333,7 +343,7 @@ describe('GET /captures', () => {
     const body = res.json();
     expect(body.data.map((c: { id: string }) => c.id)).toEqual([capId(3), capId(2), capId(1)]);
     expect(body.pagination).toEqual({ nextCursor: null, hasMore: false });
-    expect(Object.keys(body.data[0]).sort()).toEqual(['id', 'mayBeInvoicePayment', 'package', 'parsed', 'postedAt', 'status', 'suggestion', 'text', 'title', 'transactionId', 'transferPair']);
+    expect(Object.keys(body.data[0]).sort()).toEqual(['id', 'mayPayBills', 'package', 'parsed', 'postedAt', 'status', 'suggestion', 'text', 'title', 'transactionId', 'transferPair']);
     expect(res.body).not.toContain('dedupKey');
     expect(res.body).not.toContain(OTHER_HOUSEHOLD_ID);
   });
@@ -347,8 +357,33 @@ describe('GET /captures', () => {
     addCapture(2, { parsed: { kind: 'PIX_OUT', type: 'EXPENSE', amountCents: 2600, amount: 26 } });
     addCapture(3, { parsed: { kind: 'CARD_PURCHASE', type: 'EXPENSE', amountCents: 2500, amount: 25 } });
     const { data } = (await get('/captures')).json();
-    const flag = Object.fromEntries(data.map((c: { id: string; mayBeInvoicePayment: boolean }) => [c.id, c.mayBeInvoicePayment]));
+    const flag = Object.fromEntries(data.map((c: { id: string; mayPayBills: boolean }) => [c.id, c.mayPayBills]));
     expect(flag).toEqual({ [capId(1)]: true, [capId(2)]: false, [capId(3)]: false });
+  });
+
+  it('when the bills cannot be read, an outflow is marked anyway (one tap must not risk a second expense)', async () => {
+    store.listedAccounts = [{ id: ACCOUNT_ID, householdId: PERSONAL_ID, isActive: true, type: 'CHECKING', name: 'Conta Teste' }];
+    const { recurrenceEvents } = await import('../dashboard/cash-flow.loader.js');
+    vi.mocked(recurrenceEvents).mockRejectedValueOnce(new Error('database down'));
+    addCapture(1, { parsed: { kind: 'PIX_OUT', type: 'EXPENSE', amountCents: 98000, amount: 980 } });
+    const res = await get('/captures');
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data[0].mayPayBills).toBe(true);
+  });
+
+  it('marks an outflow whose value is the sum of bills of the month (two recurrences paid by one boleto)', async () => {
+    store.listedAccounts = [{ id: ACCOUNT_ID, householdId: PERSONAL_ID, isActive: true, type: 'CHECKING', name: 'Conta Teste' }];
+    store.events = [
+      { source: 'recurrence', sourceId: 'rec-condo', date: '2026-11-10', description: 'Condomínio', amountCents: -80000, accountId: ACCOUNT_ID },
+      { source: 'recurrence', sourceId: 'rec-extra', date: '2026-11-10', description: 'Taxa extra', amountCents: -18000, accountId: ACCOUNT_ID },
+    ];
+    store.occurrences = [{ id: 'occ-1', householdId: PERSONAL_ID, type: 'EXPENSE', amount: { toNumber: () => 45 }, date: new Date(Date.UTC(2026, 10, 9)), paid: true, accountId: ACCOUNT_ID, recurringTransactionId: 'rec-gym', description: 'Academia' }];
+    addCapture(1, { parsed: { kind: 'PIX_OUT', type: 'EXPENSE', amountCents: 98000, amount: 980 } });
+    addCapture(2, { parsed: { kind: 'PIX_OUT', type: 'EXPENSE', amountCents: 4500, amount: 45 } });
+    addCapture(3, { parsed: { kind: 'PIX_OUT', type: 'EXPENSE', amountCents: 97000, amount: 970 } });
+    const { data } = (await get('/captures')).json();
+    const flag = Object.fromEntries(data.map((c: { id: string; mayPayBills: boolean }) => [c.id, c.mayPayBills]));
+    expect(flag).toEqual({ [capId(1)]: true, [capId(2)]: true, [capId(3)]: false });
   });
 
   it('puts the posted instant in the suggestion and leaves the other fields null while there is no parser', async () => {

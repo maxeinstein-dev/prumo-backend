@@ -124,14 +124,14 @@ vi.mock('../../shared/config/firebase.js', () => ({
   getFirebaseAuth: () => ({ verifyIdToken: vi.fn().mockRejectedValue(new Error('not a Firebase token')) }),
 }));
 
-// The invoice payment routes only delegate: their service has its own tests (captures.confirm-invoice-payment.test.ts).
-const invoicePayment = vi.hoisted(() => ({
-  options: vi.fn(async () => ({ eligible: true, day: '2026-12-02', amount: 10, existing: [], invoices: [], suggestion: null })),
-  confirm: vi.fn(async () => ({ created: true, capture: { id: 'c', status: 'CONFIRMED', transactionId: 't' }, transaction: { id: 't' } })),
+// The payment routes only delegate: their service has its own tests (captures.confirm-payment.test.ts).
+const capturePayment = vi.hoisted(() => ({
+  options: vi.fn(async () => ({ eligible: true, day: '2026-12-02', amount: 10, candidates: [], suggestion: null })),
+  confirm: vi.fn(async () => ({ created: true, capture: { id: 'c', status: 'CONFIRMED', transactionId: 't' }, transactionIds: ['t'], transaction: { id: 't' } })),
 }));
-vi.mock('./captures.invoice-payment.js', () => ({
-  invoicePaymentOptions: invoicePayment.options,
-  confirmInvoicePaymentCapture: invoicePayment.confirm,
+vi.mock('./captures.payment.js', () => ({
+  capturePaymentOptions: capturePayment.options,
+  confirmCapturePayment: capturePayment.confirm,
 }));
 
 const { deviceRoutes } = await import('../devices/index.js');
@@ -713,44 +713,45 @@ describe('POST /captures: Gmail senders and duplicate e-mails', () => {
   });
 });
 
-describe('invoice payment of a capture (user JWT)', () => {
+describe('payment of bills by a capture (user JWT)', () => {
   const CAPTURE_ID = '9e8d7c6b-5a49-4382-9716-0f1e2d3c4b5a';
-  const CARD_ID = 'ab1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
+  const RECURRING_ID = 'ab1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
   const BANK_ID = 'bc2d3e4f-5a6b-4c7d-9e8f-0a1b2c3d4e5f';
   const PAYMENT_ID = 'cd3e4f5a-6b7c-4d8e-8f9a-1b2c3d4e5f60';
+  const url = (path: string, query = '') => `/captures/${CAPTURE_ID}/${path}${query}`;
 
-  it('GET /captures/:id/invoice-payment-options answers the options of the personal household', async () => {
-    const res = await app.inject({ method: 'GET', url: `/captures/${CAPTURE_ID}/invoice-payment-options`, headers: userJwt() });
+  it('GET /captures/:id/payment-options answers the options of the personal household', async () => {
+    const res = await app.inject({ method: 'GET', url: url('payment-options'), headers: userJwt() });
     expect(res.statusCode).toBe(200);
     expect(res.json().data).toMatchObject({ eligible: true, day: '2026-12-02' });
-    expect(invoicePayment.options).toHaveBeenCalledWith(PERSONAL_ID, CAPTURE_ID);
+    expect(capturePayment.options).toHaveBeenCalledWith(PERSONAL_ID, CAPTURE_ID);
   });
 
   it('GET options of a household the caller is not a member of is a 403', async () => {
-    const res = await app.inject({ method: 'GET', url: `/captures/${CAPTURE_ID}/invoice-payment-options?householdId=dd1f4c74-2b2a-4c5a-8c7b-8f8c3d4e5f60`, headers: userJwt() });
+    const res = await app.inject({ method: 'GET', url: url('payment-options', '?householdId=dd1f4c74-2b2a-4c5a-8c7b-8f8c3d4e5f60'), headers: userJwt() });
     expect(res.statusCode).toBe(403);
-    expect(invoicePayment.options).not.toHaveBeenCalled();
+    expect(capturePayment.options).not.toHaveBeenCalled();
   });
 
-  it('POST /captures/:id/confirm-invoice-payment pays (201) or matches (200)', async () => {
+  it('POST /captures/:id/confirm-payment writes (201) or only links rows already paid (200)', async () => {
     const pay = await app.inject({
-      method: 'POST', url: `/captures/${CAPTURE_ID}/confirm-invoice-payment`, headers: userJwt(),
-      payload: { mode: 'pay', cardAccountId: CARD_ID, month: '2026-12', sourceAccountId: BANK_ID, amount: 10, date: '2026-12-02' },
+      method: 'POST', url: url('confirm-payment'), headers: userJwt(),
+      payload: { sourceAccountId: BANK_ID, date: '2026-12-02', items: [{ kind: 'recurrence', recurringId: RECURRING_ID, amount: 10 }] },
     });
     expect(pay.statusCode).toBe(201);
-    expect(invoicePayment.confirm).toHaveBeenCalledWith({ householdId: PERSONAL_ID, userId: USER_ID }, CAPTURE_ID, expect.objectContaining({ mode: 'pay', cardAccountId: CARD_ID }));
+    expect(capturePayment.confirm).toHaveBeenCalledWith({ householdId: PERSONAL_ID, userId: USER_ID }, CAPTURE_ID, expect.objectContaining({ items: [expect.objectContaining({ kind: 'recurrence' })] }));
 
-    invoicePayment.confirm.mockResolvedValueOnce({ created: false, matched: true, capture: { id: 'c', status: 'CONFIRMED', transactionId: PAYMENT_ID }, transaction: { id: PAYMENT_ID } } as never);
-    const match = await app.inject({ method: 'POST', url: `/captures/${CAPTURE_ID}/confirm-invoice-payment`, headers: userJwt(), payload: { mode: 'match', transactionId: PAYMENT_ID } });
-    expect(match.statusCode).toBe(200);
-    expect(match.json().data).toMatchObject({ matched: true, capture: { transactionId: PAYMENT_ID } });
+    capturePayment.confirm.mockResolvedValueOnce({ created: false, capture: { id: 'c', status: 'CONFIRMED', transactionId: PAYMENT_ID }, transactionIds: [PAYMENT_ID], transaction: { id: PAYMENT_ID } } as never);
+    const link = await app.inject({ method: 'POST', url: url('confirm-payment'), headers: userJwt(), payload: { date: '2026-12-02', items: [{ kind: 'existing', transactionId: PAYMENT_ID }] } });
+    expect(link.statusCode).toBe(200);
+    expect(link.json().data).toMatchObject({ transactionIds: [PAYMENT_ID] });
   });
 
-  it('refuses a body without a mode (400) and a VIEWER (403)', async () => {
-    expect((await app.inject({ method: 'POST', url: `/captures/${CAPTURE_ID}/confirm-invoice-payment`, headers: userJwt(), payload: { transactionId: PAYMENT_ID } })).statusCode).toBe(400);
+  it('refuses a body without items (400) and a VIEWER (403)', async () => {
+    expect((await app.inject({ method: 'POST', url: url('confirm-payment'), headers: userJwt(), payload: { date: '2026-12-02', items: [] } })).statusCode).toBe(400);
     store.members.set(`${SHARED_ID}:${USER_ID}`, 'VIEWER');
-    const viewer = await app.inject({ method: 'POST', url: `/captures/${CAPTURE_ID}/confirm-invoice-payment?householdId=${SHARED_ID}`, headers: userJwt(), payload: { mode: 'match', transactionId: PAYMENT_ID } });
+    const viewer = await app.inject({ method: 'POST', url: url('confirm-payment', `?householdId=${SHARED_ID}`), headers: userJwt(), payload: { date: '2026-12-02', items: [{ kind: 'existing', transactionId: PAYMENT_ID }] } });
     expect(viewer.statusCode).toBe(403);
-    expect(invoicePayment.confirm).not.toHaveBeenCalled();
+    expect(capturePayment.confirm).not.toHaveBeenCalled();
   });
 });

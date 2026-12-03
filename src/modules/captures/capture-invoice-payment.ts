@@ -55,18 +55,3 @@ export function matchingPayments<P extends PaymentCandidate>(cents: number, day:
     .filter((p) => p.amountCents === cents && gap(p) <= INVOICE_PAYMENT_MATCH_DAYS * DAY_MS)
     .sort((a, b) => gap(a) - gap(b) || a.id.localeCompare(b.id));
 }
-
-export type InvoicePaymentSuggestion =
-  | { kind: 'existing'; transactionId: string; cardAccountId: string; month: string }
-  | { kind: 'open'; cardAccountId: string; month: string };
-
-/** A payment already written wins (match, nothing new); else an open invoice whose remaining value is the capture's. */
-export function pickInvoicePaymentSuggestion(
-  existing: readonly { transactionId: string; cardAccountId: string; month: string }[],
-  invoices: readonly { cardAccountId: string; month: string; matchesAmount: boolean }[],
-): InvoicePaymentSuggestion | null {
-  const written = existing[0];
-  if (written) return { kind: 'existing', transactionId: written.transactionId, cardAccountId: written.cardAccountId, month: written.month };
-  const open = invoices.find((i) => i.matchesAmount);
-  return open ? { kind: 'open', cardAccountId: open.cardAccountId, month: open.month } : null;
-}

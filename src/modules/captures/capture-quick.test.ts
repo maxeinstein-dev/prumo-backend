@@ -76,7 +76,7 @@ describe('quickConfirmBody', () => {
     expect(quickConfirmBody(suggestion({ date: 'not a date' }), plain)).toEqual({ ok: false, reason: 'incomplete' });
   });
 
-  it('an outflow with the value of an invoice payment already written needs the screen (it may be that payment)', () => {
-    expect(quickConfirmBody(suggestion(), { kind: 'PIX_OUT', transferPair: false, invoicePayment: true })).toEqual({ ok: false, reason: 'invoice-payment' });
+  it('an outflow whose value matches bills of the month needs the screen (it may be their payment)', () => {
+    expect(quickConfirmBody(suggestion(), { kind: 'PIX_OUT', transferPair: false, billPayment: true })).toEqual({ ok: false, reason: 'bill-payment' });
   });
 });

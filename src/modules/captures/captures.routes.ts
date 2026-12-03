@@ -12,7 +12,7 @@ import {
   captureActionQuerySchema,
   captureIdParamSchema,
   confirmCaptureSchema,
-  confirmInvoicePaymentSchema,
+  confirmCapturePaymentSchema,
   confirmInvestmentCaptureSchema,
   listStudyQuerySchema,
   confirmTransferSchema,
@@ -25,7 +25,7 @@ import {
 } from './captures.schema.js';
 import * as capturesService from './captures.service.js';
 import * as xp from './captures.xp.js';
-import * as invoicePayment from './captures.invoice-payment.js';
+import * as capturePayment from './captures.payment.js';
 
 // A device posts in small bursts, so 120 requests a minute is far above real use and still bounds a leaked token.
 // Keyed by the token hash (not the token) so every device has its own budget behind the same NAT/proxy; without a
@@ -310,12 +310,12 @@ export async function captureRoutes(app: FastifyInstance) {
     return reply.status(result.created ? 201 : 200).send({ success: true, data: result });
   });
 
-  /** GET /captures/:id/invoice-payment-options : what the confirmation offers when the capture pays a card invoice. */
-  app.get('/:id/invoice-payment-options', {
+  /** GET /captures/:id/payment-options : the bills the capture may have paid (invoices, recurrences, rows already paid). */
+  app.get('/:id/payment-options', {
     ...jwt,
     schema: {
       ...jwtRoute,
-      description: 'The options to confirm a capture as the payment of a card invoice (member): the invoice payments already written with the same value near its day (not yet taken by another capture), the invoices of the cards around that day with what is still owed, and the suggested one. Read-only. A capture that cannot be a payment (a card purchase, an income, no value) answers eligible: false.',
+      description: 'The bills a capture may be the payment of (member): open card invoices around its day, occurrences of recurrences (pending, not generated yet, or already paid near the day) and invoice payments already written with its value, none of them taken by another capture; plus the combination whose values add up to the debit, as a suggestion. Read-only. A capture that cannot pay bills (a card purchase, an income, no value) answers eligible: false.',
       response: { 200: objectResponse },
     },
   }, async (request, reply) => {
@@ -323,28 +323,28 @@ export async function captureRoutes(app: FastifyInstance) {
     const query = captureActionQuerySchema.parse(request.query);
     const householdId = await resolveHousehold(request, query.householdId);
     await requireHouseholdMember(request, householdId);
-    const data = await invoicePayment.invoicePaymentOptions(householdId, id);
+    const data = await capturePayment.capturePaymentOptions(householdId, id);
     return reply.send({ success: true, data });
   });
 
-  /** POST /captures/:id/confirm-invoice-payment : the capture is the payment of an invoice (written now, or matched). */
-  app.post('/:id/confirm-invoice-payment', {
+  /** POST /captures/:id/confirm-payment : the capture is the debit that paid these bills; it writes no expense of its own. */
+  app.post('/:id/confirm-payment', {
     ...jwt,
     schema: {
       ...jwtRoute,
-      description: 'Confirm a PENDING capture as the payment of a card invoice (EDITOR+). mode "pay" writes the payment as "Pagar fatura" does, with the capture reference (201); mode "match" confirms the capture with the invoice payment already written, of the same value, creating nothing (200). Idempotent: an already confirmed capture answers 200 with its transaction. A card purchase or an income is a 400.',
+      description: 'Confirm a PENDING capture as the payment of one or more bills (EDITOR+): pay a card invoice, mark a pending occurrence of a recurrence paid, pay the next occurrence of a recurrence ahead, or link a row already paid. The items must add up to the captured value (400 otherwise). The capture is linked to every row; a row paid by another capture is a 409. 201 when something was written, 200 when it only linked rows already paid or the capture was already confirmed.',
       response: { 200: objectResponse, 201: objectResponse },
     },
   }, async (request, reply) => {
     const { id } = captureIdParamSchema.parse(request.params);
     const query = captureActionQuerySchema.parse(request.query);
-    const input = confirmInvoicePaymentSchema.parse(request.body);
+    const input = confirmCapturePaymentSchema.parse(request.body);
     const authUser = getAuthUser(request);
     const user = await getUserByFirebaseUid(authUser.uid, authUser.email);
     const householdId = await resolveHousehold(request, query.householdId);
     await requireEditor(request, householdId);
 
-    const result = await invoicePayment.confirmInvoicePaymentCapture({ householdId, userId: user.id }, id, input);
+    const result = await capturePayment.confirmCapturePayment({ householdId, userId: user.id }, id, input);
     return reply.status(result.created ? 201 : 200).send({ success: true, data: result });
   });
 

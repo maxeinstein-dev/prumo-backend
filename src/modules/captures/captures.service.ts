@@ -19,8 +19,7 @@ import { isXpKind } from './capture-xp.js';
 import { loadInvestmentHints, type InvestmentHint } from './captures.xp.js';
 import { TRANSFER_WINDOW_MS, isTransferIn, isTransferOut, ownTransferPairs } from './capture-transfer.js';
 import { effectiveAccountRules } from './capture-bank-accounts.js';
-import { canBeInvoicePayment } from './capture-invoice-payment.js';
-import { findWrittenInvoicePayments } from './capture-invoice-payment.query.js';
+import { capturesThatMayPayBills } from './capture-payment.query.js';
 
 /**
  * A notice is dismissed (decided 13/11/2026; "restore" brings it back); anything else waits for the user. XP (P21 L6): a
@@ -234,11 +233,11 @@ function toCaptureDto(
   hints?: CategoryHints,
   transferPair: TransferPairDto | null = null,
   investment?: InvestmentHint,
-  mayBeInvoicePayment = false,
+  mayPayBills = false,
 ) {
   // Explicit fields: the rows of the transition routes also carry the dedupKey, which is not part of the API.
   const { id, package: pkg, title, text, postedAt, status, parsed, transactionId } = row;
-  return { id, package: pkg, title, text, postedAt, status, parsed, transactionId, suggestion: { ...buildSuggestion(row, rules, cardRules, hints), ...(investment ? { investment } : {}) }, transferPair, mayBeInvoicePayment };
+  return { id, package: pkg, title, text, postedAt, status, parsed, transactionId, suggestion: { ...buildSuggestion(row, rules, cardRules, hints), ...(investment ? { investment } : {}) }, transferPair, mayPayBills };
 }
 
 /**
@@ -334,16 +333,16 @@ export async function listCaptures(householdId: string, query: { status: Capture
     prisma.captureCardRule.findMany({ where: { householdId }, select: { package: true, cardLast4: true, accountId: true } }),
   ]);
   const page = createPaginatedResponse(rows, query.limit);
-  const [hints, pairs, investments, invoicePayments] = await Promise.all([
+  const [hints, pairs, investments, bills] = await Promise.all([
     loadCategoryHints(householdId, page.data),
     loadTransferPairs(householdId, page.data, rules, cardRules),
     loadInvestmentHints(householdId, page.data),
     // Only PENDING captures can still be confirmed: the others need no hint (nor its queries)
-    query.status === 'PENDING' ? capturesWithWrittenInvoicePayment(householdId, page.data) : Promise.resolve(new Set<string>()),
+    query.status === 'PENDING' ? capturesThatMayPayBills(householdId, page.data) : Promise.resolve(new Set<string>()),
   ]);
   return {
     data: page.data.map((row) =>
-      toCaptureDto(row, rules, cardRules, hints, pairs.get(row.id) ?? null, investments.get(row.id), invoicePayments.has(row.id))),
+      toCaptureDto(row, rules, cardRules, hints, pairs.get(row.id) ?? null, investments.get(row.id), bills.has(row.id))),
     pagination: page.pagination,
   };
 }
@@ -572,7 +571,7 @@ async function confirmInInstallments(
 }
 
 /** The loser of a confirm race (or a retry after a crash): converge on the transaction that owns the reference. */
-export async function resolveSourceRefConflict(householdId: string, captureId: string, sourceRef: string, original: unknown): Promise<ConfirmResult> {
+async function resolveSourceRefConflict(householdId: string, captureId: string, sourceRef: string, original: unknown): Promise<ConfirmResult> {
   const owner = await prisma.transaction.findFirst({ where: { householdId, sourceRef }, select: { id: true } });
   if (!owner) throw original; // the unique violation was about something else
   const current = await prisma.capturedNotification.findFirst({ where: { id: captureId, householdId }, select: { status: true, transactionId: true } });
@@ -821,7 +820,7 @@ const QUICK_REFUSAL_CODES: Record<QuickRefusal, string> = {
   'own-transfer': 'CAPTURE_OWN_TRANSFER',
   investment: 'CAPTURE_INVESTMENT',
   'over-limit': 'CAPTURE_OVER_LIMIT',
-  'invoice-payment': 'CAPTURE_INVOICE_PAYMENT',
+  'bill-payment': 'CAPTURE_BILL_PAYMENT',
 };
 
 /** 409: the capture cannot be confirmed from the notice; the phone offers "Completar" (the capture box) instead. */
@@ -852,10 +851,10 @@ async function quickBodies(
     loadSuggestionRules(householdId),
     prisma.captureCardRule.findMany({ where: { householdId }, select: { package: true, cardLast4: true, accountId: true } }),
   ]);
-  const [hints, pairs, invoicePayments] = await Promise.all([
+  const [hints, pairs, bills] = await Promise.all([
     loadCategoryHints(householdId, rows),
     loadTransferPairs(householdId, rows, rules, cardRules),
-    capturesWithWrittenInvoicePayment(householdId, rows),
+    capturesThatMayPayBills(householdId, rows),
   ]);
   return new Map(
     rows.map((row) => [
@@ -863,21 +862,10 @@ async function quickBodies(
       quickConfirmBody(buildSuggestion(row, rules, cardRules, hints), {
         kind: parsedKind(row.parsed),
         transferPair: pairs.has(row.id),
-        invoicePayment: invoicePayments.has(row.id),
+        billPayment: bills.has(row.id),
       }),
     ]),
   );
-}
-
-/** The captures that may be an invoice payment already written (same value, near day): one tap must not add an expense. */
-async function capturesWithWrittenInvoicePayment(householdId: string, rows: readonly CaptureRow[]): Promise<Set<string>> {
-  const found = new Set<string>();
-  for (const row of rows) {
-    const reading = readingOf(row.parsed);
-    if (!reading || !canBeInvoicePayment(row.parsed)) continue;
-    if ((await findWrittenInvoicePayments(householdId, reading.cents, row.postedAt)).length > 0) found.add(row.id);
-  }
-  return found;
 }
 
 /** The dedup keys, among `dedupKeys`, of PENDING captures one tap can confirm (the notice then offers "Confirmar"). */

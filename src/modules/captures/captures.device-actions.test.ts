@@ -19,6 +19,8 @@ const store = vi.hoisted(() => ({
   transactions: [] as Row[],
   history: [] as Row[], // past transactions read for the category hint
   invoicePayments: [] as Row[], // invoice payments already written (the query without a type filter)
+  occurrences: [] as Row[], // occurrences of recurrences (the query on recurringTransactionId)
+  events: [] as Row[], // occurrences not generated yet (cash-flow recurrenceEvents)
   recurrences: [] as Row[],
   customCategories: [] as Row[],
   members: new Map<string, string>(), // `${householdId}:${userId}` -> role
@@ -131,9 +133,11 @@ vi.mock('../../shared/db/prisma.js', () => {
     transaction: {
       findFirst: vi.fn(async ({ where }: { where: Row }) => store.transactions.find((t) => matches(t, where)) ?? null),
       // Only the household and the type are honoured; the hint itself must cope with any order and any category.
-      findMany: vi.fn(async ({ where, select }: { where: { householdId: string; type?: { in: string[] } }; select?: Record<string, boolean> }) =>
-        where.type
-          ? store.history.filter((t) => t.householdId === where.householdId && where.type!.in.includes(t.type as string)).map((t) => pick(t, select))
+      findMany: vi.fn(async ({ where, select }: { where: { householdId: string; type?: { in: string[] } | string; recurringTransactionId?: unknown }; select?: Record<string, boolean> }) =>
+        where.recurringTransactionId
+          ? store.occurrences.filter((t) => t.householdId === where.householdId)
+          : typeof where.type === 'object'
+          ? store.history.filter((t) => t.householdId === where.householdId && (where.type as { in: string[] }).in.includes(t.type as string)).map((t) => pick(t, select))
           : store.invoicePayments.filter((t) => t.householdId === where.householdId).map((t) => pick(t, select))),
     },
     recurringTransaction: {
@@ -161,6 +165,7 @@ vi.mock('../../shared/db/prisma.js', () => {
   prismaMock.current = prisma;
   return { prisma };
 });
+vi.mock('../dashboard/cash-flow.loader.js', () => ({ recurrenceEvents: vi.fn(async () => store.events) }));
 vi.mock('../households/households.service.js', () => ({
   getOrCreatePersonalHousehold: vi.fn(async () => store.personalHousehold),
 }));
@@ -258,6 +263,8 @@ beforeEach(() => {
   store.transactions = [];
   store.history = [];
   store.invoicePayments = [];
+  store.occurrences = [];
+  store.events = [];
   store.recurrences = [];
   store.customCategories = [];
   store.members.clear();
@@ -366,7 +373,7 @@ describe('POST /captures/device/confirm', () => {
     expect(store.createCalls).toBe(0);
   });
 
-  it('answers 409 "invoice payment" for an outflow with the value of an invoice payment already written, and creates nothing', async () => {
+  it('answers 409 "bill payment" for an outflow with the value of an invoice payment already written, and creates nothing', async () => {
     store.rules.push({ householdId: PERSONAL_ID, package: PKG, kind: 'PIX_OUT', accountId: ACCOUNT_ID });
     store.history.push({ householdId: PERSONAL_ID, type: 'EXPENSE', description: 'BANCO EMISSOR EXEMPLO', categoryName: 'OTHER_EXPENSES', date: new Date(Date.UTC(2026, 9, 1)), createdAt: new Date(Date.UTC(2026, 9, 1)) });
     store.invoicePayments.push({
@@ -379,10 +386,15 @@ describe('POST /captures/device/confirm', () => {
     });
     const res = await deviceConfirm(cap.dedupKey, device());
     expect(res.statusCode).toBe(409);
-    expect(res.json().error).toMatchObject({ code: 'CAPTURE_INVOICE_PAYMENT' });
+    expect(res.json().error).toMatchObject({ code: 'CAPTURE_BILL_PAYMENT' });
     expect(store.createCalls).toBe(0);
 
-    store.invoicePayments = []; // without the written payment the same outflow is confirmed in one tap
+    store.invoicePayments = [];
+    // nor when an occurrence of a recurrence (pending, or already paid in the app) has the same value
+    store.occurrences = [{ id: 'occ-1', householdId: PERSONAL_ID, type: 'EXPENSE', amount: { toNumber: () => 25 }, date: new Date(Date.UTC(2026, 10, 9)), paid: false, accountId: ACCOUNT_ID, recurringTransactionId: 'rec-1', description: 'Conta de luz' }];
+    expect((await deviceConfirm(cap.dedupKey, device())).json().error).toMatchObject({ code: 'CAPTURE_BILL_PAYMENT' });
+
+    store.occurrences = []; // with no bill of that value the same outflow is confirmed in one tap
     expect((await deviceConfirm(cap.dedupKey, device())).statusCode).toBe(201);
   });
 

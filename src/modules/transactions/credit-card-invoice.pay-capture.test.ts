@@ -2,8 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountType } from '../../shared/enums/index.js';
 
 // A captured notification confirmed as the payment of an invoice goes through payCreditCardInvoice: the payment carries
-// the capture's source reference (the unique dedup of a confirm) and the capture is claimed in the same database
-// transaction. Invented data only.
+// a reference of the capture (unique per household: a retried confirm cannot write it twice). Invented data only.
 const decimal = (value: number) => ({ toNumber: () => value });
 const CARD = { id: '22222222-2222-4222-8222-222222222222', householdId: 'house-1', type: AccountType.CREDIT, isActive: true, closingDay: 10, dueDay: 25, balance: decimal(0) };
 const SOURCE = { id: 'bank-1', householdId: 'house-1', type: AccountType.CHECKING, isActive: true, balance: decimal(1000) };
@@ -48,16 +47,10 @@ beforeEach(() => {
 });
 
 describe('payCreditCardInvoice for a captured notification', () => {
-  it('writes the capture reference on the payment and runs the hook in the same database transaction', async () => {
-    const hook = vi.fn(async () => {});
-    const result = await payCreditCardInvoice(input, { sourceRef: 'notif:abc', inTransaction: hook });
-    expect(created.rows[0]).toMatchObject({ sourceRef: 'notif:abc', invoicePaymentAccountId: CARD.id, invoicePaymentMonth: '2026-12' });
-    expect(hook).toHaveBeenCalledWith(tx, expect.objectContaining({ id: 'pay-new' }));
+  it('writes the capture reference on the payment, with the same link as "Pagar fatura"', async () => {
+    const result = await payCreditCardInvoice(input, { sourceRef: 'notif:abc:p0' });
+    expect(created.rows[0]).toMatchObject({ sourceRef: 'notif:abc:p0', invoicePaymentAccountId: CARD.id, invoicePaymentMonth: '2026-12' });
     expect(result.paymentTransaction.id).toBe('pay-new');
-  });
-
-  it('a failing hook fails the whole payment', async () => {
-    await expect(payCreditCardInvoice(input, { inTransaction: async () => { throw new Error('no longer pending'); } })).rejects.toThrow('no longer pending');
   });
 
   it('without options the payment is written as before (no reference)', async () => {

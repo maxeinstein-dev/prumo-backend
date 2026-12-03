@@ -4,7 +4,6 @@ import {
   canBeInvoicePayment,
   invoiceMonthsAround,
   matchingPayments,
-  pickInvoicePaymentSuggestion,
 } from './capture-invoice-payment.js';
 
 // A bank notification of the debit of a card invoice payment must not become a second expense next to the payment the
@@ -50,22 +49,5 @@ describe('matchingPayments', () => {
   it(`the window is ${INVOICE_PAYMENT_MATCH_DAYS} days on each side`, () => {
     const edge = matchingPayments(100, '2026-12-10', [pay('in', 100, `2026-12-${String(10 + INVOICE_PAYMENT_MATCH_DAYS)}`), pay('out', 100, `2026-12-${String(11 + INVOICE_PAYMENT_MATCH_DAYS)}`)]);
     expect(edge.map((p) => p.id)).toEqual(['in']);
-  });
-});
-
-describe('pickInvoicePaymentSuggestion', () => {
-  const existing = { transactionId: 'tx-1', cardAccountId: 'card-1', month: '2026-12' };
-  const open = (cardAccountId: string, month: string, matchesAmount: boolean) => ({ cardAccountId, month, matchesAmount });
-
-  it('a payment already written wins: the capture is matched to it and nothing new is created', () => {
-    expect(pickInvoicePaymentSuggestion([existing], [open('card-2', '2026-12', true)])).toEqual({ kind: 'existing', transactionId: 'tx-1', cardAccountId: 'card-1', month: '2026-12' });
-  });
-
-  it('without one, an open invoice whose remaining value is the captured value', () => {
-    expect(pickInvoicePaymentSuggestion([], [open('card-1', '2026-11', false), open('card-2', '2026-12', true)])).toEqual({ kind: 'open', cardAccountId: 'card-2', month: '2026-12' });
-  });
-
-  it('no suggestion when nothing has the value', () => {
-    expect(pickInvoicePaymentSuggestion([], [open('card-1', '2026-12', false)])).toBeNull();
   });
 });

@@ -348,10 +348,8 @@ export async function calculateCreditCardInvoice(
 
 /** What a caller other than the "Pagar fatura" button adds to a payment (a captured notification confirmed as one). */
 export interface PayInvoiceOptions {
-  /** Stored on the payment: the capture's `notif:<dedupKey>`, unique per household, so two confirms write one payment. */
+  /** Stored on the payment: a reference of the capture, unique per household, so a retried confirm writes one payment. */
   sourceRef?: string;
-  /** Runs in the same database transaction, after the payment row is written: a throw rolls the whole payment back. */
-  inTransaction?: (tx: Prisma.TransactionClient, payment: { id: string }) => Promise<void>;
 }
 
 /**
@@ -582,8 +580,6 @@ export async function payCreditCardInvoice(input: PayInvoiceInput, options: PayI
     
     // Recalculate credit card limit after payment
     await recalculateCreditCardLimit(tx, accountId);
-
-    if (options.inTransaction) await options.inTransaction(tx, paymentTransaction);
 
     // 8. Mark credit card transactions in the month as paid
     // Only unpaid transactions that are part of the invoice
