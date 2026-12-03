@@ -9,6 +9,7 @@ import { budgetStatusOf } from '../budgets/budget-status.js';
 import { pickEffectiveBudgets } from '../budgets/budget-effective.js';
 import { effectiveLimit } from '../budgets/budget-income-share.js';
 import { loadIncomeBasesFor } from '../budgets/income-base.loader.js';
+import { isInvoicePayment } from '../transactions/invoice-payment-link.js';
 import { NOT_INVOICE_PAYMENT, expenseDelta, incomeDelta, isInvestmentContribution, isRefundRow } from '../budgets/budget-spending.js';
 import type {
   DashboardOverviewQuery,
@@ -27,6 +28,9 @@ import type {
 /**
  * Get complete dashboard overview with all aggregated data
  */
+/** Accounts whose money is cash (the invoice of a card leaves one of them when it is paid). */
+const CASH_ACCOUNT_TYPES = ['CHECKING', 'SAVINGS', 'CASH'] as const;
+
 export async function getDashboardOverview(query: DashboardOverviewQuery): Promise<DashboardOverviewResponse> {
   const { householdId, month } = query;
   const { start: monthStart, end: monthEnd } = parseMonthFilter(month);
@@ -41,19 +45,19 @@ export async function getDashboardOverview(query: DashboardOverviewQuery): Promi
   // card invoice does not count (the purchases already did). So no account is left out here.
   // Fetch all data in parallel
   const [
-    currentMonthTransactions,
+    monthRows,
     previousMonthTransactions,
     budgetRows,
     recurringTransactionsRaw,
     last12MonthsData,
     theirShares,
   ] = await Promise.all([
-    // Current month transactions
+    // Current month transactions, read once for both views of the month: the planning month (reference month when
+    // set, else the month of the date) and the days of the month (the cash view). They are told apart below.
     prisma.transaction.findMany({
       where: {
         householdId,
-        // Planning month: reference month when set, else the month of the date
-        AND: [effectiveMonthWhere(month), NOT_INVOICE_PAYMENT],
+        OR: [effectiveMonthWhere(month), { date: { gte: monthStart, lte: monthEnd } }],
       },
       include: {
         account: { select: { type: true } },
@@ -92,6 +96,13 @@ export async function getDashboardOverview(query: DashboardOverviewQuery): Promi
     loadTheirShares(prisma, householdId, { AND: [effectiveMonthWhere(month)] } as never),
   ]);
 
+  // Accrual: the planning month, without invoice payments (the purchases already counted)
+  const currentMonthTransactions = monthRows.filter((t) => effectiveMonth(t) === month && !isInvoicePayment(t));
+  // Cash: the days of the month in the cash accounts, invoice payments included (card purchases ride on the invoice)
+  const cashMonthTransactions = monthRows.filter(
+    (t) => t.date >= monthStart && t.date <= monthEnd && (CASH_ACCOUNT_TYPES as readonly string[]).includes(t.account?.type ?? ''),
+  );
+
   // Infer transaction type from category for recurring transactions
   const incomeCategories = getCategoriesByType(CategoryType.INCOME);
   // What each recurrence is expected to carry next month (its forecast strategy decides, not the stored amount)
@@ -107,6 +118,7 @@ export async function getDashboardOverview(query: DashboardOverviewQuery): Promi
 
   // Calculate summary
   const summary = calculateSummary(currentMonthTransactions);
+  const cashSummary = calculateSummary(cashMonthTransactions);
   const previousSummary = calculateSummary(previousMonthTransactions);
 
   // Calculate trend
@@ -150,6 +162,7 @@ export async function getDashboardOverview(query: DashboardOverviewQuery): Promi
 
   return {
     summary,
+    cashSummary,
     trend,
     forecast,
     categoryBreakdown,
