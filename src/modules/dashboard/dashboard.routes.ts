@@ -53,6 +53,14 @@ export async function dashboardRoutes(app: FastifyInstance) {
                     balance: { type: 'number' },
                   },
                 },
+                cashSummary: {
+                  type: 'object',
+                  properties: {
+                    totalIncome: { type: 'number' },
+                    totalExpense: { type: 'number' },
+                    balance: { type: 'number' },
+                  },
+                },
                 trend: {
                   type: 'object',
                   properties: {
