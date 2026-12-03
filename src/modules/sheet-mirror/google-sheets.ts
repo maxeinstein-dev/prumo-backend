@@ -98,21 +98,28 @@ function tabRange(tabName: string): string {
 }
 
 /**
- * Rewrites the whole mirror tab: creates it when missing, clears it, writes the rows as if typed (USER_ENTERED, so
- * "R$ 1.300,00" becomes a number in a spreadsheet set to Brazil). Only tabs ending in " (Prumo)" are ever touched; any
- * other name is refused before the first call.
+ * Rewrites the whole mirror tab and writes the rows as if typed (USER_ENTERED, so "R$ 1.300,00" becomes a number in a
+ * spreadsheet set to Brazil). With `templateTab` (the user's tab of the same month) and that tab present, the mirror is
+ * recreated as a copy of it, placed right after it, so it carries the user's formatting (colors, currency, widths,
+ * merges); its values are then cleared and replaced. The template is only the source of the copy: never deleted,
+ * cleared or written. Without the template the mirror is a plain tab. Only tabs ending in " (Prumo)" are ever deleted,
+ * cleared or written; any other name is refused before the first call.
  */
 export async function writeMirrorTab(input: {
   sheetId: string;
   tabName: string;
+  templateTab?: string;
   rows: string[][];
   token: string;
   fetch: FetchLike;
-}): Promise<{ created: boolean; rows: number }> {
-  const { sheetId, tabName, rows, token, fetch } = input;
+}): Promise<{ created: boolean; formattedFrom: string | null; rows: number }> {
+  const { sheetId, tabName, templateTab, rows, token, fetch } = input;
   const label = tabName.slice(0, -MAXFIN_MIRROR_TAB_SUFFIX.length);
   if (!tabName.endsWith(MAXFIN_MIRROR_TAB_SUFFIX) || !label || label.trim() !== label) {
     throw new SheetMirrorError(`Refused to write "${tabName}": only tabs named "MMM (Prumo)" are written`);
+  }
+  if (templateTab !== undefined && (!templateTab || templateTab.endsWith(MAXFIN_MIRROR_TAB_SUFFIX))) {
+    throw new SheetMirrorError(`Refused template "${templateTab}": the template must be the user's own month tab`);
   }
   const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
 
@@ -122,15 +129,30 @@ export async function writeMirrorTab(input: {
     return response.json();
   };
 
-  const meta = (await call('Reading the tabs', `${SHEETS_API}/${sheetId}?fields=sheets.properties.title`, 'GET')) as {
-    sheets?: Array<{ properties?: { title?: string } }>;
+  const meta = (await call('Reading the tabs', `${SHEETS_API}/${sheetId}?fields=sheets.properties(sheetId,title,index)`, 'GET')) as {
+    sheets?: Array<{ properties?: { sheetId?: number; title?: string; index?: number } }>;
   };
-  const exists = (meta.sheets ?? []).some((sheet) => sheet.properties?.title === tabName);
-  if (!exists) {
+  const tabs = (meta.sheets ?? []).map((sheet) => sheet.properties ?? {});
+  const mirror = tabs.find((tab) => tab.title === tabName);
+  const template = templateTab ? tabs.find((tab) => tab.title === templateTab) : undefined;
+
+  if (template && typeof template.sheetId === 'number') {
+    const requests: unknown[] = [];
+    let templateIndex = template.index ?? 0;
+    if (mirror && typeof mirror.sheetId === 'number') {
+      requests.push({ deleteSheet: { sheetId: mirror.sheetId } });
+      // The requests run in order: a mirror before the template moves it one place to the left.
+      if ((mirror.index ?? 0) < templateIndex) templateIndex -= 1;
+    }
+    requests.push({ duplicateSheet: { sourceSheetId: template.sheetId, insertSheetIndex: templateIndex + 1, newSheetName: tabName } });
+    await call('Copying the template tab', `${SHEETS_API}/${sheetId}:batchUpdate`, 'POST', { requests });
+  } else if (!mirror) {
     await call('Creating the tab', `${SHEETS_API}/${sheetId}:batchUpdate`, 'POST', {
       requests: [{ addSheet: { properties: { title: tabName } } }],
     });
   }
+  const exists = Boolean(mirror);
+  const formattedFrom = template ? templateTab! : null;
 
   const range = tabRange(tabName);
   const encoded = encodeURIComponent(range);
@@ -140,5 +162,5 @@ export async function writeMirrorTab(input: {
     majorDimension: 'ROWS',
     values: rows,
   });
-  return { created: !exists, rows: rows.length };
+  return { created: !exists, formattedFrom, rows: rows.length };
 }
