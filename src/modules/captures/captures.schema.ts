@@ -124,9 +124,14 @@ export const confirmCaptureSchema = z.object({
   }).strict().optional(),
   installments: z.coerce.number().int().min(MIN_CAPTURE_INSTALLMENTS).max(MAX_CAPTURE_INSTALLMENTS).optional(),
   installmentAmount: z.coerce.number().positive('installmentAmount must be positive').optional(),
+  // "É um acerto com": the money changed hands with this person (an expense: I paid them; an income: they paid me)
+  settlement: z.object({ personId: z.string().uuid() }).strict().optional(),
 }).strict().superRefine((body, ctx) => {
   if (body.installmentAmount !== undefined && body.installments === undefined) {
     ctx.addIssue({ code: 'custom', path: ['installmentAmount'], message: 'installmentAmount needs installments' });
+  }
+  if (body.settlement && (body.shares || body.installments !== undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['settlement'], message: 'A settlement is not split nor paid in installments' });
   }
 });
 

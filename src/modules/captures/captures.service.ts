@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { AppError, BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
+import { AppError, BadRequestError, ConflictError, NotFoundError, PersonIsSelfError } from '../../shared/errors/index.js';
 import { buildPaginationArgs, createPaginatedResponse } from '../../shared/utils/pagination.js';
 import { createInstallmentRowsInTx, createTransaction, createTransfer, getTransactionWithHousehold, resolveAccountForTransaction } from '../transactions/transactions.service.js';
 import type { CreateTransactionInput } from '../transactions/transactions.schema.js';
@@ -429,7 +429,7 @@ export async function confirmCapture(
   }
 
   // P19: the split ("Metade com", "É de") is checked before anything is written, and written with the transaction
-  const { shares: split, installments, installmentAmount, ...fields } = input;
+  const { shares: split, installments, installmentAmount, settlement, ...fields } = input;
   if (installments !== undefined) return confirmInInstallments(scope, capture, fields, installments, installmentAmount, split);
   // A capture the reader took for a refund ("A compra em X foi estornada") is an income that cancels an expense:
   // it is written as one (explicit INCOME, so the expense category of the purchase does not turn it into an expense)
@@ -437,6 +437,10 @@ export async function confirmCapture(
   const asRefund = (capture.parsed as { kind?: unknown } | null)?.kind === 'REFUND' && fields.type !== 'EXPENSE';
   const splitFacts = { type: asRefund ? 'INCOME' : (fields.type ?? ''), amountCents: Math.round(fields.amount * 100) };
   if (split) await checkNewTransactionSplit(prisma, householdId, splitFacts, split, userId);
+  if (settlement) {
+    if (asRefund) throw new BadRequestError('A refund is not a settlement with a person');
+    await assertSettlementPerson(householdId, settlement.personId, userId);
+  }
 
   const sourceRef = captureSourceRef(capture.dedupKey);
   try {
@@ -451,6 +455,19 @@ export async function confirmCapture(
           });
           if (claimed.count !== 1) throw new ConflictError('The capture is no longer pending');
           if (split) await writeNewTransactionSharesInTx(tx, householdId, created.id, splitFacts, split, userId);
+          if (settlement) {
+            await tx.settlement.create({
+              data: {
+                householdId,
+                personId: settlement.personId,
+                direction: fields.type === 'INCOME' ? 'RECEIVED' : 'PAID',
+                amount: fields.amount,
+                // The calendar day the user chose (the schema gives local midnight), stored as a date column
+                date: new Date(Date.UTC(fields.date.getFullYear(), fields.date.getMonth(), fields.date.getDate())),
+                transactionId: created.id,
+              },
+            });
+          }
         },
       }
     );
@@ -459,6 +476,14 @@ export async function confirmCapture(
     if (!isUniqueViolation(error)) throw error;
     return resolveSourceRefConflict(householdId, capture.id, sourceRef, error);
   }
+}
+
+/** The person of a settlement: an active person of the household, never "you" (the person linked to the user). */
+async function assertSettlementPerson(householdId: string, personId: string, userId: string): Promise<void> {
+  const [person] = await prisma.person.findMany({ where: { householdId, id: { in: [personId] } }, select: { id: true, name: true, isActive: true, userId: true } });
+  if (!person) throw new NotFoundError('Person');
+  if (person.userId && person.userId === userId) throw new PersonIsSelfError();
+  if (!person.isActive) throw new BadRequestError(`${person.name} is inactive: reactivate the person before a settlement with them`);
 }
 
 /**
