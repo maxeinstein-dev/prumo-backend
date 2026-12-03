@@ -175,6 +175,29 @@ describe('buildMaxFinGrid: forecast (Previsto), paid (Realizado) and what is lef
     expect(rowOf(out, 'Salário').slice(3, 6)).toEqual(['R$ 3.000,00', '', 'R$ 3.000,00']);
   });
 
+  const economy = (out: { rows: string[][] }) => out.rows.find((r) => r[3] === 'Economia Prevista')!;
+
+  it('Economia Prevista is the app forecast of the month (Saldo previsto) when it is given', () => {
+    const out = buildMaxFinGrid({
+      ...input([tx({ type: 'INCOME', description: 'Bico', amount: 50, categoryName: CategoryName.OTHER_INCOME })]),
+      projectedSavingsCents: 123456,
+    });
+    expect(economy(out)[6]).toBe('R$ 1.234,56');
+  });
+
+  it('a negative forecast keeps its sign', () => {
+    const out = buildMaxFinGrid({ ...input([]), projectedSavingsCents: -2050 });
+    expect(economy(out)[6]).toBe('-R$ 20,50');
+  });
+
+  it('without the app forecast, Economia Prevista is the sheet formula: income forecast minus expense forecast', () => {
+    const { out } = roundTrip([
+      tx({ type: 'INCOME', description: 'Bico', amount: 50, categoryName: CategoryName.OTHER_INCOME }),
+      tx({ description: 'Energia', amount: 20, plannedAmount: 30, paid: false, recurringTransactionId: 'rec-2' }),
+    ]);
+    expect(economy(out)[6]).toBe('R$ 30,00');
+  });
+
   it('the importer still reads the paid amount back when the forecast differs', () => {
     const { parsed } = roundTrip([tx({ description: 'Escola', amount: 175, plannedAmount: 200, recurringTransactionId: 'rec-1' })]);
     expect(parsed.rows[0]).toMatchObject({ description: 'Escola', amount: 175, paid: true });
