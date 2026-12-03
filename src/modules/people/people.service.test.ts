@@ -215,6 +215,54 @@ describe('transaction shares', () => {
     expect(await getTransactionShares(HH, tx.id)).toEqual(result);
   });
 
+  describe('the later installments of the same purchase (nextInstallments)', () => {
+    function series() {
+      const parcel = (n: number, date: string, amount: number) =>
+        seedTransaction({ householdId: HH, amount, description: `Loja Ficticia ${n}/4`, date, installmentId: 'inst-1', installmentNumber: n, totalInstallments: 4 } as never);
+      return [parcel(1, '2026-10-05', 40.03), parcel(2, '2026-11-05', 40.01), parcel(3, '2026-12-05', 40.01), parcel(4, '2027-01-05', 40.01)];
+    }
+
+    it('applies the split to this installment and every later one, each by its own amount; earlier ones stay', async () => {
+      const bia = await createPerson({ householdId: HH, name: 'Bia' });
+      const [first, second, third, fourth] = series();
+      const other = seedTransaction({ householdId: HH, amount: 40.01, description: 'Outra compra', date: '2026-12-05' });
+
+      const result = await putTransactionShares(HH, second!.id, { direction: 'THEY_OWE_ME', strategy: 'percent', entries: [{ personId: bia.id, percent: 100 }], nextInstallments: true });
+
+      expect(result.installmentsUpdated).toBe(2);
+      const theirs = (id: string) => rowsOf('transactionShare').filter((r) => r.transactionId === id).map((r) => Number(r.amount));
+      expect(theirs(second!.id)).toEqual([40.01]);
+      expect(theirs(third!.id)).toEqual([40.01]);
+      expect(theirs(fourth!.id)).toEqual([40.01]);
+      expect(theirs(first!.id)).toEqual([]);
+      expect(theirs(other.id)).toEqual([]);
+    });
+
+    it('an exact split goes to the later installments in the same proportion (their amounts may differ by a cent)', async () => {
+      const bia = await createPerson({ householdId: HH, name: 'Bia' });
+      const [first, second] = series();
+
+      await putTransactionShares(HH, first!.id, { direction: 'THEY_OWE_ME', strategy: 'exact', entries: [{ personId: bia.id, amount: 40.03 }], nextInstallments: true });
+
+      const theirs = (id: string) => rowsOf('transactionShare').filter((r) => r.transactionId === id).map((r) => Number(r.amount));
+      expect(theirs(first!.id)).toEqual([40.03]);
+      expect(theirs(second!.id)).toEqual([40.01]);
+    });
+
+    it('no entries removes the split from the later installments too; without the flag only this one changes', async () => {
+      const bia = await createPerson({ householdId: HH, name: 'Bia' });
+      const [, second, third] = series();
+      await putTransactionShares(HH, second!.id, { direction: 'THEY_OWE_ME', strategy: 'percent', entries: [{ personId: bia.id, percent: 100 }], nextInstallments: true });
+
+      const single = await putTransactionShares(HH, third!.id, { direction: 'THEY_OWE_ME', strategy: 'percent', entries: [] });
+      expect(single.installmentsUpdated).toBeUndefined();
+      expect(rowsOf('transactionShare').filter((r) => r.personId === bia.id)).toHaveLength(2);
+
+      await putTransactionShares(HH, second!.id, { direction: 'THEY_OWE_ME', strategy: 'percent', entries: [], nextInstallments: true });
+      expect(rowsOf('transactionShare').filter((r) => r.personId === bia.id)).toHaveLength(0);
+    });
+  });
+
   it('computes percent, shares and equal splits on the server, remainder to the first person', async () => {
     const { bia, caio, tx } = await setup();
     const entries = [{ personId: bia.id }, { personId: caio.id }];

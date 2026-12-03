@@ -62,6 +62,8 @@ export interface TransactionSharesResponse {
   shares: TransactionShareDto[];
   /** Transaction amount minus the shares THEY_OWE_ME */
   myPart: number;
+  /** With `nextInstallments`: how many later installments of the purchase got the same split. */
+  installmentsUpdated?: number;
 }
 
 export interface SharePreviewResponse {
