@@ -5,6 +5,8 @@
  */
 import { createSign } from 'node:crypto';
 import { MAXFIN_MIRROR_TAB_SUFFIX } from '../transactions/maxfin-export.js';
+import { classifyMaxFinRows, type MaxFinRowKind } from '../transactions/maxfin-row-kinds.js';
+import { findMaxFinHeaderIndex } from '../transactions/parsers/maxfin.parser.js';
 
 export type FetchLike = (
   url: string,
@@ -136,15 +138,31 @@ export async function writeMirrorTab(input: {
   const mirror = tabs.find((tab) => tab.title === tabName);
   const template = templateTab ? tabs.find((tab) => tab.title === templateTab) : undefined;
 
+  // The template counts only when it reads as a monthly tab (it has the "Descrição" header).
+  let layout: TemplateLayout | null = null;
   if (template && typeof template.sheetId === 'number') {
+    const values = (await call('Reading the template tab', `${SHEETS_API}/${sheetId}/values/${encodeURIComponent(tabRange(templateTab!))}`, 'GET')) as {
+      values?: string[][];
+    };
+    const templateKinds = classifyMaxFinRows(values.values ?? []);
+    if (templateKinds) layout = { sheetId: template.sheetId, index: template.index ?? 0, kinds: templateKinds };
+  }
+
+  let out = rows;
+  if (layout) {
+    out = alignHeader(rows, layout.kinds.indexOf('header'));
     const requests: unknown[] = [];
-    let templateIndex = template.index ?? 0;
+    let templateIndex = layout.index;
     if (mirror && typeof mirror.sheetId === 'number') {
       requests.push({ deleteSheet: { sheetId: mirror.sheetId } });
       // The requests run in order: a mirror before the template moves it one place to the left.
       if ((mirror.index ?? 0) < templateIndex) templateIndex -= 1;
     }
-    requests.push({ duplicateSheet: { sourceSheetId: template.sheetId, insertSheetIndex: templateIndex + 1, newSheetName: tabName } });
+    const newSheetId = Math.max(0, ...tabs.map((tab) => tab.sheetId ?? 0)) + 1;
+    requests.push(
+      { duplicateSheet: { sourceSheetId: layout.sheetId, insertSheetIndex: templateIndex + 1, newSheetName: tabName, newSheetId } },
+      ...rowFormatRequests(layout, out, newSheetId),
+    );
     await call('Copying the template tab', `${SHEETS_API}/${sheetId}:batchUpdate`, 'POST', { requests });
   } else if (!mirror) {
     await call('Creating the tab', `${SHEETS_API}/${sheetId}:batchUpdate`, 'POST', {
@@ -152,7 +170,7 @@ export async function writeMirrorTab(input: {
     });
   }
   const exists = Boolean(mirror);
-  const formattedFrom = template ? templateTab! : null;
+  const formattedFrom = layout ? templateTab! : null;
 
   const range = tabRange(tabName);
   const encoded = encodeURIComponent(range);
@@ -160,7 +178,61 @@ export async function writeMirrorTab(input: {
   await call('Writing the tab', `${SHEETS_API}/${sheetId}/values/${encoded}?valueInputOption=USER_ENTERED`, 'PUT', {
     range,
     majorDimension: 'ROWS',
-    values: rows,
+    values: out,
   });
-  return { created: !exists, formattedFrom, rows: rows.length };
+  return { created: !exists, formattedFrom, rows: out.length };
+}
+
+interface TemplateLayout {
+  sheetId: number;
+  index: number;
+  kinds: MaxFinRowKind[];
+}
+
+/** Puts the header of the mirror grid on `headerIndex`, the row of the template's header: title first, then blanks. */
+function alignHeader(rows: string[][], headerIndex: number): string[][] {
+  const current = findMaxFinHeaderIndex(rows);
+  if (current < 0 || headerIndex < 0 || current === headerIndex) return rows;
+  const body = rows.slice(current);
+  if (headerIndex === 0) return body;
+  const width = rows[current]?.length ?? 0;
+  const blanks = Array.from({ length: headerIndex - 1 }, () => Array.from({ length: width }, () => ''));
+  return [rows[0], ...blanks, ...body];
+}
+
+/**
+ * The formatting of the new mirror tab (a copy of the template), row by row: no merges from the template body; the
+ * title block and the header pasted whole (with their merges); each body row gets the format of the template row with
+ * the same role and the same position within it (extra rows repeat the last one of that role); the rows below the grid
+ * lose the template's format. Every destination is the new tab; the template is only a source.
+ */
+function rowFormatRequests(layout: TemplateLayout, rows: string[][], newSheetId: number): unknown[] {
+  const header = layout.kinds.indexOf('header');
+  const byKind = new Map<MaxFinRowKind, number[]>();
+  layout.kinds.forEach((kind, index) => byKind.set(kind, [...(byKind.get(kind) ?? []), index]));
+  const rowRange = (sheetId: number, start: number, end = start + 1) => ({ sheetId, startRowIndex: start, endRowIndex: end });
+
+  const requests: unknown[] = [
+    { unmergeCells: { range: { sheetId: newSheetId } } },
+    {
+      copyPaste: {
+        source: rowRange(layout.sheetId, 0, header + 1),
+        destination: rowRange(newSheetId, 0, header + 1),
+        pasteType: 'PASTE_NORMAL',
+      },
+    },
+  ];
+  const mirrorKinds = classifyMaxFinRows(rows) ?? [];
+  const seen = new Map<MaxFinRowKind, number>();
+  mirrorKinds.forEach((kind, index) => {
+    if (index <= header) return;
+    const position = seen.get(kind) ?? 0;
+    seen.set(kind, position + 1);
+    const samples = byKind.get(kind);
+    if (!samples || samples.length === 0) return;
+    const source = samples[Math.min(position, samples.length - 1)];
+    requests.push({ copyPaste: { source: rowRange(layout.sheetId, source), destination: rowRange(newSheetId, index), pasteType: 'PASTE_FORMAT' } });
+  });
+  requests.push({ repeatCell: { range: { sheetId: newSheetId, startRowIndex: rows.length }, cell: {}, fields: 'userEnteredFormat' } });
+  return requests;
 }
