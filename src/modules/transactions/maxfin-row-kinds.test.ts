@@ -82,7 +82,7 @@ describe('classifyMaxFinRows', () => {
     const tx = (over: Partial<MaxFinExportTransaction>): MaxFinExportTransaction => ({
       id: `t${++seq}`, type: 'EXPENSE', accountId: 'chk', categoryName: CategoryName.OTHER_EXPENSES, description: `Item ${seq}`,
       amount: 10, date: '2026-12-10', notes: null, paid: true, competenceMonth: null, isRefund: false, installmentNumber: null,
-      totalInstallments: null, recurringTransactionId: null, sourceRef: null, isInvoicePayment: false, shares: [], ...over,
+      totalInstallments: null, recurringTransactionId: null, sourceRef: null, isInvoicePayment: false, shares: [], plannedAmount: null, ...over,
     });
     const grid = buildMaxFinGrid({
       month: '2026-12',

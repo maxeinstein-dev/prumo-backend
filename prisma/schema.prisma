@@ -358,6 +358,9 @@ model Transaction {
   accountId              String?         @map("account_id") @db.Uuid // Para INCOME/EXPENSE
   categoryName           String?         @map("category_name") @db.VarChar(50) // Nullable para TRANSFER/ALLOCATION
   amount                 Decimal         @db.Decimal(15, 2)
+  // Forecast of a recurrence occurrence when it was generated (full amount, before an early-payment discount). Never
+  // changed by editing or confirming the transaction, so "previsto" and the paid amount can differ. Null otherwise.
+  plannedAmount          Decimal?        @map("planned_amount") @db.Decimal(15, 2)
   description            String?
   date                   DateTime        @db.Date
   notes                  String?

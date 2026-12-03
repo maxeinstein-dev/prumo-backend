@@ -23,6 +23,7 @@ interface StoredTransaction {
   sourceRef: string | null;
   attachmentUrl: string | null;
   invoicePaymentAccountId: string | null;
+  plannedAmount: DecimalLike | null;
   shares: Array<{ amount: DecimalLike; direction: 'THEY_OWE_ME' | 'I_OWE_THEM'; person: { name: string } }>;
 }
 
@@ -60,6 +61,7 @@ const TRANSACTION_SELECT = {
   sourceRef: true,
   attachmentUrl: true,
   invoicePaymentAccountId: true,
+  plannedAmount: true,
   shares: { select: { amount: true, direction: true, person: { select: { name: true } } } },
 } as const;
 
@@ -108,6 +110,7 @@ export async function loadMaxFinExport(db: MaxFinExportDb, args: { householdId: 
     sourceRef: t.sourceRef,
     isInvoicePayment: isInvoicePayment({ attachmentUrl: t.attachmentUrl, invoicePaymentAccountId: t.invoicePaymentAccountId }),
     shares: t.shares.map((s) => ({ personName: s.person.name, amount: s.amount.toNumber(), direction: s.direction })),
+    plannedAmount: t.plannedAmount ? t.plannedAmount.toNumber() : null,
   }));
 
   return buildMaxFinGrid({ month, accounts, transactions, customCategories: categories });

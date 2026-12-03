@@ -53,7 +53,7 @@ describe('executeRecurringTransaction adopts an imported transaction of the mont
     expect(rowById('transaction', tx.id).recurringTransactionId).toBeNull();
   });
 
-  it('adopts through an alias, whatever the amount, and leaves the row untouched', async () => {
+  it('adopts through an alias, whatever the amount, and leaves the row untouched apart from the link and the forecast', async () => {
     const rec = seedRecurrence({ householdId: HH, accountId: ACC, description: 'Seguro Alfa', amount: 90, nextRunAt: '2026-10-05', aliases: ["Pg *Seguro Alfa Digital"] });
     const tx = imported();
     const before = { ...tx };
@@ -61,8 +61,10 @@ describe('executeRecurringTransaction adopts an imported transaction of the mont
     expect(result.skipped).toBe(true);
     expect(result.transaction.id).toBe(tx.id);
     expect(rowsOf('transaction')).toHaveLength(1);
-    expect({ ...rowById('transaction', tx.id), recurringTransactionId: null }).toEqual({ ...before, recurringTransactionId: null });
+    expect({ ...rowById('transaction', tx.id), recurringTransactionId: null, plannedAmount: null }).toEqual({ ...before, recurringTransactionId: null, plannedAmount: null });
     expect(rowById('transaction', tx.id).recurringTransactionId).toBe(rec.id);
+    // P28: the forecast of the month is kept apart; the paid amount stays as it was
+    expect(rowById('transaction', tx.id)).toMatchObject({ amount: 87.4, plannedAmount: 90 });
     expect(rowById('account', ACC).balance).toBe(1000);
     expect(rowById('recurringTransaction', rec.id)).toMatchObject({ nextRunAt: '2026-11-05' });
   });
