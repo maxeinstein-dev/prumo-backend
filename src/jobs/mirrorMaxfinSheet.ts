@@ -3,7 +3,7 @@
  * Writes the month of the app, in the layout of the monthly tab (modules/transactions/maxfin-export.ts), into the
  * `MMM (Prumo)` tab of the user's Google spreadsheet, rewriting it whole. Consultation only: nothing is read back.
  *
- * Months: the current one in São Paulo, plus the previous one during the first 5 days (it may still change). A month
+ * Months: the current one in the user's local time (Aracaju, America/Maceio), plus the previous one during the first 5 days (it may still change). A month
  * given in MAXFIN_MONTH (YYYY-MM, run by hand) replaces both.
  *
  * Needs GOOGLE_SHEETS_SA_JSON (the service account key), MAXFIN_SHEET_ID and MAXFIN_HOUSEHOLD_ID, plus DATABASE_URL.
@@ -18,7 +18,8 @@ import { loadMaxFinExport, type MaxFinExportDb } from '../modules/transactions/m
 import { MAXFIN_MIRROR_TAB_SUFFIX } from '../modules/transactions/maxfin-export.js';
 import { createGoogleAccessToken, SheetMirrorError, writeMirrorTab, type FetchLike } from '../modules/sheet-mirror/google-sheets.js';
 
-const TIME_ZONE = 'America/Sao_Paulo';
+// The user lives in Aracaju (SE): UTC-3 with no daylight saving time, whatever other regions do.
+const TIME_ZONE = 'America/Maceio';
 const PREVIOUS_MONTH_DAYS = 5;
 
 export interface SheetMirrorEnv {
@@ -32,6 +33,19 @@ export interface SheetMirrorDeps {
   getToken(): Promise<string>;
   loadGrid(args: { householdId: string; month: string }): Promise<{ month: string; tabName: string; rows: string[][] }>;
   writeTab(args: { sheetId: string; tabName: string; templateTab?: string; rows: string[][]; token: string }): Promise<{ created: boolean; formattedFrom?: string | null; rows: number }>;
+}
+
+/** "Espelho do Prumo\nMês de…" -> "Espelho do Prumo · atualizado em 10/12/2026 às 10:05\nMês de…" (the user's local time). */
+function stampTitle(rows: string[][], now: Date): string[][] {
+  const title = rows[0]?.[0];
+  if (title === undefined) return rows;
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(now);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  const stamp = `atualizado em ${get('day')}/${get('month')}/${get('year')} às ${get('hour')}:${get('minute')}`;
+  const [first, ...rest] = title.split('\n');
+  return [[[`${first} · ${stamp}`, ...rest].join('\n'), ...rows[0].slice(1)], ...rows.slice(1)];
 }
 
 /** The months to mirror on `now`, oldest first. */
@@ -68,7 +82,7 @@ export async function runSheetMirrorJob(input: {
     }
     // The user's tab of the same month (DEZ for DEZ (Prumo)) lends its formatting; it is never written.
     const templateTab = grid.tabName.slice(0, -MAXFIN_MIRROR_TAB_SUFFIX.length);
-    const result = await deps.writeTab({ sheetId: env.MAXFIN_SHEET_ID!.trim(), tabName: grid.tabName, templateTab, rows: grid.rows, token });
+    const result = await deps.writeTab({ sheetId: env.MAXFIN_SHEET_ID!.trim(), tabName: grid.tabName, templateTab, rows: stampTitle(grid.rows, now), token });
     const notes = [result.created ? 'new tab' : '', result.formattedFrom ? `formatted from ${result.formattedFrom}` : ''].filter(Boolean);
     console.log(`[SheetMirrorJob] ${grid.tabName}: ${result.rows} rows${notes.length ? ` (${notes.join(', ')})` : ''}`);
     summary.push({ tabName: grid.tabName, rows: result.rows, created: result.created });
