@@ -31,7 +31,7 @@ export interface SheetMirrorEnv {
 export interface SheetMirrorDeps {
   getToken(): Promise<string>;
   loadGrid(args: { householdId: string; month: string }): Promise<{ month: string; tabName: string; rows: string[][] }>;
-  writeTab(args: { sheetId: string; tabName: string; rows: string[][]; token: string }): Promise<{ created: boolean; rows: number }>;
+  writeTab(args: { sheetId: string; tabName: string; templateTab?: string; rows: string[][]; token: string }): Promise<{ created: boolean; formattedFrom?: string | null; rows: number }>;
 }
 
 /** The months to mirror on `now`, oldest first. */
@@ -66,8 +66,11 @@ export async function runSheetMirrorJob(input: {
     if (!grid.tabName.endsWith(MAXFIN_MIRROR_TAB_SUFFIX)) {
       throw new SheetMirrorError(`Refused to write "${grid.tabName}": only tabs named "MMM (Prumo)" are written`);
     }
-    const result = await deps.writeTab({ sheetId: env.MAXFIN_SHEET_ID!.trim(), tabName: grid.tabName, rows: grid.rows, token });
-    console.log(`[SheetMirrorJob] ${grid.tabName}: ${result.rows} rows${result.created ? ' (new tab)' : ''}`);
+    // The user's tab of the same month (DEZ for DEZ (Prumo)) lends its formatting; it is never written.
+    const templateTab = grid.tabName.slice(0, -MAXFIN_MIRROR_TAB_SUFFIX.length);
+    const result = await deps.writeTab({ sheetId: env.MAXFIN_SHEET_ID!.trim(), tabName: grid.tabName, templateTab, rows: grid.rows, token });
+    const notes = [result.created ? 'new tab' : '', result.formattedFrom ? `formatted from ${result.formattedFrom}` : ''].filter(Boolean);
+    console.log(`[SheetMirrorJob] ${grid.tabName}: ${result.rows} rows${notes.length ? ` (${notes.join(', ')})` : ''}`);
     summary.push({ tabName: grid.tabName, rows: result.rows, created: result.created });
   }
   return summary;

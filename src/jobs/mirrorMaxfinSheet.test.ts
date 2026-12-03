@@ -63,6 +63,13 @@ describe('runSheetMirrorJob', () => {
     expect(summary).toEqual([{ tabName: 'NOV (Prumo)', rows: 2, created: false }, { tabName: 'DEZ (Prumo)', rows: 2, created: false }]);
   });
 
+  it('formats each mirror tab from the user\'s tab of the same month (DEZ (Prumo) from DEZ)', async () => {
+    const d = deps();
+    await runSheetMirrorJob({ env: ENV, now: new Date('2026-12-03T13:00:00Z'), deps: d });
+    expect(d.writeTab).toHaveBeenCalledWith(expect.objectContaining({ tabName: 'NOV (Prumo)', templateTab: 'NOV' }));
+    expect(d.writeTab).toHaveBeenCalledWith(expect.objectContaining({ tabName: 'DEZ (Prumo)', templateTab: 'DEZ' }));
+  });
+
   it('a month asked by hand replaces the automatic ones', async () => {
     const d = deps();
     await runSheetMirrorJob({ env: { ...ENV, MAXFIN_MONTH: '2026-11' }, now: new Date('2026-12-20T13:00:00Z'), deps: d });

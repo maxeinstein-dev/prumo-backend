@@ -110,7 +110,7 @@ describe('writeMirrorTab', () => {
     );
     const result = await writeMirrorTab({ sheetId: SHEET, tabName: 'DEZ (Prumo)', rows, token: TOKEN, fetch });
 
-    expect(result).toEqual({ created: true, rows: 3 });
+    expect(result).toEqual({ created: true, formattedFrom: null, rows: 3 });
     expect(calls.map((c) => c.method)).toEqual(['GET', 'POST', 'POST', 'PUT']);
     expect(calls[0].url).toContain(`/v4/spreadsheets/${SHEET}?fields=`);
     expect(calls[1].url).toBe(`https://sheets.googleapis.com/v4/spreadsheets/${SHEET}:batchUpdate`);
@@ -127,9 +127,77 @@ describe('writeMirrorTab', () => {
       call.method === 'GET' ? { json: { sheets: [{ properties: { title: 'DEZ (Prumo)' } }] } } : { json: {} },
     );
     const result = await writeMirrorTab({ sheetId: SHEET, tabName: 'DEZ (Prumo)', rows, token: TOKEN, fetch });
-    expect(result).toEqual({ created: false, rows: 3 });
+    expect(result).toEqual({ created: false, formattedFrom: null, rows: 3 });
     expect(calls.map((c) => c.method)).toEqual(['GET', 'POST', 'PUT']);
     expect(calls[1].url).toMatch(/:clear$/);
+  });
+
+  describe('with the user\'s month tab as the template (its formatting is copied)', () => {
+    const tabs = (...list: Array<[number, string, number]>) => ({
+      json: { sheets: list.map(([sheetId, title, index]) => ({ properties: { sheetId, title, index } })) },
+    });
+    const batches = (calls: Call[]) =>
+      calls.filter((c) => c.url.endsWith(':batchUpdate')).map((c) => (JSON.parse(c.body!) as { requests: unknown[] }).requests);
+
+    it('replaces the mirror tab with a copy of the template placed right after it, then clears and writes', async () => {
+      const { fetch, calls } = fakeFetch((call) =>
+        call.method === 'GET' ? tabs([11, 'NOV', 0], [22, 'DEZ', 1], [33, 'DEZ (Prumo)', 2]) : { json: {} },
+      );
+      const result = await writeMirrorTab({ sheetId: SHEET, tabName: 'DEZ (Prumo)', templateTab: 'DEZ', rows, token: TOKEN, fetch });
+
+      expect(result).toEqual({ created: false, formattedFrom: 'DEZ', rows: 3 });
+      expect(calls.map((c) => c.method)).toEqual(['GET', 'POST', 'POST', 'PUT']);
+      expect(calls[0].url).toContain('sheetId');
+      expect(batches(calls)).toEqual([[
+        { deleteSheet: { sheetId: 33 } },
+        { duplicateSheet: { sourceSheetId: 22, insertSheetIndex: 2, newSheetName: 'DEZ (Prumo)' } },
+      ]]);
+      expect(calls[2].url).toMatch(/:clear$/);
+      expect(calls[3].url).toContain('valueInputOption=USER_ENTERED');
+    });
+
+    it('creates the mirror tab from the template when it does not exist yet', async () => {
+      const { fetch, calls } = fakeFetch((call) => (call.method === 'GET' ? tabs([11, 'NOV', 0], [22, 'DEZ', 1]) : { json: {} }));
+      const result = await writeMirrorTab({ sheetId: SHEET, tabName: 'DEZ (Prumo)', templateTab: 'DEZ', rows, token: TOKEN, fetch });
+      expect(result).toEqual({ created: true, formattedFrom: 'DEZ', rows: 3 });
+      expect(batches(calls)).toEqual([[{ duplicateSheet: { sourceSheetId: 22, insertSheetIndex: 2, newSheetName: 'DEZ (Prumo)' } }]]);
+    });
+
+    it('a mirror tab placed before the template does not shift the copy one tab too far', async () => {
+      const { fetch, calls } = fakeFetch((call) =>
+        call.method === 'GET' ? tabs([33, 'DEZ (Prumo)', 0], [11, 'NOV', 1], [22, 'DEZ', 2]) : { json: {} },
+      );
+      await writeMirrorTab({ sheetId: SHEET, tabName: 'DEZ (Prumo)', templateTab: 'DEZ', rows, token: TOKEN, fetch });
+      // After the delete the template sits at index 1, so the copy goes to 2.
+      expect(batches(calls)[0][1]).toEqual({ duplicateSheet: { sourceSheetId: 22, insertSheetIndex: 2, newSheetName: 'DEZ (Prumo)' } });
+    });
+
+    it('never deletes, clears or writes the template: it is only the source of the copy', async () => {
+      const { fetch, calls } = fakeFetch((call) =>
+        call.method === 'GET' ? tabs([22, 'DEZ', 0], [33, 'DEZ (Prumo)', 1]) : { json: {} },
+      );
+      await writeMirrorTab({ sheetId: SHEET, tabName: 'DEZ (Prumo)', templateTab: 'DEZ', rows, token: TOKEN, fetch });
+      for (const requests of batches(calls)) {
+        expect(requests).not.toContainEqual({ deleteSheet: { sheetId: 22 } });
+      }
+      const valueUrls = calls.filter((c) => c.url.includes('/values/')).map((c) => decodeURIComponent(c.url));
+      for (const url of valueUrls) expect(url).toContain("'DEZ (Prumo)'");
+    });
+
+    it('without the template tab (the user has not made JAN yet) the mirror is a plain tab, as before', async () => {
+      const { fetch, calls } = fakeFetch((call) => (call.method === 'GET' ? tabs([11, 'DEZ', 0]) : { json: {} }));
+      const result = await writeMirrorTab({ sheetId: SHEET, tabName: 'JAN (Prumo)', templateTab: 'JAN', rows, token: TOKEN, fetch });
+      expect(result).toEqual({ created: true, formattedFrom: null, rows: 3 });
+      expect(batches(calls)).toEqual([[{ addSheet: { properties: { title: 'JAN (Prumo)' } } }]]);
+    });
+
+    it('refuses a template that is itself a mirror tab', async () => {
+      const { fetch, calls } = fakeFetch(() => tabs([33, 'DEZ (Prumo)', 0]));
+      await expect(
+        writeMirrorTab({ sheetId: SHEET, tabName: 'DEZ (Prumo)', templateTab: 'DEZ (Prumo)', rows, token: TOKEN, fetch }),
+      ).rejects.toThrow(/template/i);
+      expect(calls).toHaveLength(0);
+    });
   });
 
   it('a refused call fails with the status and Google\'s message, without the token', async () => {
