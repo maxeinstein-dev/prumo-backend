@@ -18,7 +18,13 @@ export type MaxFinRowKind =
   | 'total-bills'
   | 'total-credit'
   | 'total-debit'
-  | 'gap'
+  // An empty row belongs to the group it sits in: the separator after a Total opens the next block, and the spare
+  // rows the user keeps before a Total are of that block.
+  | 'gap-income'
+  | 'gap-bills'
+  | 'gap-credit'
+  | 'gap-debit'
+  | 'gap-footer'
   | 'footer';
 
 const EXPENSE_BLOCKS = ['bills', 'credit', 'debit'] as const;
@@ -48,7 +54,7 @@ export function classifyMaxFinRows(grid: string[][]): MaxFinRowKind[] | null {
     if (index < header) return kinds.push('title');
     if (index === header) return kinds.push('header');
     if (totals >= EXPENSE_BLOCKS.length) {
-      return kinds.push(row.some((value) => (value ?? '').toString().trim() !== '') ? 'footer' : 'gap');
+      return kinds.push(row.some((value) => (value ?? '').toString().trim() !== '') ? 'footer' : 'gap-footer');
     }
 
     const description = cell(row, 1);
@@ -59,8 +65,9 @@ export function classifyMaxFinRows(grid: string[][]): MaxFinRowKind[] | null {
       return;
     }
     if (description === '') {
+      kinds.push(inIncome ? 'gap-income' : `gap-${EXPENSE_BLOCKS[totals]}`);
       if (sawIncome) inIncome = false;
-      return kinds.push('gap');
+      return;
     }
     // An expense amount with no income amount ends the Entradas even without a blank row between.
     if (inIncome && hasMoney(row, 6, 7) && !hasMoney(row, 3, 4, 5)) inIncome = false;

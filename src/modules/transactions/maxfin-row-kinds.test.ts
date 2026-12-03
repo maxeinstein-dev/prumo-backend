@@ -43,10 +43,10 @@ describe('classifyMaxFinRows', () => {
   it('names the role of every row of a monthly tab, with the importer\'s rules', () => {
     const expected: MaxFinRowKind[] = [
       'title', 'title', 'title', 'title', 'header',
-      'income', 'income', 'income', 'gap', 'gap',
-      'bills', 'bills', 'total-bills', 'gap',
-      'credit', 'total-credit', 'gap',
-      'debit', 'total-debit', 'gap',
+      'income', 'income', 'income', 'gap-income', 'gap-bills',
+      'bills', 'bills', 'total-bills', 'gap-credit',
+      'credit', 'total-credit', 'gap-debit',
+      'debit', 'total-debit', 'gap-footer',
       'footer', 'footer', 'footer',
     ];
     expect(classifyMaxFinRows(SHEET)).toEqual(expected);
@@ -54,12 +54,23 @@ describe('classifyMaxFinRows', () => {
 
   it('a block word inside a description ("Total Pass") is a row, not a Total', () => {
     const grid = [H, r({ 1: 'Salário', 3: 'R$ 1,00' }), E, r({ 1: 'Total Pass', 6: 'R$ 2,00' }), r({ 1: 'Total', 6: 'R$ 2,00' })];
-    expect(classifyMaxFinRows(grid)).toEqual(['header', 'income', 'gap', 'bills', 'total-bills']);
+    expect(classifyMaxFinRows(grid)).toEqual(['header', 'income', 'gap-income', 'bills', 'total-bills']);
   });
 
   it('an expense right after the incomes, with no blank row between, already starts the bills block', () => {
     const grid = [H, r({ 1: 'Salário', 3: 'R$ 1,00' }), r({ 1: 'Luz', 6: 'R$ 2,00' }), r({ 1: 'Total', 6: 'R$ 2,00' })];
     expect(classifyMaxFinRows(grid)).toEqual(['header', 'income', 'bills', 'total-bills']);
+  });
+
+  it('an empty row belongs to the group it sits in: a spare row before a Total is of that block', () => {
+    const grid = [
+      H, r({ 1: 'Salário', 3: 'R$ 1,00' }), E,
+      r({ 1: 'Luz', 6: 'R$ 2,00' }), r({ 8: 'R$ 0,00' }), r({ 1: 'Total', 6: 'R$ 2,00' }), E,
+      r({ 1: 'Mercado', 6: 'R$ 4,00' }), r({ 8: 'R$ 0,00' }), r({ 1: 'Total', 6: 'R$ 4,00' }),
+    ];
+    expect(classifyMaxFinRows(grid)).toEqual([
+      'header', 'income', 'gap-income', 'bills', 'gap-bills', 'total-bills', 'gap-credit', 'credit', 'gap-credit', 'total-credit',
+    ]);
   });
 
   it('a tab without the header row has no roles', () => {
@@ -87,10 +98,10 @@ describe('classifyMaxFinRows', () => {
     }).rows;
     expect(classifyMaxFinRows(grid)).toEqual([
       'title', 'title', 'title', 'header',
-      'income', 'gap', 'gap',
-      'bills', 'total-bills', 'gap',
-      'credit', 'total-credit', 'gap',
-      'debit', 'total-debit', 'gap',
+      'income', 'gap-income', 'gap-bills',
+      'bills', 'total-bills', 'gap-credit',
+      'credit', 'total-credit', 'gap-debit',
+      'debit', 'total-debit', 'gap-footer',
       'footer', 'footer', 'footer',
     ]);
   });
