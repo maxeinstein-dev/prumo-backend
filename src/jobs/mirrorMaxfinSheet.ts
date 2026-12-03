@@ -3,7 +3,7 @@
  * Writes the month of the app, in the layout of the monthly tab (modules/transactions/maxfin-export.ts), into the
  * `MMM (Prumo)` tab of the user's Google spreadsheet, rewriting it whole. Consultation only: nothing is read back.
  *
- * Months: the current one in São Paulo, plus the previous one during the first 5 days (it may still change). A month
+ * Months: the current one in the user's local time (Aracaju, America/Maceio), plus the previous one during the first 5 days (it may still change). A month
  * given in MAXFIN_MONTH (YYYY-MM, run by hand) replaces both.
  *
  * Needs GOOGLE_SHEETS_SA_JSON (the service account key), MAXFIN_SHEET_ID and MAXFIN_HOUSEHOLD_ID, plus DATABASE_URL.
@@ -18,7 +18,8 @@ import { loadMaxFinExport, type MaxFinExportDb } from '../modules/transactions/m
 import { MAXFIN_MIRROR_TAB_SUFFIX } from '../modules/transactions/maxfin-export.js';
 import { createGoogleAccessToken, SheetMirrorError, writeMirrorTab, type FetchLike } from '../modules/sheet-mirror/google-sheets.js';
 
-const TIME_ZONE = 'America/Sao_Paulo';
+// The user lives in Aracaju (SE): UTC-3 with no daylight saving time, whatever other regions do.
+const TIME_ZONE = 'America/Maceio';
 const PREVIOUS_MONTH_DAYS = 5;
 
 export interface SheetMirrorEnv {
@@ -34,7 +35,7 @@ export interface SheetMirrorDeps {
   writeTab(args: { sheetId: string; tabName: string; templateTab?: string; rows: string[][]; token: string }): Promise<{ created: boolean; formattedFrom?: string | null; rows: number }>;
 }
 
-/** "Espelho do Prumo\nMês de…" -> "Espelho do Prumo · atualizado em 10/12/2026 às 10:05\nMês de…" (São Paulo time). */
+/** "Espelho do Prumo\nMês de…" -> "Espelho do Prumo · atualizado em 10/12/2026 às 10:05\nMês de…" (the user's local time). */
 function stampTitle(rows: string[][], now: Date): string[][] {
   const title = rows[0]?.[0];
   if (title === undefined) return rows;
