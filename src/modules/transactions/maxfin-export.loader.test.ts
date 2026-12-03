@@ -101,6 +101,14 @@ describe('loadMaxFinExport', () => {
     expect(parseMaxFinGrid(out.rows, { sheetName: out.tabName }).rows[0]).toMatchObject({ section: 'bills', amount: 300, paid: false });
   });
 
+  it('writes the app forecast of the month (Saldo previsto) in Economia Prevista', async () => {
+    const { db } = fakeDb([]);
+    const projectedSavings = vi.fn(async () => 98765);
+    const out = await loadMaxFinExport({ ...db, projectedSavings }, { householdId: HH, month: '2026-12' });
+    expect(projectedSavings).toHaveBeenCalledWith({ householdId: HH, month: '2026-12' });
+    expect(out.rows.find((r) => r[3] === 'Economia Prevista')?.[6]).toBe('R$ 987,65');
+  });
+
   it('a legacy invoice payment (marker only in attachmentUrl) is also left out', async () => {
     const { db } = fakeDb([{ ...base, id: 't1', description: 'Fatura', attachmentUrl: 'invoice_pay:card:2026-10' }]);
     const out = await loadMaxFinExport(db, { householdId: HH, month: '2026-12' });

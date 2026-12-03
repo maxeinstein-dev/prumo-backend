@@ -28,7 +28,11 @@ export interface SheetMirrorEnv {
   MAXFIN_SHEET_ID?: string;
   MAXFIN_HOUSEHOLD_ID?: string;
   MAXFIN_MONTH?: string;
+  /** What started the run, set by the workflow: 'open-finance' (after the daily import) or 'manual'. */
+  MIRROR_TRIGGER?: string;
 }
+
+const TRIGGER_LABELS: Record<string, string> = { 'open-finance': 'pelo Open Finance', manual: 'à mão' };
 
 export interface SheetMirrorDeps {
   getToken(): Promise<string>;
@@ -36,15 +40,17 @@ export interface SheetMirrorDeps {
   writeTab(args: { sheetId: string; tabName: string; templateTab?: string; rows: string[][]; token: string }): Promise<{ created: boolean; formattedFrom?: string | null; rows: number }>;
 }
 
-/** "Espelho do Prumo\nMês de…" -> "Espelho do Prumo · atualizado em 10/12/2026 às 10:05\nMês de…" (the user's local time). */
-function stampTitle(rows: string[][], now: Date): string[][] {
+/** "Espelho do Prumo\nMês de…" -> "Espelho do Prumo · atualizado em 10/12/2026 às 10:05 · pelo Open Finance\nMês de…" (the user's local time). */
+function stampTitle(rows: string[][], now: Date, trigger?: string): string[][] {
   const title = rows[0]?.[0];
   if (title === undefined) return rows;
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   }).formatToParts(now);
   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
-  const stamp = `atualizado em ${get('day')}/${get('month')}/${get('year')} às ${get('hour')}:${get('minute')}`;
+  // Then what started the run, when the workflow says it (an unknown value adds nothing)
+  const origin = trigger && Object.hasOwn(TRIGGER_LABELS, trigger.trim()) ? TRIGGER_LABELS[trigger.trim()] : undefined;
+  const stamp = `atualizado em ${get('day')}/${get('month')}/${get('year')} às ${get('hour')}:${get('minute')}${origin ? ` · ${origin}` : ''}`;
   const [first, ...rest] = title.split('\n');
   return [[[`${first} · ${stamp}`, ...rest].join('\n'), ...rows[0].slice(1)], ...rows.slice(1)];
 }
@@ -83,7 +89,7 @@ export async function runSheetMirrorJob(input: {
     }
     // The user's tab of the same month (DEZ for DEZ (Prumo)) lends its formatting; it is never written.
     const templateTab = grid.tabName.slice(0, -MAXFIN_MIRROR_TAB_SUFFIX.length);
-    const result = await deps.writeTab({ sheetId: env.MAXFIN_SHEET_ID!.trim(), tabName: grid.tabName, templateTab, rows: stampTitle(grid.rows, now), token });
+    const result = await deps.writeTab({ sheetId: env.MAXFIN_SHEET_ID!.trim(), tabName: grid.tabName, templateTab, rows: stampTitle(grid.rows, now, env.MIRROR_TRIGGER), token });
     const notes = [result.created ? 'new tab' : '', result.formattedFrom ? `formatted from ${result.formattedFrom}` : ''].filter(Boolean);
     console.log(`[SheetMirrorJob] ${grid.tabName}: ${result.rows} rows${notes.length ? ` (${notes.join(', ')})` : ''}`);
     summary.push({ tabName: grid.tabName, rows: result.rows, created: result.created });

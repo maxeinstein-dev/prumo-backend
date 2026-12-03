@@ -85,6 +85,31 @@ describe('runSheetMirrorJob', () => {
     ]);
   });
 
+  const decGrid = () =>
+    vi.fn(async ({ month }: { householdId: string; month: string }) => ({
+      month,
+      tabName: 'DEZ (Prumo)',
+      rows: [['Espelho do Prumo\nMês de dezembro de 2026']],
+    }));
+
+  it('says the run came after the Open Finance import', async () => {
+    const d = deps({ loadGrid: decGrid() });
+    await runSheetMirrorJob({ env: { ...ENV, MIRROR_TRIGGER: 'open-finance' }, now: new Date('2026-12-10T13:05:00Z'), deps: d });
+    expect(d.written[0].rows[0][0]).toBe('Espelho do Prumo · atualizado em 10/12/2026 às 10:05 · pelo Open Finance\nMês de dezembro de 2026');
+  });
+
+  it('says the run was started by hand', async () => {
+    const d = deps({ loadGrid: decGrid() });
+    await runSheetMirrorJob({ env: { ...ENV, MIRROR_TRIGGER: 'manual' }, now: new Date('2026-12-10T13:05:00Z'), deps: d });
+    expect(d.written[0].rows[0][0]).toBe('Espelho do Prumo · atualizado em 10/12/2026 às 10:05 · à mão\nMês de dezembro de 2026');
+  });
+
+  it('an unknown trigger adds nothing', async () => {
+    const d = deps({ loadGrid: decGrid() });
+    await runSheetMirrorJob({ env: { ...ENV, MIRROR_TRIGGER: 'other' }, now: new Date('2026-12-10T13:05:00Z'), deps: d });
+    expect(d.written[0].rows[0][0]).toBe('Espelho do Prumo · atualizado em 10/12/2026 às 10:05\nMês de dezembro de 2026');
+  });
+
   it('the stamp uses the local day, not the UTC one', async () => {
     const d = deps({
       loadGrid: vi.fn(async ({ month }: { householdId: string; month: string }) => ({

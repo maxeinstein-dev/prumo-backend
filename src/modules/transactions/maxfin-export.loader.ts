@@ -46,6 +46,8 @@ export interface MaxFinExportDb {
    * already shows as forecast. Optional: without it the grid has only the stored rows.
    */
   pendingOccurrences?(args: { householdId: string; month: string }): Promise<MaxFinExportTransaction[]>;
+  /** The app forecast of the month in cents, for "Economia Prevista" (maxfin-export.savings.ts). Optional. */
+  projectedSavings?(args: { householdId: string; month: string }): Promise<number>;
 }
 
 const TRANSACTION_SELECT = {
@@ -119,5 +121,6 @@ export async function loadMaxFinExport(db: MaxFinExportDb, args: { householdId: 
   }));
 
   const pending = db.pendingOccurrences ? await db.pendingOccurrences({ householdId, month }) : [];
-  return buildMaxFinGrid({ month, accounts, transactions: [...transactions, ...pending], customCategories: categories });
+  const projectedSavingsCents = db.projectedSavings ? await db.projectedSavings({ householdId, month }) : null;
+  return buildMaxFinGrid({ month, accounts, transactions: [...transactions, ...pending], customCategories: categories, projectedSavingsCents });
 }

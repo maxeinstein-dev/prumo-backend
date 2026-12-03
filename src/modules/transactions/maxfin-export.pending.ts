@@ -11,6 +11,7 @@ import type { CashFlowEventInput } from '../dashboard/cash-flow.js';
 import { recurrenceEvents } from '../dashboard/cash-flow.loader.js';
 import { localTodayString } from '../recurring-transactions/recurring-forecast.js';
 import type { MaxFinExportDb } from './maxfin-export.loader.js';
+import { loadProjectedSavings } from './maxfin-export.savings.js';
 import type { MaxFinExportTransaction } from './maxfin-export.js';
 
 export interface PendingRecurrence {
@@ -75,12 +76,13 @@ async function loadPendingOccurrences({ householdId, month }: { householdId: str
   return pendingRowsFromEvents(events, recurrences);
 }
 
-/** The database the export reads in production: the stored rows plus the occurrences still to be generated. */
+/** The database the export reads in production: the stored rows, the occurrences still to be generated and the month forecast. */
 export function prismaMaxFinExportDb(): MaxFinExportDb {
   return {
     account: prisma.account,
     category: prisma.category,
     transaction: prisma.transaction,
     pendingOccurrences: loadPendingOccurrences,
+    projectedSavings: loadProjectedSavings,
   } as unknown as MaxFinExportDb;
 }
