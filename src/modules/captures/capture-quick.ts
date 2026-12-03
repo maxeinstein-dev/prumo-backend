@@ -7,7 +7,7 @@ import type { CaptureSuggestion } from './capture-suggestion.js';
  * The phone sends only which capture (its dedup key); the body of the transaction is the server's own suggestion, the
  * same one the capture box opens with: the device never chooses an account or a category. The amount, though, is read
  * from the text the device itself sent, so a stolen token could send a fake notification and confirm it; that is why a
- * capture above [QUICK_MAX_CENTS] needs the screen (decision of 02/12/2026, security review of P27 L3). A suggestion missing any field is refused
+ * capture above [QUICK_MAX_CENTS] needs the screen (decision of 02/12/2026, security review of P27 L3; limit raised on 03/12/2026). A suggestion missing any field is refused
  * ("incomplete") and the phone offers "Completar" instead: there is no default category here (it would pile up in
  * "Outras despesas" and spoil the budgets). An investment draft (XP) and money that may move between own accounts are
  * refused too: both need the screen.
@@ -19,8 +19,11 @@ export const QUICK_TIME_ZONE = 'America/Sao_Paulo';
 /** The longest description a transaction takes (confirmCaptureSchema). */
 const DESCRIPTION_MAX = 255;
 
-/** The largest capture one tap on the notice may confirm: R$ 300,00. */
-export const QUICK_MAX_CENTS = 30000;
+/**
+ * The largest capture one tap on the notice may confirm: R$ 5.000,00. Raised from R$ 300 by the user on 03/12/2026, to
+ * cover the largest purchase or invoice payment they make.
+ */
+export const QUICK_MAX_CENTS = 500000;
 
 export type QuickRefusal = 'incomplete' | 'own-transfer' | 'investment' | 'over-limit';
 

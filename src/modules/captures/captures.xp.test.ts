@@ -72,7 +72,7 @@ const db = vi.hoisted(() => {
     captureAccountRule: { findMany: vi.fn(async () => []) },
     captureCardRule: { findMany: vi.fn(async () => []) },
     transaction: undefined,
-    account: { findUnique: vi.fn(async ({ where }: Row) => s.accounts.find((a) => a.id === where.id) ?? null) },
+    account: { findUnique: vi.fn(async ({ where }: Row) => s.accounts.find((a) => a.id === where.id) ?? null), findMany: vi.fn(async () => []) },
     savingsGoal: { findFirst: vi.fn(async ({ where }: Row) => s.goals.find((g) => matches(g, where)) ?? null) },
     investmentPosition: {
       findUnique: vi.fn(async ({ where, include }: Row) => {

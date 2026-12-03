@@ -116,7 +116,11 @@ vi.mock('../../shared/db/prisma.js', () => {
     capturedNotification: captureOps,
     captureAccountRule: ruleOps,
     captureCardRule: cardRuleOps,
-    account: { count: vi.fn(async ({ where }: { where: Row }) => store.accounts.filter((a) => matches(a, where)).length) },
+    account: {
+      count: vi.fn(async ({ where }: { where: Row }) => store.accounts.filter((a) => matches(a, where)).length),
+      // the bank guess of the suggestion reads the active accounts; these tests set their accounts by rule
+      findMany: vi.fn(async () => []),
+    },
     transaction: {
       findFirst: vi.fn(async ({ where }: { where: Row }) => store.transactions.find((t) => matches(t, where)) ?? null),
       // Only the household and the type are honoured; the hint itself must cope with any order and any category.

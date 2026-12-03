@@ -122,7 +122,11 @@ vi.mock('../../shared/db/prisma.js', () => {
     capturedNotification: captureOps,
     captureAccountRule: ruleOps,
     captureCardRule: cardRuleOps,
-    account: { count: vi.fn(async ({ where }: { where: Row }) => store.accounts.filter((a) => matches(a, where)).length) },
+    account: {
+      count: vi.fn(async ({ where }: { where: Row }) => store.accounts.filter((a) => matches(a, where)).length),
+      // the bank guess of the suggestion reads the active accounts of the household (name and type)
+      findMany: vi.fn(async ({ where }: { where: Row }) => store.accounts.filter((a) => matches(a, where))),
+    },
     transaction: {
       findFirst: vi.fn(async ({ where }: { where: Row }) => store.transactions.find((t) => matches(t, where)) ?? null),
       // Only the household and the type are honoured; the hint itself must cope with any order and any category.
@@ -319,6 +323,20 @@ describe('POST /captures/device/confirm', () => {
     expect(cap.status).toBe('CONFIRMED');
   });
 
+  it('with no rule at all, a card purchase from the Nubank app confirms on the only Nubank card of the household', async () => {
+    store.accounts = store.accounts.map((a) => (a.id === CARD_ID ? { ...a, name: 'Nubank Cartão', type: 'CREDIT' } : a));
+    store.history.push({ householdId: PERSONAL_ID, type: 'EXPENSE', description: 'PADARIA EXEMPLO', categoryName: 'FOOD', date: new Date(Date.UTC(2026, 9, 1)), createdAt: new Date(Date.UTC(2026, 9, 1)) });
+    const cap = addCapture(11, {
+      dedupKey: hexKey(11),
+      package: 'com.nu.production',
+      parserVersion: PARSER_VERSION,
+      parsed: { kind: 'CARD_PURCHASE', type: 'EXPENSE', amountCents: 1250, merchant: 'PADARIA EXEMPLO', description: 'PADARIA EXEMPLO', cardLast4: '5678' },
+    });
+    const res = await deviceConfirm(cap.dedupKey, device());
+    expect(res.statusCode).toBe(201);
+    expect(store.transactions[0]).toMatchObject({ accountId: CARD_ID, categoryName: 'FOOD' });
+  });
+
   it('refuses any field besides the dedup key: the phone can never choose amount, account or category', async () => {
     const cap = completeCapture(2);
     for (const extra of [{ amount: 9999 }, { accountId: FOREIGN_ACCOUNT_ID }, { categoryName: 'TRAVEL' }, { date: '2026-01-01' }]) {
@@ -336,8 +354,8 @@ describe('POST /captures/device/confirm', () => {
     expect(store.createCalls).toBe(0);
   });
 
-  it('answers 409 "over limit" above R$ 300, and creates nothing', async () => {
-    const cap = completeCapture(8, { parsed: { kind: 'CARD_PURCHASE', type: 'EXPENSE', amountCents: 30001, merchant: 'PADARIA EXEMPLO', description: 'PADARIA EXEMPLO', cardLast4: '1234' } });
+  it('answers 409 "over limit" above R$ 5.000, and creates nothing', async () => {
+    const cap = completeCapture(8, { parsed: { kind: 'CARD_PURCHASE', type: 'EXPENSE', amountCents: 500001, merchant: 'PADARIA EXEMPLO', description: 'PADARIA EXEMPLO', cardLast4: '1234' } });
     const res = await deviceConfirm(cap.dedupKey, device());
     expect(res.statusCode).toBe(409);
     expect(res.json().error).toMatchObject({ code: 'CAPTURE_OVER_LIMIT' });
