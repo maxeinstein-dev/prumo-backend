@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { localDateSchema } from '../../shared/utils/dateSchema.js';
 import { categoryNameSchema } from '../categories/categories.schema.js';
 import { competenceMonthSchema } from '../transactions/transactions.schema.js';
+import { COMPETENCE_MONTH_RE } from '../../shared/utils/competence.js';
 import { money as investmentMoney, pastOrToday as investmentDay, quantity as investmentQuantity } from '../investments/investments.schema.js';
 
 export const MAX_CAPTURE_ITEMS = 50;
@@ -140,6 +141,25 @@ export const confirmTransferSchema = z.object({
   description: z.string().max(255).optional(),
 }).strict();
 export type ConfirmTransferInput = z.infer<typeof confirmTransferSchema>;
+
+/**
+ * POST /captures/:id/confirm-invoice-payment: the capture is the debit that pays a card invoice. `match`: the payment is
+ * already written (by "Pagar fatura"), the capture is confirmed with it and nothing is created. `pay`: the capture becomes
+ * the payment, written as "Pagar fatura" writes it (the card's invoice of `month`, from `sourceAccountId`).
+ */
+export const confirmInvoicePaymentSchema = z.discriminatedUnion('mode', [
+  z.object({ mode: z.literal('match'), transactionId: z.string().uuid() }).strict(),
+  z.object({
+    mode: z.literal('pay'),
+    cardAccountId: z.string().uuid(),
+    month: z.string().regex(COMPETENCE_MONTH_RE, 'Month must be in format YYYY-MM'),
+    sourceAccountId: z.string().uuid(),
+    amount: z.coerce.number().positive('Amount must be positive'),
+    date: localDateSchema,
+    description: z.string().max(255).optional(),
+  }).strict(),
+]);
+export type ConfirmInvoicePaymentInput = z.infer<typeof confirmInvoicePaymentSchema>;
 
 export const accountRuleSchema = z.object({
   package: z.string().min(1, 'package is required').max(150).refine(noNul, NUL_MESSAGE),

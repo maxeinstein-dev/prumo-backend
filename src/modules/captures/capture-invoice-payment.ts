@@ -1,5 +1,6 @@
 import { isXpKind } from './capture-xp.js';
 import { readingOf } from './capture-pairing.js';
+import { QUICK_TIME_ZONE } from './capture-quick.js';
 
 /**
  * A bank notification of the debit that pays a card invoice. "Pagar fatura" already writes that payment (an EXPENSE of the
@@ -12,6 +13,19 @@ import { readingOf } from './capture-pairing.js';
 export const INVOICE_PAYMENT_MATCH_DAYS = 5;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: QUICK_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/** `YYYY-MM-DD` of the capture in the household's zone: the day the payment is dated and compared on. */
+export function captureDay(postedAt: Date): string {
+  return dayFormat.format(postedAt);
+}
+
+/** First and last instant (UTC midnights) of the match window around `day`, for the database query. */
+export function matchWindow(day: string): { gte: Date; lte: Date } {
+  const base = new Date(`${day}T00:00:00.000Z`).getTime();
+  return { gte: new Date(base - INVOICE_PAYMENT_MATCH_DAYS * DAY_MS), lte: new Date(base + (INVOICE_PAYMENT_MATCH_DAYS + 1) * DAY_MS - 1) };
+}
 
 /** An outflow with a value that is not a card purchase (a card does not pay an invoice) nor an investment draft. */
 export function canBeInvoicePayment(parsed: unknown): boolean {

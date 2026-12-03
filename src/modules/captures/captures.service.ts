@@ -346,7 +346,7 @@ export async function countCaptures(householdId: string, status: CaptureStatusVa
   return prisma.capturedNotification.count({ where: { householdId, status } });
 }
 
-async function loadCapture(householdId: string, id: string) {
+export async function loadCapture(householdId: string, id: string) {
   const capture = await prisma.capturedNotification.findFirst({
     where: { id, householdId },
     select: { ...CAPTURE_SELECT, dedupKey: true },
@@ -360,7 +360,7 @@ export function captureSourceRef(dedupKey: string): string {
   return `notif:${dedupKey}`;
 }
 
-const isUniqueViolation = (error: unknown): boolean => (error as { code?: unknown })?.code === 'P2002';
+export const isUniqueViolation = (error: unknown): boolean => (error as { code?: unknown })?.code === 'P2002';
 
 /**
  * 409: the capture is CONFIRMED but its transaction was deleted afterwards (the FK sets transaction_id to NULL).
@@ -566,7 +566,7 @@ async function confirmInInstallments(
 }
 
 /** The loser of a confirm race (or a retry after a crash): converge on the transaction that owns the reference. */
-async function resolveSourceRefConflict(householdId: string, captureId: string, sourceRef: string, original: unknown): Promise<ConfirmResult> {
+export async function resolveSourceRefConflict(householdId: string, captureId: string, sourceRef: string, original: unknown): Promise<ConfirmResult> {
   const owner = await prisma.transaction.findFirst({ where: { householdId, sourceRef }, select: { id: true } });
   if (!owner) throw original; // the unique violation was about something else
   const current = await prisma.capturedNotification.findFirst({ where: { id: captureId, householdId }, select: { status: true, transactionId: true } });

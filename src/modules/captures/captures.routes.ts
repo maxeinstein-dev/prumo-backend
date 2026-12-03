@@ -12,6 +12,7 @@ import {
   captureActionQuerySchema,
   captureIdParamSchema,
   confirmCaptureSchema,
+  confirmInvoicePaymentSchema,
   confirmInvestmentCaptureSchema,
   listStudyQuerySchema,
   confirmTransferSchema,
@@ -24,6 +25,7 @@ import {
 } from './captures.schema.js';
 import * as capturesService from './captures.service.js';
 import * as xp from './captures.xp.js';
+import * as invoicePayment from './captures.invoice-payment.js';
 
 // A device posts in small bursts, so 120 requests a minute is far above real use and still bounds a leaked token.
 // Keyed by the token hash (not the token) so every device has its own budget behind the same NAT/proxy; without a
@@ -305,6 +307,44 @@ export async function captureRoutes(app: FastifyInstance) {
     await requireEditor(request, householdId);
 
     const result = await xp.confirmInvestmentCapture({ householdId, userId: user.id }, id, input);
+    return reply.status(result.created ? 201 : 200).send({ success: true, data: result });
+  });
+
+  /** GET /captures/:id/invoice-payment-options : what the confirmation offers when the capture pays a card invoice. */
+  app.get('/:id/invoice-payment-options', {
+    ...jwt,
+    schema: {
+      ...jwtRoute,
+      description: 'The options to confirm a capture as the payment of a card invoice (member): the invoice payments already written with the same value near its day (not yet taken by another capture), the invoices of the cards around that day with what is still owed, and the suggested one. Read-only. A capture that cannot be a payment (a card purchase, an income, no value) answers eligible: false.',
+      response: { 200: objectResponse },
+    },
+  }, async (request, reply) => {
+    const { id } = captureIdParamSchema.parse(request.params);
+    const query = captureActionQuerySchema.parse(request.query);
+    const householdId = await resolveHousehold(request, query.householdId);
+    await requireHouseholdMember(request, householdId);
+    const data = await invoicePayment.invoicePaymentOptions(householdId, id);
+    return reply.send({ success: true, data });
+  });
+
+  /** POST /captures/:id/confirm-invoice-payment : the capture is the payment of an invoice (written now, or matched). */
+  app.post('/:id/confirm-invoice-payment', {
+    ...jwt,
+    schema: {
+      ...jwtRoute,
+      description: 'Confirm a PENDING capture as the payment of a card invoice (EDITOR+). mode "pay" writes the payment as "Pagar fatura" does, with the capture reference (201); mode "match" confirms the capture with the invoice payment already written, of the same value, creating nothing (200). Idempotent: an already confirmed capture answers 200 with its transaction. A card purchase or an income is a 400.',
+      response: { 200: objectResponse, 201: objectResponse },
+    },
+  }, async (request, reply) => {
+    const { id } = captureIdParamSchema.parse(request.params);
+    const query = captureActionQuerySchema.parse(request.query);
+    const input = confirmInvoicePaymentSchema.parse(request.body);
+    const authUser = getAuthUser(request);
+    const user = await getUserByFirebaseUid(authUser.uid, authUser.email);
+    const householdId = await resolveHousehold(request, query.householdId);
+    await requireEditor(request, householdId);
+
+    const result = await invoicePayment.confirmInvoicePaymentCapture({ householdId, userId: user.id }, id, input);
     return reply.status(result.created ? 201 : 200).send({ success: true, data: result });
   });
 

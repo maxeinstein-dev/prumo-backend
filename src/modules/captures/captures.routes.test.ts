@@ -124,6 +124,16 @@ vi.mock('../../shared/config/firebase.js', () => ({
   getFirebaseAuth: () => ({ verifyIdToken: vi.fn().mockRejectedValue(new Error('not a Firebase token')) }),
 }));
 
+// The invoice payment routes only delegate: their service has its own tests (captures.confirm-invoice-payment.test.ts).
+const invoicePayment = vi.hoisted(() => ({
+  options: vi.fn(async () => ({ eligible: true, day: '2026-12-02', amount: 10, existing: [], invoices: [], suggestion: null })),
+  confirm: vi.fn(async () => ({ created: true, capture: { id: 'c', status: 'CONFIRMED', transactionId: 't' }, transaction: { id: 't' } })),
+}));
+vi.mock('./captures.invoice-payment.js', () => ({
+  invoicePaymentOptions: invoicePayment.options,
+  confirmInvoicePaymentCapture: invoicePayment.confirm,
+}));
+
 const { deviceRoutes } = await import('../devices/index.js');
 const { captureRoutes, capturesRateLimit } = await import('./index.js');
 const { generateDeviceToken, hashDeviceToken } = await import('../devices/index.js');
@@ -700,5 +710,47 @@ describe('POST /captures: Gmail senders and duplicate e-mails', () => {
     const shared = await newToken({ name: 'Outro', householdId: SHARED_ID });
     await post(shared, { items: [googlePay()] });
     expect(store.captures.find((c) => c.package === GM)!.status).toBe('PENDING');
+  });
+});
+
+describe('invoice payment of a capture (user JWT)', () => {
+  const CAPTURE_ID = '9e8d7c6b-5a49-4382-9716-0f1e2d3c4b5a';
+  const CARD_ID = 'ab1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
+  const BANK_ID = 'bc2d3e4f-5a6b-4c7d-9e8f-0a1b2c3d4e5f';
+  const PAYMENT_ID = 'cd3e4f5a-6b7c-4d8e-8f9a-1b2c3d4e5f60';
+
+  it('GET /captures/:id/invoice-payment-options answers the options of the personal household', async () => {
+    const res = await app.inject({ method: 'GET', url: `/captures/${CAPTURE_ID}/invoice-payment-options`, headers: userJwt() });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toMatchObject({ eligible: true, day: '2026-12-02' });
+    expect(invoicePayment.options).toHaveBeenCalledWith(PERSONAL_ID, CAPTURE_ID);
+  });
+
+  it('GET options of a household the caller is not a member of is a 403', async () => {
+    const res = await app.inject({ method: 'GET', url: `/captures/${CAPTURE_ID}/invoice-payment-options?householdId=dd1f4c74-2b2a-4c5a-8c7b-8f8c3d4e5f60`, headers: userJwt() });
+    expect(res.statusCode).toBe(403);
+    expect(invoicePayment.options).not.toHaveBeenCalled();
+  });
+
+  it('POST /captures/:id/confirm-invoice-payment pays (201) or matches (200)', async () => {
+    const pay = await app.inject({
+      method: 'POST', url: `/captures/${CAPTURE_ID}/confirm-invoice-payment`, headers: userJwt(),
+      payload: { mode: 'pay', cardAccountId: CARD_ID, month: '2026-12', sourceAccountId: BANK_ID, amount: 10, date: '2026-12-02' },
+    });
+    expect(pay.statusCode).toBe(201);
+    expect(invoicePayment.confirm).toHaveBeenCalledWith({ householdId: PERSONAL_ID, userId: USER_ID }, CAPTURE_ID, expect.objectContaining({ mode: 'pay', cardAccountId: CARD_ID }));
+
+    invoicePayment.confirm.mockResolvedValueOnce({ created: false, matched: true, capture: { id: 'c', status: 'CONFIRMED', transactionId: PAYMENT_ID }, transaction: { id: PAYMENT_ID } } as never);
+    const match = await app.inject({ method: 'POST', url: `/captures/${CAPTURE_ID}/confirm-invoice-payment`, headers: userJwt(), payload: { mode: 'match', transactionId: PAYMENT_ID } });
+    expect(match.statusCode).toBe(200);
+    expect(match.json().data).toMatchObject({ matched: true, capture: { transactionId: PAYMENT_ID } });
+  });
+
+  it('refuses a body without a mode (400) and a VIEWER (403)', async () => {
+    expect((await app.inject({ method: 'POST', url: `/captures/${CAPTURE_ID}/confirm-invoice-payment`, headers: userJwt(), payload: { transactionId: PAYMENT_ID } })).statusCode).toBe(400);
+    store.members.set(`${SHARED_ID}:${USER_ID}`, 'VIEWER');
+    const viewer = await app.inject({ method: 'POST', url: `/captures/${CAPTURE_ID}/confirm-invoice-payment?householdId=${SHARED_ID}`, headers: userJwt(), payload: { mode: 'match', transactionId: PAYMENT_ID } });
+    expect(viewer.statusCode).toBe(403);
+    expect(invoicePayment.confirm).not.toHaveBeenCalled();
   });
 });
