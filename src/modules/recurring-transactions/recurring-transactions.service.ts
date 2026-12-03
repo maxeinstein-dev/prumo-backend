@@ -672,7 +672,8 @@ export async function executeRecurringTransaction(
       // the link (a confirmed notification capture, the card statement, the sheet, or a hand-typed row). Adopt it
       // instead of creating a duplicate: same household and account, same type, unlinked, dated from a few days before
       // the due day (even in the previous month) to the end of its month, and the same name or a similar one with a
-      // close amount (rules in recurring-adopt-match.ts). The row is not changed apart from the link. The link is
+      // close amount (rules in recurring-adopt-match.ts). The row is not changed apart from the link and its planned amount (the
+      // forecast of the month; its amount stays what was paid). The link is
       // conditional (still unlinked): a writer that does not take this lock cannot be adopted twice, and the next
       // candidate is tried.
       const names = recurrenceNameKeys(recurring.description, recurring.aliases);
@@ -704,7 +705,8 @@ export async function executeRecurringTransaction(
         for (const candidateId of ranked) {
           const linked = await tx.transaction.updateMany({
             where: { id: candidateId, householdId, recurringTransactionId: null },
-            data: { recurringTransactionId: recurring.id },
+            // The row keeps its amount (what was paid); it gets the forecast of the month as its planned amount
+            data: { recurringTransactionId: recurring.id, plannedAmount: new Prisma.Decimal(fullAmount) },
           });
           if (linked.count !== 1) continue;
           const adopted = await tx.transaction.findFirst({
@@ -731,6 +733,9 @@ export async function executeRecurringTransaction(
         accountId: payAccount.id,
         categoryName,
         amount: new Prisma.Decimal(occurrenceAmount),
+        // The forecast of the month ("previsto"), before an early-payment discount or a typed payment amount. Confirming
+        // the payment with the exact value changes `amount` only, so the two can be compared later.
+        plannedAmount: new Prisma.Decimal(fullAmount),
         description: recurring.description || `Recurring: ${categoryName}`,
         date: transactionDate,
         notes: `${payNow ? 'Paid ahead from' : 'Auto-generated from'} recurring transaction: ${recurring.id} on ${new Date().toISOString()}`,

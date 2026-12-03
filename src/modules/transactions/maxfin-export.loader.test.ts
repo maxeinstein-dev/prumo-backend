@@ -40,6 +40,7 @@ const base = {
   sourceRef: null,
   attachmentUrl: null,
   invoicePaymentAccountId: null,
+  plannedAmount: null,
   shares: [],
 };
 
@@ -74,6 +75,15 @@ describe('loadMaxFinExport', () => {
     expect(byDescription['Mercado']).toMatchObject({ amount: 120.5, shareHint: { kind: 'split', person: 'Fulana', percent: 50 } });
     expect(byDescription['Loja 3/10']).toMatchObject({ section: 'credit', amount: 90 });
     expect(byDescription['Ração']?.categoryKey).toBe('Pets');
+  });
+
+  it('reads the forecast kept apart from the paid amount (planned_amount) and shows both', async () => {
+    const { db, transactionFindMany } = fakeDb([
+      { ...base, id: 't1', description: 'Escola', amount: dec(175), plannedAmount: dec(200), recurringTransactionId: 'rec-1' },
+    ]);
+    const out = await loadMaxFinExport(db, { householdId: HH, month: '2026-12' });
+    expect(transactionFindMany.mock.calls[0]?.[0].select.plannedAmount).toBe(true);
+    expect(out.rows.find((r) => r[1] === 'Escola')?.slice(6, 9)).toEqual(['R$ 200,00', 'R$ 175,00', 'R$ 25,00']);
   });
 
   it('a legacy invoice payment (marker only in attachmentUrl) is also left out', async () => {

@@ -44,6 +44,7 @@ function tx(over: Partial<MaxFinExportTransaction>): MaxFinExportTransaction {
     sourceRef: null,
     isInvoicePayment: false,
     shares: [],
+    plannedAmount: null,
     ...over,
   };
 }
@@ -101,6 +102,70 @@ describe('buildMaxFinGrid: layout', () => {
     const row = out.rows.find((r) => r[1] === 'Aluguel');
     expect(row?.[6]).toBe('R$ 1.300,00');
     expect(row?.[7]).toBe('R$ 1.300,00');
+  });
+});
+
+describe('buildMaxFinGrid: forecast (Previsto), paid (Realizado) and what is left (Saldo)', () => {
+  const rowOf = (out: { rows: string[][] }, description: string) => out.rows.find((r) => r[1] === description)!;
+  const totals = (out: { rows: string[][] }) => out.rows.filter((r) => r[1] === 'Total');
+
+  it('a bill paid below its forecast (early discount, a cheaper water bill): Previsto, Realizado and the difference', () => {
+    const { out } = roundTrip([tx({ description: 'Escola', amount: 175, plannedAmount: 200, recurringTransactionId: 'rec-1' })]);
+    expect(rowOf(out, 'Escola').slice(6, 9)).toEqual(['R$ 200,00', 'R$ 175,00', 'R$ 25,00']);
+  });
+
+  it('a bill still open: Previsto is the forecast, nothing realized, all of it left', () => {
+    const { out } = roundTrip([tx({ description: 'Energia', amount: 180, plannedAmount: 180, paid: false, recurringTransactionId: 'rec-2' })]);
+    expect(rowOf(out, 'Energia').slice(6, 9)).toEqual(['R$ 180,00', '', 'R$ 180,00']);
+  });
+
+  it('a bill corrected before paying shows the corrected value as what is expected', () => {
+    const { out } = roundTrip([tx({ description: 'Energia', amount: 171.42, plannedAmount: 180, paid: false, recurringTransactionId: 'rec-2' })]);
+    expect(rowOf(out, 'Energia').slice(6, 9)).toEqual(['R$ 171,42', '', 'R$ 171,42']);
+  });
+
+  it('a row imported from the sheet keeps the forecast written in its note', () => {
+    const { out } = roundTrip([
+      tx({ description: 'Internet', amount: 110, notes: 'previsto R$ 120,00', sourceRef: 'maxfin:2026-12:bills:14' }),
+    ]);
+    expect(rowOf(out, 'Internet').slice(6, 9)).toEqual(['R$ 120,00', 'R$ 110,00', 'R$ 10,00']);
+  });
+
+  it('without a forecast the amount is both: nothing left once paid', () => {
+    const { out } = roundTrip([tx({ description: 'Pix Padaria', amount: 35, accountId: WALLET })]);
+    expect(rowOf(out, 'Pix Padaria').slice(6, 9)).toEqual(['R$ 35,00', 'R$ 35,00', 'R$ 0,00']);
+  });
+
+  it('a refund keeps its sign in every column', () => {
+    const { out } = roundTrip([tx({ description: 'Estorno loja', type: 'INCOME', isRefund: true, amount: 20, accountId: WALLET })]);
+    expect(rowOf(out, 'Estorno loja').slice(6, 9)).toEqual(['-R$ 20,00', '-R$ 20,00', 'R$ 0,00']);
+  });
+
+  it('the block Total sums the forecasts and the payments, and shows what is left', () => {
+    const { out } = roundTrip([
+      tx({ description: 'Escola', amount: 175, plannedAmount: 200, recurringTransactionId: 'rec-1' }),
+      tx({ description: 'Energia', amount: 180, plannedAmount: 180, paid: false, recurringTransactionId: 'rec-2' }),
+    ]);
+    expect(totals(out)[0].slice(6, 9)).toEqual(['R$ 380,00', 'R$ 175,00', 'R$ 205,00']);
+  });
+
+  it('an income received above its forecast: Previsto, Recebido and nothing more to receive', () => {
+    const { out } = roundTrip([
+      tx({ type: 'INCOME', description: 'Vale', amount: 712.4, plannedAmount: 690, categoryName: CategoryName.SALARY }),
+    ]);
+    expect(rowOf(out, 'Vale').slice(3, 6)).toEqual(['R$ 690,00', 'R$ 712,40', '']);
+  });
+
+  it('an income still to receive: Previsto and À receber are the forecast', () => {
+    const { out } = roundTrip([
+      tx({ type: 'INCOME', description: 'Salário', amount: 3000, plannedAmount: 3000, paid: false, categoryName: CategoryName.SALARY }),
+    ]);
+    expect(rowOf(out, 'Salário').slice(3, 6)).toEqual(['R$ 3.000,00', '', 'R$ 3.000,00']);
+  });
+
+  it('the importer still reads the paid amount back when the forecast differs', () => {
+    const { parsed } = roundTrip([tx({ description: 'Escola', amount: 175, plannedAmount: 200, recurringTransactionId: 'rec-1' })]);
+    expect(parsed.rows[0]).toMatchObject({ description: 'Escola', amount: 175, paid: true });
   });
 });
 

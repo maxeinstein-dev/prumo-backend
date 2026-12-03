@@ -20,7 +20,7 @@ import { COMPETENCE_MONTH_RE, effectiveMonth } from '../../shared/utils/competen
 import { isCustomCategoryName, toCustomCategoryId } from '../../shared/utils/categoryHelpers.js';
 import { effectiveClosingDay } from '../accounts/closing-day.js';
 import { creditCardInvoiceWindow } from './credit-card-invoice-window.js';
-import { parseInstallment } from './parsers/maxfin.parser.js';
+import { parseInstallment, parseMoneyBR } from './parsers/maxfin.parser.js';
 import type { MaxFinSectionKey } from './parsers/maxfin.types.js';
 
 export interface MaxFinExportAccount {
@@ -59,6 +59,8 @@ export interface MaxFinExportTransaction {
   /** The payment of a card invoice: the purchases are already rows of the card block, so it is not one. */
   isInvoicePayment: boolean;
   shares: MaxFinExportShare[];
+  /** Forecast kept when a recurrence generated (or took over) the row; null for any other row. */
+  plannedAmount: number | null;
 }
 
 export interface MaxFinExportInput {
@@ -201,7 +203,31 @@ interface Entry {
   tx: MaxFinExportTransaction;
   /** Signed value of the block: negative when the row is of the opposite type of its block (refund, credit). */
   cents: number;
+  /** Signed forecast ("Previsto"), same sign as `cents`. */
+  plannedCents: number;
   cells: string[];
+}
+
+/** The forecast the sheet importer kept in the note ("previsto R$ 120,00"), or null. */
+function noteForecast(notes: string | null): number | null {
+  for (const part of (notes ?? '').split(' · ')) {
+    const match = /^previsto (.+)$/.exec(part.trim());
+    if (match) return parseMoneyBR(match[1]);
+  }
+  return null;
+}
+
+/**
+ * "Previsto" of a row, signed like its value. Once paid, the forecast kept apart from the paid amount: the recurrence's
+ * (`plannedAmount`) or the one the sheet importer wrote in the note; without one, the amount itself. While open, the
+ * current amount is the expectation (a bill corrected before paying shows the corrected value).
+ */
+function plannedCentsOf(tx: MaxFinExportTransaction, cents: number): number {
+  if (!tx.paid) return cents;
+  const forecast = tx.plannedAmount ?? noteForecast(tx.notes);
+  if (forecast === null) return cents;
+  const magnitude = toCents(Math.abs(forecast));
+  return cents < 0 ? -magnitude : magnitude;
 }
 
 function byDateThenDescription(a: Entry, b: Entry): number {
@@ -244,19 +270,22 @@ export function buildMaxFinGrid(input: MaxFinExportInput): MaxFinExportResult {
     const cents = tx.type === blockType ? magnitude : -magnitude;
     const category = categoryLabel(tx, section, customs);
     const value = formatCents(cents);
+    const plannedCents = plannedCentsOf(tx, cents);
+    const planned = formatCents(plannedCents);
     const note = noteCell(tx);
     const base = { 1: descriptionCell(tx, category), 2: category, 9: note };
+    // Like the user's tab: Previsto, Realizado (only once paid) and what is left of the forecast (Saldo / À receber)
     const cells =
       section === 'income'
-        ? row({ ...base, 3: value, ...(tx.paid ? { 4: value } : { 5: value }) })
-        : row({ ...base, 6: value, ...(tx.paid ? { 7: value } : {}) });
-    sections[section].push({ tx, cents, cells });
+        ? row({ ...base, 3: planned, ...(tx.paid ? { 4: value } : { 5: planned }) })
+        : row({ ...base, 6: planned, ...(tx.paid ? { 7: value } : {}), 8: formatCents(plannedCents - (tx.paid ? cents : 0)) });
+    sections[section].push({ tx, cents, plannedCents, cells });
   }
   for (const entries of Object.values(sections)) entries.sort(byDateThenDescription);
 
-  const planned = (entries: Entry[]) => sum(entries.map((e) => e.cents));
+  const planned = (entries: Entry[]) => sum(entries.map((e) => e.plannedCents));
   const realized = (entries: Entry[]) => sum(entries.filter((e) => e.tx.paid).map((e) => e.cents));
-  const open = (entries: Entry[]) => sum(entries.filter((e) => !e.tx.paid).map((e) => e.cents));
+  const open = (entries: Entry[]) => sum(entries.filter((e) => !e.tx.paid).map((e) => e.plannedCents));
 
   const grid: string[][] = [];
   const year = input.month.slice(0, 4);
@@ -270,7 +299,12 @@ export function buildMaxFinGrid(input: MaxFinExportInput): MaxFinExportResult {
   expenseBlocks.forEach((key, index) => {
     const entries = sections[key];
     for (const entry of entries) grid.push(entry.cells);
-    grid.push(row({ 1: 'Total', 6: formatCents(planned(entries)), 7: formatCents(realized(entries)) }));
+    grid.push(row({
+      1: 'Total',
+      6: formatCents(planned(entries)),
+      7: formatCents(realized(entries)),
+      8: formatCents(planned(entries) - realized(entries)),
+    }));
     if (index < expenseBlocks.length - 1) grid.push(blank());
   });
   grid.push(blank());

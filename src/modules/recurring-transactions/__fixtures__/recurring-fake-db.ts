@@ -16,7 +16,7 @@ const SPECS: Record<string, { unique: string[][]; defaults: () => Record<string,
     unique: [['householdId', 'sourceRef']],
     defaults: () => ({
       description: null, notes: null, sourceRef: null, paid: true, accountId: null, recurringTransactionId: null,
-      installmentId: null, installmentNumber: null, totalInstallments: null, attachmentUrl: null, type: 'EXPENSE', competenceMonth: null,
+      installmentId: null, installmentNumber: null, totalInstallments: null, attachmentUrl: null, type: 'EXPENSE', competenceMonth: null, plannedAmount: null,
     }),
   },
   recurringTransaction: {
@@ -49,7 +49,7 @@ function prismaError(code: string, message: string): Error {
 
 function toStored(field: string, value: unknown): unknown {
   if (value instanceof Date) return dayString(value);
-  if ((field === 'amount' || field === 'dailyRate' || field === 'earlyDiscountValue' || field === 'percent') && value !== null && typeof value === 'object') return Number(String(value));
+  if ((field === 'amount' || field === 'plannedAmount' || field === 'dailyRate' || field === 'earlyDiscountValue' || field === 'percent') && value !== null && typeof value === 'object') return Number(String(value));
   return value;
 }
 
