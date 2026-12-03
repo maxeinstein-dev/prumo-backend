@@ -80,6 +80,7 @@ vi.mock('../../shared/db/prisma.js', () => ({
       }),
     },
     captureAccountRule: { findMany: vi.fn(async () => []) },
+    account: { findMany: vi.fn(async () => []) },
     captureCardRule: {
       findMany: vi.fn(async ({ where }: { where: { householdId: string } }) => store.cardRules.filter((r) => r.householdId === where.householdId)),
     },

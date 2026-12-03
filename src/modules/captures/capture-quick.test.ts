@@ -65,10 +65,11 @@ describe('quickConfirmBody', () => {
     expect(quickConfirmBody(suggestion(), { kind: 'XP_INCOME', transferPair: false })).toEqual({ ok: false, reason: 'investment' });
   });
 
-  it('is refused above R$ 300 (decision of 02/12/2026): the amount comes from the text the device sends, so a stolen token could not confirm a large invented purchase', () => {
-    expect(QUICK_MAX_CENTS).toBe(30000);
-    expect(quickConfirmBody(suggestion({ amount: 300 }), plain).ok).toBe(true);
-    expect(quickConfirmBody(suggestion({ amount: 300.01 }), plain)).toEqual({ ok: false, reason: 'over-limit' });
+  it('is refused above R$ 5.000 (raised by the user on 03/12/2026 from R$ 300, to cover the largest purchase or invoice payment): the amount comes from the text the device sends, so a stolen token could not confirm a larger invented one', () => {
+    expect(QUICK_MAX_CENTS).toBe(500000);
+    expect(quickConfirmBody(suggestion({ amount: 3000 }), plain).ok).toBe(true);
+    expect(quickConfirmBody(suggestion({ amount: 5000 }), plain).ok).toBe(true);
+    expect(quickConfirmBody(suggestion({ amount: 5000.01 }), plain)).toEqual({ ok: false, reason: 'over-limit' });
   });
 
   it('is refused when the date does not parse', () => {

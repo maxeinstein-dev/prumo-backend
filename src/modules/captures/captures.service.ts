@@ -18,6 +18,7 @@ import { captureInstallmentPlanId, captureInstallmentRef, installmentAmountsCent
 import { isXpKind } from './capture-xp.js';
 import { loadInvestmentHints, type InvestmentHint } from './captures.xp.js';
 import { TRANSFER_WINDOW_MS, isTransferIn, isTransferOut, ownTransferPairs } from './capture-transfer.js';
+import { effectiveAccountRules } from './capture-bank-accounts.js';
 
 /**
  * A notice is dismissed (decided 13/11/2026; "restore" brings it back); anything else waits for the user. XP (P21 L6): a
@@ -306,6 +307,18 @@ async function loadCategoryHints(householdId: string, rows: readonly CaptureRow[
 /** Newest first; `id` breaks ties between captures of the same instant so cursor pages neither overlap nor skip. */
 const CAPTURE_ORDER: Prisma.CapturedNotificationOrderByWithRelationInput[] = [{ postedAt: 'desc' }, { id: 'desc' }];
 
+/**
+ * The account rules a suggestion uses: the user's own, widened to the whole bank and, with none, guessed from the account
+ * names (capture-bank-accounts.ts). The rules screen still lists only the ones the user set.
+ */
+async function loadSuggestionRules(householdId: string) {
+  const [rules, accounts] = await Promise.all([
+    prisma.captureAccountRule.findMany({ where: { householdId }, select: { package: true, kind: true, accountId: true } }),
+    prisma.account.findMany({ where: { householdId, isActive: true }, select: { id: true, name: true, type: true } }),
+  ]);
+  return effectiveAccountRules(rules, accounts);
+}
+
 export async function listCaptures(householdId: string, query: { status: CaptureStatusValue; cursor?: string; limit: number }) {
   const [rows, rules, cardRules] = await Promise.all([
     prisma.capturedNotification.findMany({
@@ -314,7 +327,7 @@ export async function listCaptures(householdId: string, query: { status: Capture
       orderBy: CAPTURE_ORDER,
       ...buildPaginationArgs({ cursor: query.cursor, limit: query.limit }),
     }),
-    prisma.captureAccountRule.findMany({ where: { householdId }, select: { package: true, kind: true, accountId: true } }),
+    loadSuggestionRules(householdId),
     prisma.captureCardRule.findMany({ where: { householdId }, select: { package: true, cardLast4: true, accountId: true } }),
   ]);
   const page = createPaginatedResponse(rows, query.limit);
@@ -829,7 +842,7 @@ async function quickBodies(
   rows: readonly CaptureRow[],
 ): Promise<Map<string, { ok: true; body: QuickConfirmBody } | { ok: false; reason: QuickRefusal }>> {
   const [rules, cardRules] = await Promise.all([
-    prisma.captureAccountRule.findMany({ where: { householdId }, select: { package: true, kind: true, accountId: true } }),
+    loadSuggestionRules(householdId),
     prisma.captureCardRule.findMany({ where: { householdId }, select: { package: true, cardLast4: true, accountId: true } }),
   ]);
   const [hints, pairs] = await Promise.all([loadCategoryHints(householdId, rows), loadTransferPairs(householdId, rows, rules, cardRules)]);
