@@ -28,8 +28,9 @@ describe('effectiveAccountRules: the account of a capture from the bank app, wit
     expect(accountFor(rules, GM, 'PIX_OUT')).toBe('mp');
   });
 
-  it('a Google Pay Pix (e-mail) names no bank: it gets no account', () => {
-    expect(accountFor(effectiveAccountRules([], [NU_CHK, MP]), GM, 'WALLET_PIX_OUT')).toBeNull();
+  it('a Google Pay Pix (e-mail) goes to the Nubank card, the card the user pays with there (decided 03/12/2026)', () => {
+    expect(accountFor(effectiveAccountRules([], [NU_CARD, NU_CHK, MP]), GM, 'WALLET_PIX_OUT')).toBe('nu-card');
+    expect(accountFor(effectiveAccountRules([{ package: NU, kind: 'CARD_PURCHASE', accountId: 'card-b' }], []), GM, 'WALLET_PIX_OUT')).toBe('card-b');
   });
 
   it('one rule set for a kind covers the whole side of that bank', () => {

@@ -3,7 +3,7 @@
  * two accounts: every card purchase from the Nubank app is the Nubank card, whatever the card ending (they all go to
  * the same invoice); a Pix from the Nubank or Mercado Pago app, sent or received, is that bank's account. Refunds
  * follow what they undo: the Nubank ones are card refunds ("A compra ... foi estornada"); a Mercado Pago one goes back
- * to the account. The Mercado Pago e-mails (Gmail) are the same bank as its app.
+ * to the account. The Mercado Pago e-mails (Gmail) are the same bank as its app; a Pix through Google Pay (Gmail) is paid with the Nubank card.
  *
  * Pure: from the rules the user set and the household's accounts, the (package, kind) rules the suggestion uses. In
  * order: the user's own rule for that (package, kind); a rule the user set for another kind of the same bank and side;
@@ -30,8 +30,10 @@ const ENTRIES: ReadonlyArray<{ package: string; kind: string; bank: Bank; side: 
   { package: 'com.mercadopago.wallet', kind: 'PIX_OUT', bank: 'mercadopago', side: 'account' },
   { package: 'com.mercadopago.wallet', kind: 'PIX_IN', bank: 'mercadopago', side: 'account' },
   { package: 'com.mercadopago.wallet', kind: 'REFUND', bank: 'mercadopago', side: 'account' },
-  // The Mercado Pago e-mail of a Pix sent (the Google Pay one, WALLET_PIX_OUT, names no bank and is left out)
+  // The Mercado Pago e-mail of a Pix sent
   { package: 'com.google.android.gm', kind: 'PIX_OUT', bank: 'mercadopago', side: 'account' },
+  // A Pix through Google Pay names no bank; the user pays it with the Nubank card (decided 03/12/2026, editable when confirming)
+  { package: 'com.google.android.gm', kind: 'WALLET_PIX_OUT', bank: 'nubank', side: 'card' },
 ];
 
 const BANK_NAME: Record<Bank, RegExp> = {
