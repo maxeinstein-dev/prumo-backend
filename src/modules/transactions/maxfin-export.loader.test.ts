@@ -86,6 +86,21 @@ describe('loadMaxFinExport', () => {
     expect(out.rows.find((r) => r[1] === 'Escola')?.slice(6, 9)).toEqual(['R$ 200,00', 'R$ 175,00', 'R$ 25,00']);
   });
 
+  it('adds the occurrences the recurrences have not generated yet, as forecast bills still open', async () => {
+    const { db } = fakeDb([]);
+    const pendingOccurrences = vi.fn(async () => [
+      {
+        id: 'pending:rec-1:2026-12-10', type: 'EXPENSE', accountId: 'chk', categoryName: CategoryName.HOUSING, description: 'Condomínio',
+        amount: 300, plannedAmount: 300, date: '2026-12-10', notes: null, paid: false, competenceMonth: '2026-12', isRefund: false,
+        installmentNumber: null, totalInstallments: null, recurringTransactionId: 'rec-1', sourceRef: null, isInvoicePayment: false, shares: [],
+      },
+    ]);
+    const out = await loadMaxFinExport({ ...db, pendingOccurrences }, { householdId: HH, month: '2026-12' });
+    expect(pendingOccurrences).toHaveBeenCalledWith({ householdId: HH, month: '2026-12' });
+    expect(out.rows.find((r) => r[1] === 'Condomínio')?.slice(6, 9)).toEqual(['R$ 300,00', '', 'R$ 300,00']);
+    expect(parseMaxFinGrid(out.rows, { sheetName: out.tabName }).rows[0]).toMatchObject({ section: 'bills', amount: 300, paid: false });
+  });
+
   it('a legacy invoice payment (marker only in attachmentUrl) is also left out', async () => {
     const { db } = fakeDb([{ ...base, id: 't1', description: 'Fatura', attachmentUrl: 'invoice_pay:card:2026-10' }]);
     const out = await loadMaxFinExport(db, { householdId: HH, month: '2026-12' });

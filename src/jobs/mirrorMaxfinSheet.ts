@@ -14,7 +14,8 @@ import '../shared/config/env.js';
 
 import { prisma } from '../shared/db/prisma.js';
 import { COMPETENCE_MONTH_RE } from '../shared/utils/competence.js';
-import { loadMaxFinExport, type MaxFinExportDb } from '../modules/transactions/maxfin-export.loader.js';
+import { loadMaxFinExport } from '../modules/transactions/maxfin-export.loader.js';
+import { prismaMaxFinExportDb } from '../modules/transactions/maxfin-export.pending.js';
 import { MAXFIN_MIRROR_TAB_SUFFIX } from '../modules/transactions/maxfin-export.js';
 import { createGoogleAccessToken, SheetMirrorError, writeMirrorTab, type FetchLike } from '../modules/sheet-mirror/google-sheets.js';
 
@@ -100,7 +101,7 @@ async function main() {
       now: new Date(),
       deps: {
         getToken: () => createGoogleAccessToken({ serviceAccountJson: env.GOOGLE_SHEETS_SA_JSON ?? '', fetch: fetcher, now: new Date() }),
-        loadGrid: (args) => loadMaxFinExport(prisma as unknown as MaxFinExportDb, args),
+        loadGrid: (args) => loadMaxFinExport(prismaMaxFinExportDb(), args),
         writeTab: (args) => writeMirrorTab({ ...args, fetch: fetcher }),
       },
     });

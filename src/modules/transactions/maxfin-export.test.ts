@@ -153,7 +153,19 @@ describe('buildMaxFinGrid: forecast (Previsto), paid (Realizado) and what is lef
     const { out } = roundTrip([
       tx({ type: 'INCOME', description: 'Vale', amount: 712.4, plannedAmount: 690, categoryName: CategoryName.SALARY }),
     ]);
-    expect(rowOf(out, 'Vale').slice(3, 6)).toEqual(['R$ 690,00', 'R$ 712,40', '']);
+    expect(rowOf(out, 'Vale').slice(3, 6)).toEqual(['R$ 690,00', 'R$ 712,40', '-R$ 22,40']);
+  });
+
+  it('an income received below its forecast (paid in part): what is still to receive', () => {
+    const { out } = roundTrip([
+      tx({ type: 'INCOME', description: 'Ajuda', amount: 200, plannedAmount: 300, categoryName: CategoryName.OTHER_INCOME }),
+    ]);
+    expect(rowOf(out, 'Ajuda').slice(3, 6)).toEqual(['R$ 300,00', 'R$ 200,00', 'R$ 100,00']);
+  });
+
+  it('an income received as forecast: nothing to receive, written as zero like the sheet', () => {
+    const { out } = roundTrip([tx({ type: 'INCOME', description: 'Bico', amount: 50, categoryName: CategoryName.OTHER_INCOME })]);
+    expect(rowOf(out, 'Bico').slice(3, 6)).toEqual(['R$ 50,00', 'R$ 50,00', 'R$ 0,00']);
   });
 
   it('an income still to receive: Previsto and À receber are the forecast', () => {

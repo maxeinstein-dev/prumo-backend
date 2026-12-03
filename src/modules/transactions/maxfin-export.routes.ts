@@ -4,7 +4,8 @@ import { prisma } from '../../shared/db/prisma.js';
 import { authMiddleware } from '../../shared/middleware/auth.middleware.js';
 import { ensurePersonalHousehold, requireHouseholdMember } from '../../shared/middleware/authorization.middleware.js';
 import { COMPETENCE_MONTH_RE } from '../../shared/utils/competence.js';
-import { loadMaxFinExport, type MaxFinExportDb } from './maxfin-export.loader.js';
+import { loadMaxFinExport } from './maxfin-export.loader.js';
+import { prismaMaxFinExportDb } from './maxfin-export.pending.js';
 
 export const maxfinExportQuerySchema = z.object({
   month: z.string().regex(COMPETENCE_MONTH_RE, 'Expected YYYY-MM'),
@@ -55,7 +56,7 @@ export async function maxfinExportRoutes(app: FastifyInstance) {
     const query = maxfinExportQuerySchema.parse(request.query);
     const householdId = query.householdId ?? await ensurePersonalHousehold(request);
     await requireHouseholdMember(request, householdId);
-    const data = await loadMaxFinExport(prisma as unknown as MaxFinExportDb, { householdId, month: query.month });
+    const data = await loadMaxFinExport(prismaMaxFinExportDb(), { householdId, month: query.month });
     return reply.send({ success: true, data });
   });
 }

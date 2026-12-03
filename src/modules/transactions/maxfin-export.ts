@@ -277,7 +277,7 @@ export function buildMaxFinGrid(input: MaxFinExportInput): MaxFinExportResult {
     // Like the user's tab: Previsto, Realizado (only once paid) and what is left of the forecast (Saldo / À receber)
     const cells =
       section === 'income'
-        ? row({ ...base, 3: planned, ...(tx.paid ? { 4: value } : { 5: planned }) })
+        ? row({ ...base, 3: planned, ...(tx.paid ? { 4: value } : {}), 5: formatCents(plannedCents - (tx.paid ? cents : 0)) })
         : row({ ...base, 6: planned, ...(tx.paid ? { 7: value } : {}), 8: formatCents(plannedCents - (tx.paid ? cents : 0)) });
     sections[section].push({ tx, cents, plannedCents, cells });
   }
@@ -285,7 +285,6 @@ export function buildMaxFinGrid(input: MaxFinExportInput): MaxFinExportResult {
 
   const planned = (entries: Entry[]) => sum(entries.map((e) => e.plannedCents));
   const realized = (entries: Entry[]) => sum(entries.filter((e) => e.tx.paid).map((e) => e.cents));
-  const open = (entries: Entry[]) => sum(entries.filter((e) => !e.tx.paid).map((e) => e.plannedCents));
 
   const grid: string[][] = [];
   const year = input.month.slice(0, 4);
@@ -318,7 +317,7 @@ export function buildMaxFinGrid(input: MaxFinExportInput): MaxFinExportResult {
     row({
       3: formatCents(inPlanned),
       4: formatCents(inRealized),
-      5: formatCents(open(sections.income)),
+      5: formatCents(inPlanned - inRealized),
       6: formatCents(outPlanned),
       7: formatCents(outRealized),
       8: formatCents(inRealized - outRealized),
