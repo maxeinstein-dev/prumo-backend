@@ -41,6 +41,11 @@ export interface MaxFinExportDb {
   transaction: {
     findMany(args: Record<string, unknown>): Promise<StoredTransaction[]>;
   };
+  /**
+   * The occurrences the recurrences have not generated yet (maxfin-export.pending.ts), so a bill due later in the month
+   * already shows as forecast. Optional: without it the grid has only the stored rows.
+   */
+  pendingOccurrences?(args: { householdId: string; month: string }): Promise<MaxFinExportTransaction[]>;
 }
 
 const TRANSACTION_SELECT = {
@@ -113,5 +118,6 @@ export async function loadMaxFinExport(db: MaxFinExportDb, args: { householdId: 
     plannedAmount: t.plannedAmount ? t.plannedAmount.toNumber() : null,
   }));
 
-  return buildMaxFinGrid({ month, accounts, transactions, customCategories: categories });
+  const pending = db.pendingOccurrences ? await db.pendingOccurrences({ householdId, month }) : [];
+  return buildMaxFinGrid({ month, accounts, transactions: [...transactions, ...pending], customCategories: categories });
 }
