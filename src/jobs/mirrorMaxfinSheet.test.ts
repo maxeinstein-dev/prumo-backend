@@ -70,6 +70,34 @@ describe('runSheetMirrorJob', () => {
     expect(d.writeTab).toHaveBeenCalledWith(expect.objectContaining({ tabName: 'DEZ (Prumo)', templateTab: 'DEZ' }));
   });
 
+  it('stamps the São Paulo date and time of the run on the first line of the title cell', async () => {
+    const d = deps({
+      loadGrid: vi.fn(async ({ month }: { householdId: string; month: string }) => ({
+        month,
+        tabName: 'DEZ (Prumo)',
+        rows: [['Espelho do Prumo\nMês de dezembro de 2026', ''], ['Salário', 'R$ 1,00']],
+      })),
+    });
+    await runSheetMirrorJob({ env: ENV, now: new Date('2026-12-10T13:05:00Z'), deps: d });
+    expect(d.written[0].rows).toEqual([
+      ['Espelho do Prumo · atualizado em 10/12/2026 às 10:05\nMês de dezembro de 2026', ''],
+      ['Salário', 'R$ 1,00'],
+    ]);
+  });
+
+  it('the stamp uses the São Paulo day, not the UTC one', async () => {
+    const d = deps({
+      loadGrid: vi.fn(async ({ month }: { householdId: string; month: string }) => ({
+        month,
+        tabName: 'NOV (Prumo)',
+        rows: [['Espelho do Prumo\nMês de novembro de 2026']],
+      })),
+    });
+    // 02:30 UTC on the 1st is 23:30 of the 30th in São Paulo.
+    await runSheetMirrorJob({ env: { ...ENV, MAXFIN_MONTH: '2026-11' }, now: new Date('2026-12-01T02:30:00Z'), deps: d });
+    expect(d.written[0].rows[0][0]).toBe('Espelho do Prumo · atualizado em 30/11/2026 às 23:30\nMês de novembro de 2026');
+  });
+
   it('a month asked by hand replaces the automatic ones', async () => {
     const d = deps();
     await runSheetMirrorJob({ env: { ...ENV, MAXFIN_MONTH: '2026-11' }, now: new Date('2026-12-20T13:00:00Z'), deps: d });

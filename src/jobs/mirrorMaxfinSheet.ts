@@ -34,6 +34,19 @@ export interface SheetMirrorDeps {
   writeTab(args: { sheetId: string; tabName: string; templateTab?: string; rows: string[][]; token: string }): Promise<{ created: boolean; formattedFrom?: string | null; rows: number }>;
 }
 
+/** "Espelho do Prumo\nMês de…" -> "Espelho do Prumo · atualizado em 10/12/2026 às 10:05\nMês de…" (São Paulo time). */
+function stampTitle(rows: string[][], now: Date): string[][] {
+  const title = rows[0]?.[0];
+  if (title === undefined) return rows;
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(now);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  const stamp = `atualizado em ${get('day')}/${get('month')}/${get('year')} às ${get('hour')}:${get('minute')}`;
+  const [first, ...rest] = title.split('\n');
+  return [[[`${first} · ${stamp}`, ...rest].join('\n'), ...rows[0].slice(1)], ...rows.slice(1)];
+}
+
 /** The months to mirror on `now`, oldest first. */
 export function monthsToMirror(now: Date): string[] {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
@@ -68,7 +81,7 @@ export async function runSheetMirrorJob(input: {
     }
     // The user's tab of the same month (DEZ for DEZ (Prumo)) lends its formatting; it is never written.
     const templateTab = grid.tabName.slice(0, -MAXFIN_MIRROR_TAB_SUFFIX.length);
-    const result = await deps.writeTab({ sheetId: env.MAXFIN_SHEET_ID!.trim(), tabName: grid.tabName, templateTab, rows: grid.rows, token });
+    const result = await deps.writeTab({ sheetId: env.MAXFIN_SHEET_ID!.trim(), tabName: grid.tabName, templateTab, rows: stampTitle(grid.rows, now), token });
     const notes = [result.created ? 'new tab' : '', result.formattedFrom ? `formatted from ${result.formattedFrom}` : ''].filter(Boolean);
     console.log(`[SheetMirrorJob] ${grid.tabName}: ${result.rows} rows${notes.length ? ` (${notes.join(', ')})` : ''}`);
     summary.push({ tabName: grid.tabName, rows: result.rows, created: result.created });
