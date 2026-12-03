@@ -7,6 +7,7 @@ import { ensurePersonalHousehold, requireHouseholdMember } from '../../shared/mi
 import { calculateCreditCardInvoice } from '../transactions/credit-card-invoice.service.js';
 import { checkCards } from './open-finance.cards.js';
 import { openFinanceRoutes } from './open-finance.routes.js';
+import { recordInstallmentCheck } from './installment-check-log.js';
 
 vi.mock('../../shared/middleware/auth.middleware.js', () => ({
   authMiddleware: () => async (request: { headers: Record<string, string | undefined> }) => {
@@ -19,7 +20,9 @@ vi.mock('../../shared/middleware/authorization.middleware.js', () => ({
   requireEditor: vi.fn(),
   ensurePersonalHousehold: vi.fn(),
 }));
-vi.mock('../../shared/db/prisma.js', () => ({ prisma: {} }));
+const log = vi.hoisted(() => ({ findMany: vi.fn(async () => [] as unknown[]) }));
+vi.mock('../../shared/db/prisma.js', () => ({ prisma: { installmentCheckRecord: log } }));
+vi.mock('./installment-check-log.js', () => ({ recordInstallmentCheck: vi.fn(async () => {}) }));
 vi.mock('../investments/investments.service.js', () => ({ listPositions: vi.fn(), loadAccount: vi.fn() }));
 vi.mock('../transactions/credit-card-invoice.service.js', () => ({ calculateCreditCardInvoice: vi.fn() }));
 vi.mock('./open-finance.cards.js', () => ({ checkCards: vi.fn() }));
@@ -62,5 +65,32 @@ describe('GET /open-finance/cards', () => {
     const res = await app.inject({ method: 'GET', url: `/open-finance/cards?householdId=${HH}`, headers: AUTH });
     expect(res.statusCode).toBe(403);
     expect(checkCards).not.toHaveBeenCalled();
+  });
+});
+
+describe('the log of installment differences', () => {
+  it('GET /open-finance/cards keeps each installment check of the household', async () => {
+    await app.inject({ method: 'GET', url: `/open-finance/cards?householdId=${HH}`, headers: AUTH });
+    const { record } = vi.mocked(checkCards).mock.calls[0][0];
+    expect(record).toBeTypeOf('function');
+    const check = { matched: 1, waiting: 0, divergences: [] };
+    await record!('acc-card', check);
+    expect(recordInstallmentCheck).toHaveBeenCalledWith(expect.anything(), { householdId: HH, accountId: 'acc-card', check });
+  });
+
+  it('GET /open-finance/cards/installment-log: a member reads the latest records of the household, newest first', async () => {
+    log.findMany.mockResolvedValueOnce([{ id: 'r1', accountId: 'acc-card', checkedAt: '2026-12-05T13:00:00.000Z', matched: 3, waiting: 0, divergences: [] }]);
+    const res = await app.inject({ method: 'GET', url: `/open-finance/cards/installment-log?householdId=${HH}`, headers: AUTH });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.records).toHaveLength(1);
+    expect(requireHouseholdMember).toHaveBeenCalledWith(expect.anything(), HH);
+    expect(log.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { householdId: HH }, orderBy: { checkedAt: 'desc' }, take: 50 }));
+  });
+
+  it('a stranger cannot read the log', async () => {
+    vi.mocked(requireHouseholdMember).mockRejectedValueOnce(new ForbiddenError());
+    const res = await app.inject({ method: 'GET', url: `/open-finance/cards/installment-log?householdId=${HH}`, headers: AUTH });
+    expect(res.statusCode).toBe(403);
+    expect(log.findMany).not.toHaveBeenCalled();
   });
 });

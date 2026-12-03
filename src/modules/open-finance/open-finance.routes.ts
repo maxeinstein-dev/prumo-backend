@@ -8,6 +8,7 @@ import { ensurePersonalHousehold, requireEditor, requireHouseholdMember } from '
 import { balanceChecks, type BalancesDb } from './open-finance.balances.js';
 import { checkOpenFinance, type CheckDb } from './open-finance.check.js';
 import { checkCards, type CardsDb } from './open-finance.cards.js';
+import { recordInstallmentCheck, type InstallmentLogDb } from './installment-check-log.js';
 import { calculateCreditCardInvoice } from '../transactions/credit-card-invoice.service.js';
 import { checkInvestments, type InvestmentsDb, type PrumoPortfolio } from './open-finance.investments.js';
 import { listPositions, loadAccount } from '../investments/investments.service.js';
@@ -355,8 +356,39 @@ export async function openFinanceRoutes(app: FastifyInstance) {
       return { dueDate: invoice.dueDate ?? invoice.closingDate, statementTotal: invoice.statementTotal, state: invoice.state };
     };
     const cards = await withPluggyErrors(() =>
-      checkCards({ householdId, db: prisma as unknown as CardsDb, client: clientFromEnv(), loadInvoice }),
+      checkCards({
+        householdId,
+        db: prisma as unknown as CardsDb,
+        client: clientFromEnv(),
+        loadInvoice,
+        // The installment differences are kept, to be looked at after the next invoice OFX makes them go away
+        record: (accountId, check) => recordInstallmentCheck(prisma as unknown as InstallmentLogDb, { householdId, accountId, check }),
+      }),
     );
     return reply.send({ success: true, data: { cards } });
+  });
+
+  /**
+   * GET /open-finance/cards/installment-log : the latest records of the installment check (the differences between
+   * Prumo's installments and the bank's, both sides side by side), newest first. Reads only.
+   */
+  app.get('/cards/installment-log', {
+    schema: {
+      description: 'The latest records of the card installment check (P25 L7): each check that found differences between Prumo and the bank, with both sides of every divergence (date, month, amount), and the first clean check after them. Newest first, at most 50. Reads only',
+      tags: ['Open Finance'],
+      security: [{ bearerAuth: [] }],
+      response: objectResponse,
+    },
+  }, async (request, reply) => {
+    const query = householdQuerySchema.parse(request.query);
+    const householdId = query.householdId ?? await ensurePersonalHousehold(request);
+    await requireHouseholdMember(request, householdId);
+    const records = await prisma.installmentCheckRecord.findMany({
+      where: { householdId },
+      orderBy: { checkedAt: 'desc' },
+      take: 50,
+      select: { id: true, accountId: true, checkedAt: true, matched: true, waiting: true, divergences: true },
+    });
+    return reply.send({ success: true, data: { records } });
   });
 }

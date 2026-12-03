@@ -85,6 +85,7 @@ model Household {
   people                Person[]
   settlements           Settlement[]
   capturedNotifications CapturedNotification[]
+  installmentCheckRecords InstallmentCheckRecord[]
   capturePayments       CapturePayment[]
   deviceTokens          DeviceToken[]
   captureAccountRules   CaptureAccountRule[]
@@ -202,6 +203,7 @@ model Account {
   household             Household              @relation(fields: [householdId], references: [id], onDelete: Cascade)
   linkedAccount         Account?               @relation("LinkedAccount", fields: [linkedAccountId], references: [id], onDelete: SetNull)
   linkedCreditCards     Account[]              @relation("LinkedAccount") // Cartões vinculados a esta conta
+  installmentCheckRecords InstallmentCheckRecord[]
   transactions          Transaction[]          @relation("TransactionAccount")
   fromTransactions      Transaction[]          @relation("TransactionFromAccount")
   toTransactions        Transaction[]          @relation("TransactionToAccount")
@@ -910,6 +912,26 @@ model CapturedNotification {
   @@unique([householdId, dedupKey])
   @@index([householdId, status, postedAt])
   @@map("captured_notifications")
+}
+
+// The installment check of a card against the bank (P25 L7) when it found differences, with both sides of each one, and
+// the first clean check after them. Kept to look at later: the notice itself is computed live.
+model InstallmentCheckRecord {
+  id          String   @id @default(uuid()) @db.Uuid
+  householdId String   @map("household_id") @db.Uuid
+  accountId   String   @map("account_id") @db.Uuid
+  checkedAt   DateTime @map("checked_at") @db.Timestamptz(3)
+  matched     Int
+  waiting     Int
+  divergences Json
+  fingerprint String   @db.VarChar(64)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  account   Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@index([householdId, accountId, checkedAt])
+  @@map("installment_check_records")
 }
 
 // A capture confirmed as the payment of bills (a card invoice, occurrences of recurrences, rows already paid): one row per
