@@ -17,6 +17,7 @@ const store = vi.hoisted(() => ({
   accounts: [] as Row[],
   transactions: [] as Row[],
   history: [] as Row[], // past transactions read for the category hint
+  invoicePayments: [] as Row[], // invoice payments already written (the query without a type filter)
   recurrences: [] as Row[],
   customCategories: [] as Row[],
   members: new Map<string, string>(), // `${householdId}:${userId}` -> role
@@ -124,8 +125,10 @@ vi.mock('../../shared/db/prisma.js', () => {
     transaction: {
       findFirst: vi.fn(async ({ where }: { where: Row }) => store.transactions.find((t) => matches(t, where)) ?? null),
       // Only the household and the type are honoured; the hint itself must cope with any order and any category.
-      findMany: vi.fn(async ({ where, select }: { where: { householdId: string; type: { in: string[] } }; select?: Record<string, boolean> }) =>
-        store.history.filter((t) => t.householdId === where.householdId && where.type.in.includes(t.type as string)).map((t) => pick(t, select))),
+      findMany: vi.fn(async ({ where, select }: { where: { householdId: string; type?: { in: string[] } }; select?: Record<string, boolean> }) =>
+        where.type
+          ? store.history.filter((t) => t.householdId === where.householdId && where.type!.in.includes(t.type as string)).map((t) => pick(t, select))
+          : store.invoicePayments.filter((t) => t.householdId === where.householdId).map((t) => pick(t, select))),
     },
     recurringTransaction: {
       findMany: vi.fn(async ({ where, select }: { where: Row; select?: Record<string, boolean> }) =>
@@ -248,6 +251,7 @@ beforeEach(() => {
   store.cardRules = [];
   store.transactions = [];
   store.history = [];
+  store.invoicePayments = [];
   store.recurrences = [];
   store.customCategories = [];
   store.members.clear();
@@ -329,9 +333,22 @@ describe('GET /captures', () => {
     const body = res.json();
     expect(body.data.map((c: { id: string }) => c.id)).toEqual([capId(3), capId(2), capId(1)]);
     expect(body.pagination).toEqual({ nextCursor: null, hasMore: false });
-    expect(Object.keys(body.data[0]).sort()).toEqual(['id', 'package', 'parsed', 'postedAt', 'status', 'suggestion', 'text', 'title', 'transactionId', 'transferPair']);
+    expect(Object.keys(body.data[0]).sort()).toEqual(['id', 'mayBeInvoicePayment', 'package', 'parsed', 'postedAt', 'status', 'suggestion', 'text', 'title', 'transactionId', 'transferPair']);
     expect(res.body).not.toContain('dedupKey');
     expect(res.body).not.toContain(OTHER_HOUSEHOLD_ID);
+  });
+
+  it('marks an outflow with the value of an invoice payment already written near its day (one tap must not add it again)', async () => {
+    store.invoicePayments.push({
+      id: 'pay-1', householdId: PERSONAL_ID, amount: { toNumber: () => 25 }, date: new Date(Date.UTC(2026, 10, 9)), description: 'Pagamento de fatura - 2026-11',
+      attachmentUrl: null, invoicePaymentAccountId: CARD_ID, invoicePaymentMonth: '2026-11',
+    });
+    addCapture(1, { parsed: { kind: 'PIX_OUT', type: 'EXPENSE', amountCents: 2500, amount: 25 } });
+    addCapture(2, { parsed: { kind: 'PIX_OUT', type: 'EXPENSE', amountCents: 2600, amount: 26 } });
+    addCapture(3, { parsed: { kind: 'CARD_PURCHASE', type: 'EXPENSE', amountCents: 2500, amount: 25 } });
+    const { data } = (await get('/captures')).json();
+    const flag = Object.fromEntries(data.map((c: { id: string; mayBeInvoicePayment: boolean }) => [c.id, c.mayBeInvoicePayment]));
+    expect(flag).toEqual({ [capId(1)]: true, [capId(2)]: false, [capId(3)]: false });
   });
 
   it('puts the posted instant in the suggestion and leaves the other fields null while there is no parser', async () => {

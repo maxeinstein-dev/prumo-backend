@@ -234,10 +234,11 @@ function toCaptureDto(
   hints?: CategoryHints,
   transferPair: TransferPairDto | null = null,
   investment?: InvestmentHint,
+  mayBeInvoicePayment = false,
 ) {
   // Explicit fields: the rows of the transition routes also carry the dedupKey, which is not part of the API.
   const { id, package: pkg, title, text, postedAt, status, parsed, transactionId } = row;
-  return { id, package: pkg, title, text, postedAt, status, parsed, transactionId, suggestion: { ...buildSuggestion(row, rules, cardRules, hints), ...(investment ? { investment } : {}) }, transferPair };
+  return { id, package: pkg, title, text, postedAt, status, parsed, transactionId, suggestion: { ...buildSuggestion(row, rules, cardRules, hints), ...(investment ? { investment } : {}) }, transferPair, mayBeInvoicePayment };
 }
 
 /**
@@ -333,13 +334,16 @@ export async function listCaptures(householdId: string, query: { status: Capture
     prisma.captureCardRule.findMany({ where: { householdId }, select: { package: true, cardLast4: true, accountId: true } }),
   ]);
   const page = createPaginatedResponse(rows, query.limit);
-  const [hints, pairs, investments] = await Promise.all([
+  const [hints, pairs, investments, invoicePayments] = await Promise.all([
     loadCategoryHints(householdId, page.data),
     loadTransferPairs(householdId, page.data, rules, cardRules),
     loadInvestmentHints(householdId, page.data),
+    // Only PENDING captures can still be confirmed: the others need no hint (nor its queries)
+    query.status === 'PENDING' ? capturesWithWrittenInvoicePayment(householdId, page.data) : Promise.resolve(new Set<string>()),
   ]);
   return {
-    data: page.data.map((row) => toCaptureDto(row, rules, cardRules, hints, pairs.get(row.id) ?? null, investments.get(row.id))),
+    data: page.data.map((row) =>
+      toCaptureDto(row, rules, cardRules, hints, pairs.get(row.id) ?? null, investments.get(row.id), invoicePayments.has(row.id))),
     pagination: page.pagination,
   };
 }
