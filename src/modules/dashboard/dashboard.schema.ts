@@ -79,7 +79,13 @@ export interface DashboardHeatmapDay {
 }
 
 export interface DashboardOverviewResponse {
+  /** Accrual: a card purchase counts in its own month, the invoice payment does not count (budgets read it the same way). */
   summary: DashboardSummary;
+  /**
+   * Cash: what came into and left the cash accounts on days of the month. The invoice payment counts, a card purchase
+   * does not (its invoice carries it), transfers between own accounts do not. The Início forecast reads this one.
+   */
+  cashSummary: DashboardSummary;
   trend: DashboardTrend;
   forecast: DashboardForecast;
   categoryBreakdown: CategoryBreakdown[];
