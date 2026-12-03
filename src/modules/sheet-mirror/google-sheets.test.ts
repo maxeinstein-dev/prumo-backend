@@ -225,6 +225,27 @@ describe('writeMirrorTab', () => {
       ]);
     });
 
+    it('a separator between blocks copies the template\'s separator, not a spare row of another block', async () => {
+      // The user's tab keeps spare empty rows (with formulas and dropdowns) before each Total.
+      const template = [
+        H, r({ 1: 'Salário', 3: 'R$ 1,00' }), [], // 0-2
+        r({ 1: 'Luz', 6: 'R$ 2,00' }), r({ 8: 'R$ 0,00' }), r({ 1: 'Total', 6: 'R$ 2,00' }), [], // 3 bill, 4 spare, 5 total, 6 separator
+        r({ 1: 'Mercado', 6: 'R$ 4,00' }), r({ 1: 'Total', 6: 'R$ 4,00' }), [], // 7, 8, 9
+        r({ 1: 'Pão', 6: 'R$ 1,00' }), r({ 1: 'Total', 6: 'R$ 1,00' }), // 10, 11
+      ];
+      const mirror = [
+        H, r({ 1: 'Salário', 3: 'R$ 9,00' }), r({}), // 0-2
+        r({ 1: 'A', 6: 'R$ 1,00' }), r({ 1: 'Total', 6: 'R$ 1,00' }), r({}), // 3, 4, 5 separator
+        r({ 1: 'B', 6: 'R$ 1,00' }), r({ 1: 'Total', 6: 'R$ 1,00' }), r({}), // 6, 7, 8
+        r({ 1: 'C', 6: 'R$ 1,00' }), r({ 1: 'Total', 6: 'R$ 1,00' }), // 9, 10
+      ];
+      const { fetch, calls } = sheet([[TEMPLATE_ID, 'DEZ', 0]], template);
+      await writeMirrorTab({ sheetId: SHEET, tabName: 'DEZ (Prumo)', templateTab: 'DEZ', rows: mirror, token: TOKEN, fetch });
+      const copies = new Map(formatCopies(requestsOf(calls)).map(([source, destination]) => [destination, source]));
+      expect(copies.get(5)).toBe(6); // the separator after the bills Total, not the spare row 4
+      expect(copies.get(8)).toBe(9);
+    });
+
     it('resets the format of the rows below the mirror, which still carry the template\'s', async () => {
       const { fetch, calls } = sheet([[TEMPLATE_ID, 'DEZ', 0]]);
       await writeMirrorTab({ sheetId: SHEET, tabName: 'DEZ (Prumo)', templateTab: 'DEZ', rows: MIRROR, token: TOKEN, fetch });
