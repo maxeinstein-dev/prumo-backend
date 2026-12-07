@@ -40,6 +40,7 @@ model User {
 
   // Relations
   householdMembers         HouseholdMember[]
+  investmentAccounts       Account[]         @relation("AccountInvestmentOwner")
   householdInvitesSent     HouseholdInvite[] @relation("Inviter")
   householdInvitesReceived HouseholdInvite[] @relation("Invitee")
   referralsAsReferrer      Referral[]        @relation("Referrer")
@@ -196,12 +197,14 @@ model Account {
   closingDay       Int?          @map("closing_day") // Day of month (1-31) - fechamento da fatura
   bestDayOffset    Int?          @map("best_day_offset") // DEPRECATED, ignored: the best day to buy is the closing day (closingDay, or dueDay - 7 when null)
   linkedAccountId  String?       @map("linked_account_id") @db.Uuid // Conta bancária vinculada (para herdar cor)
+  investmentOwnerUserId String?  @map("investment_owner_user_id") @db.Uuid // INVESTMENT only: whose portfolio it is in; null = the owner of the household
   createdAt        DateTime      @default(now()) @map("created_at")
   updatedAt        DateTime      @updatedAt @map("updated_at")
 
   // Relations
   household             Household              @relation(fields: [householdId], references: [id], onDelete: Cascade)
   linkedAccount         Account?               @relation("LinkedAccount", fields: [linkedAccountId], references: [id], onDelete: SetNull)
+  investmentOwner       User?                  @relation("AccountInvestmentOwner", fields: [investmentOwnerUserId], references: [id], onDelete: SetNull)
   linkedCreditCards     Account[]              @relation("LinkedAccount") // Cartões vinculados a esta conta
   installmentCheckRecords InstallmentCheckRecord[]
   transactions          Transaction[]          @relation("TransactionAccount")

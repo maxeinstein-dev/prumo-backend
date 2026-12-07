@@ -44,6 +44,8 @@ export const updateAccountSchema = z.object({
   /** @deprecated ignored, see createAccountSchema */
   bestDayOffset: z.number().int().min(1).max(30).nullable().optional(),
   linkedAccountId: z.string().uuid().nullable().optional(),
+  /** Investment accounts only: the member whose portfolio the account is in; null = the owner of the household. */
+  investmentOwnerUserId: z.string().uuid().nullable().optional(),
 });
 
 export type UpdateAccountInput = z.infer<typeof updateAccountSchema>;

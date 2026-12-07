@@ -7,6 +7,7 @@ const db = vi.hoisted(() => ({
   investmentMovement: { findMany: vi.fn() },
   assetQuote: { findMany: vi.fn() },
   indexRate: { findMany: vi.fn() },
+  householdMember: { findMany: vi.fn() },
 }));
 vi.mock('../../shared/db/prisma.js', () => ({ prisma: db }));
 
@@ -20,6 +21,9 @@ const ACC2 = '00000000-0000-4000-8000-000000000002';
 const dec = (n: number) => ({ toNumber: () => n, toString: () => String(n) });
 const day = (s: string) => new Date(`${s}T00:00:00.000Z`);
 const ASOF = '2026-12-07';
+const ANA = '00000000-0000-4000-8000-0000000000a1';
+const BIA = '00000000-0000-4000-8000-0000000000a2';
+const member = (userId: string, role: string, createdAt: string, displayName: string | null, email: string) => ({ userId, role, createdAt: new Date(createdAt), user: { displayName, email } });
 
 const account = (over: Record<string, unknown> = {}) => ({ id: ACC, householdId: HH, name: 'Corretora Exemplo', type: 'INVESTMENT', isActive: true, balance: dec(500), ...over });
 const position = (id: string, over: Record<string, unknown> = {}) => ({
@@ -82,6 +86,56 @@ beforeEach(() => {
   db.investmentMovement.findMany.mockResolvedValue(movements());
   db.assetQuote.findMany.mockResolvedValue([{ ticker: 'TEST11', date: day('2026-12-04'), close: dec(94.2) }]);
   db.indexRate.findMany.mockResolvedValue([]);
+  db.householdMember.findMany.mockResolvedValue([member(ANA, 'OWNER', '2026-01-01', 'Ana', 'ana@example.com'), member(BIA, 'EDITOR', '2026-02-01', null, 'bia.teste@example.com')]);
+});
+
+describe('loadPortfolio by owner (carteira L2b)', () => {
+  const two = () => {
+    db.account.findMany.mockResolvedValue([account(), account({ id: ACC2, name: 'Outra Corretora', balance: dec(10), investmentOwnerUserId: BIA })]);
+    db.investmentPosition.findMany.mockImplementation(async ({ where }: { where: { accountId: { in: string[] } } }) =>
+      [...positions(), position('p-b', { accountId: ACC2, ticker: 'TEST3', assetClass: 'STOCK' })].filter((p) => where.accountId.in.includes(p.accountId as string)),
+    );
+    db.investmentMovement.findMany.mockImplementation(async ({ where }: { where: { position: { accountId: { in: string[] } } } }) =>
+      [...movements(), movement('p-b', 'OPENING', '2026-05-05', 10, 200)].filter((m) => where.position.accountId.in.includes(m.positionId === 'p-b' ? ACC2 : ACC)),
+    );
+  };
+
+  it('lists who owns investment accounts: an account without owner is of the owner of the household; a name falls back to the e-mail user', async () => {
+    two();
+    const p = await loadPortfolio({ householdId: HH, asOf: ASOF });
+    expect(p.owners).toEqual([
+      { userId: ANA, name: 'Ana', accountsCount: 1 },
+      { userId: BIA, name: 'bia.teste', accountsCount: 1 },
+    ]);
+    expect(p.ownerUserId).toBeNull();
+    expect(p.summary.positionsCount).toBe(3);
+  });
+
+  it('one owner asked: only the accounts, positions, movements and cash of that person', async () => {
+    two();
+    const mine = await loadPortfolio({ householdId: HH, ownerUserId: ANA, asOf: ASOF });
+    expect(mine.ownerUserId).toBe(ANA);
+    expect(mine.summary.valueCents).toBe(471000 + 110000);
+    expect(mine.summary.cashCents).toBe(50000 - 91000 + 105000 + 30000 + 162000);
+    const hers = await loadPortfolio({ householdId: HH, ownerUserId: BIA, asOf: ASOF });
+    expect(hers.summary).toMatchObject({ valueCents: 20000, positionsCount: 1, cashCents: 1000 });
+    // the shares of one portfolio do not depend on the other
+    expect(hers.groups.flatMap((g) => g.classes).find((c) => c.assetClass === 'STOCK')!.sharePct).toBe(100);
+    // the selector still lists both
+    expect(hers.owners.map((o) => o.userId)).toEqual([ANA, BIA]);
+  });
+
+  it('a member with no investment account sees an empty portfolio, and who has one', async () => {
+    const p = await loadPortfolio({ householdId: HH, ownerUserId: BIA, asOf: ASOF });
+    expect(p.summary).toMatchObject({ valueCents: 0, positionsCount: 0, cashCents: 0 });
+    expect(p.owners).toEqual([{ userId: ANA, name: 'Ana', accountsCount: 1 }]);
+    expect(db.investmentPosition.findMany).not.toHaveBeenCalled();
+  });
+
+  it('an account asked that belongs to another owner is a 404', async () => {
+    two();
+    await expect(loadPortfolio({ householdId: HH, ownerUserId: ANA, accountId: ACC2, asOf: ASOF })).rejects.toMatchObject({ statusCode: 404 });
+  });
 });
 
 describe('loadPortfolio', () => {
@@ -149,9 +203,11 @@ describe('loadPortfolio', () => {
   });
 
   it('narrows to one account when asked, and refuses one that is not an active investment account of the household', async () => {
+    db.account.findMany.mockResolvedValue([account(), account({ id: ACC2, name: 'Outra Corretora', balance: dec(10) })]);
     await loadPortfolio({ householdId: HH, accountId: ACC, asOf: ASOF });
-    expect(db.account.findMany.mock.calls[0]![0].where).toMatchObject({ id: ACC, householdId: HH });
-    db.account.findMany.mockResolvedValue([]);
+    expect(db.account.findMany.mock.calls[0]![0].where).toMatchObject({ householdId: HH, type: 'INVESTMENT', isActive: true });
+    expect(db.investmentPosition.findMany.mock.calls[0]![0].where).toMatchObject({ accountId: { in: [ACC] } });
+    db.account.findMany.mockResolvedValue([account()]);
     await expect(loadPortfolio({ householdId: HH, accountId: ACC2, asOf: ASOF })).rejects.toMatchObject({ statusCode: 404 });
   });
 

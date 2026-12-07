@@ -32,16 +32,18 @@ export async function investmentRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authMiddleware());
 
   /**
-   * GET /investments/portfolio?householdId=&accountId= : every active investment account of the household together
-   * (or one of them): value, cost, profit, income, return and the share of each class and position. Money in cents.
+   * GET /investments/portfolio?householdId=&accountId=&owner= : the active investment accounts of one person of the
+   * household (who asks, by default; `owner` = a member's user id, or `all`), together or one of them: value, cost, profit, income, return and the share of each class and position. Money in cents.
    */
   app.get('/portfolio', {
     schema: { description: 'The investment portfolio of the household: totals, classes grouped in fixed and variable income, and each open position with its figures and shares (cents and one-decimal percentages)', tags, security, response: { 200: dataObject } },
   }, async (request, reply) => {
     const query = portfolioQuerySchema.parse(request.query ?? {});
     const householdId = query.householdId ?? (await ensurePersonalHousehold(request));
-    await requireHouseholdMember(request, householdId);
-    return reply.send({ success: true, data: await loadPortfolio({ householdId, accountId: query.accountId }) });
+    const membership = await requireHouseholdMember(request, householdId);
+    // Each person sees their own portfolio by default (carteira L2b); another member's, or all, only when asked.
+    const ownerUserId = query.owner === 'all' ? undefined : (query.owner ?? membership.userId);
+    return reply.send({ success: true, data: await loadPortfolio({ householdId, accountId: query.accountId, ownerUserId }) });
   });
 
   /** GET /investments/accounts/:accountId/positions?includeClosed=true */

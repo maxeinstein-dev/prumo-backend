@@ -63,6 +63,7 @@ describe('GET /investments/portfolio (carteira L2)', () => {
   beforeEach(() => {
     vi.mocked(loadPortfolio).mockResolvedValue({ asOf: '2026-12-07', since: null, summary: { valueCents: 0 }, groups: [] } as never);
     vi.mocked(ensurePersonalHousehold).mockResolvedValue('hh-personal');
+    vi.mocked(requireHouseholdMember).mockResolvedValue({ memberId: 'm-1', householdId: HH, userId: 'user-1', role: 'OWNER' } as never);
   });
 
   it('answers the portfolio of the household asked, for any member', async () => {
@@ -71,17 +72,25 @@ describe('GET /investments/portfolio (carteira L2)', () => {
     expect(res.json()).toMatchObject({ success: true, data: { asOf: '2026-12-07', summary: { valueCents: 0 }, groups: [] } });
     expect(requireHouseholdMember).toHaveBeenCalledWith(expect.anything(), HH);
     expect(requireEditor).not.toHaveBeenCalled();
-    expect(loadPortfolio).toHaveBeenCalledWith({ householdId: HH, accountId: undefined });
+    expect(loadPortfolio).toHaveBeenCalledWith({ householdId: HH, accountId: undefined, ownerUserId: 'user-1' });
+  });
+  it('by default the portfolio is the one of who asks; another member or the whole household can be asked', async () => {
+    await app.inject({ method: 'GET', url: `/investments/portfolio?householdId=${HH}&owner=${ACC}` });
+    expect(loadPortfolio).toHaveBeenLastCalledWith({ householdId: HH, accountId: undefined, ownerUserId: ACC });
+    await app.inject({ method: 'GET', url: `/investments/portfolio?householdId=${HH}&owner=all` });
+    expect(loadPortfolio).toHaveBeenLastCalledWith({ householdId: HH, accountId: undefined, ownerUserId: undefined });
+    const bad = await app.inject({ method: 'GET', url: `/investments/portfolio?householdId=${HH}&owner=eu` });
+    expect(bad.statusCode).toBe(400);
   });
   it('without a household it uses the personal one', async () => {
     const res = await app.inject({ method: 'GET', url: '/investments/portfolio' });
     expect(res.statusCode).toBe(200);
     expect(requireHouseholdMember).toHaveBeenCalledWith(expect.anything(), 'hh-personal');
-    expect(loadPortfolio).toHaveBeenCalledWith({ householdId: 'hh-personal', accountId: undefined });
+    expect(loadPortfolio).toHaveBeenCalledWith({ householdId: 'hh-personal', accountId: undefined, ownerUserId: 'user-1' });
   });
   it('passes the account filter on', async () => {
     await app.inject({ method: 'GET', url: `/investments/portfolio?householdId=${HH}&accountId=${ACC}` });
-    expect(loadPortfolio).toHaveBeenCalledWith({ householdId: HH, accountId: ACC });
+    expect(loadPortfolio).toHaveBeenCalledWith({ householdId: HH, accountId: ACC, ownerUserId: 'user-1' });
   });
   it('a household the user is not a member of is refused before anything is read', async () => {
     vi.mocked(requireHouseholdMember).mockRejectedValueOnce(new ForbiddenError('no'));

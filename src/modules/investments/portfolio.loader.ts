@@ -3,6 +3,7 @@ import { NotFoundError } from '../../shared/errors/index.js';
 import { effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
 import { cashEffectCents, computePosition, type CalcMovement, type MovementType, type PositionKind } from './investments.calc.js';
 import { loadMarketData, valuePosition, type ValuablePosition } from './investments.valuation.js';
+import { ownersOf, resolveOwner, type OwnerMember } from './portfolio-owner.js';
 import { buildPortfolio, type Portfolio, type PortfolioPositionInput } from './portfolio.js';
 
 /**
@@ -20,6 +21,13 @@ interface AccountRow {
   id: string;
   name: string;
   balance: DecimalLike;
+  investmentOwnerUserId?: string | null;
+}
+interface MemberRow {
+  userId: string;
+  role: OwnerMember['role'];
+  createdAt: Date;
+  user: { displayName: string | null; email: string };
 }
 interface PositionRow extends ValuablePosition {
   id: string;
@@ -41,15 +49,40 @@ const cents = (d: DecimalLike): number => Math.round(d.toNumber() * 100);
 const dayOf = (d: Date): string => d.toISOString().slice(0, 10);
 const todayDay = (): string => new Date().toISOString().slice(0, 10);
 
-export async function loadPortfolio(opts: { householdId: string; accountId?: string; asOf?: string }): Promise<Portfolio> {
+export type PortfolioOfOwner = Portfolio & {
+  /** Who owns at least one active investment account of the household: what the selector lists. */
+  owners: ReturnType<typeof ownersOf>;
+  /** The person whose accounts are in the figures; null = every account of the household. */
+  ownerUserId: string | null;
+};
+
+/** The part of the e-mail before the @ stands in for a missing display name. */
+const nameOf = (m: MemberRow): string => m.user.displayName?.trim() || m.user.email.split('@')[0] || m.user.email;
+
+export async function loadPortfolio(opts: { householdId: string; accountId?: string; ownerUserId?: string; asOf?: string }): Promise<PortfolioOfOwner> {
   const asOf = opts.asOf ?? todayDay();
-  const accounts = (await prisma.account.findMany({
-    where: { householdId: opts.householdId, type: 'INVESTMENT', isActive: true, ...(opts.accountId ? { id: opts.accountId } : {}) },
+  // Every active investment account of the household is read: the owner list needs them all, whatever is asked.
+  const household = (await prisma.account.findMany({
+    where: { householdId: opts.householdId, type: 'INVESTMENT', isActive: true },
     orderBy: { createdAt: 'asc' },
-    select: { id: true, name: true, balance: true },
+    select: { id: true, name: true, balance: true, investmentOwnerUserId: true },
   })) as unknown as AccountRow[];
+  const members: OwnerMember[] = (
+    (await prisma.householdMember.findMany({
+      where: { householdId: opts.householdId },
+      select: { userId: true, role: true, createdAt: true, user: { select: { displayName: true, email: true } } },
+    })) as unknown as MemberRow[]
+  ).map((m) => ({ userId: m.userId, role: m.role, createdAt: m.createdAt, name: nameOf(m) }));
+
+  const owned = household.map((a) => ({ account: a, ownerUserId: a.investmentOwnerUserId ?? null }));
+  const owners = ownersOf(owned, members);
+  const ownerUserId = opts.ownerUserId ?? null;
+  const accounts = owned
+    .filter((o) => ownerUserId === null || resolveOwner(o.ownerUserId, members) === ownerUserId)
+    .map((o) => o.account)
+    .filter((a) => !opts.accountId || a.id === opts.accountId);
   if (opts.accountId && accounts.length === 0) throw new NotFoundError('Investment account');
-  if (accounts.length === 0) return buildPortfolio({ asOf, cashCents: 0, positions: [] });
+  if (accounts.length === 0) return { ...buildPortfolio({ asOf, cashCents: 0, positions: [] }), owners, ownerUserId };
 
   const accountIds = accounts.map((a) => a.id);
   const positions = (await prisma.investmentPosition.findMany({
@@ -104,5 +137,5 @@ export async function loadPortfolio(opts: { householdId: string; accountId?: str
         valuation,
       };
     });
-  return buildPortfolio({ asOf, cashCents, positions: inputs });
+  return { ...buildPortfolio({ asOf, cashCents, positions: inputs }), owners, ownerUserId };
 }
