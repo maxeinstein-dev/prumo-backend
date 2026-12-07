@@ -504,8 +504,24 @@ export async function updateAccount(accountId: string, householdId: string, inpu
     }
   }
 
+  // Carteira L2b: only an investment account has an owner, and the owner is a member of the household.
+  const finalType = input.type ?? currentAccount.type;
+  if (input.investmentOwnerUserId) {
+    if (finalType !== 'INVESTMENT') {
+      throw new BadRequestError('Only an investment account has an investment owner');
+    }
+    const member = await prisma.householdMember.findFirst({
+      where: { householdId, userId: input.investmentOwnerUserId },
+      select: { id: true },
+    });
+    if (!member) {
+      throw new BadRequestError('The investment owner must be a member of the household');
+    }
+  }
+
   const updateData: any = {
     ...(input.name !== undefined && { name: input.name }),
+    ...(input.investmentOwnerUserId !== undefined && { investmentOwnerUserId: input.investmentOwnerUserId }),
     ...(input.type !== undefined && { type: input.type }),
     ...(input.balance !== undefined && { balance: new Prisma.Decimal(input.balance) }), // Permitir atualização direta (usado para pagamento de fatura)
     ...(input.isActive !== undefined && { isActive: input.isActive }),
@@ -527,6 +543,11 @@ export async function updateAccount(accountId: string, householdId: string, inpu
     updateData.bestDayOffset = null;
     updateData.linkedAccountId = null;
     updateData.totalLimit = null;
+  }
+
+  // An account that stops being an investment account loses its owner.
+  if (input.type && input.type !== 'INVESTMENT' && currentAccount.type === 'INVESTMENT') {
+    updateData.investmentOwnerUserId = null;
   }
 
   const account = await prisma.account.update({

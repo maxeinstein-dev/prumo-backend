@@ -122,7 +122,14 @@ export const accountParamsSchema = z.object({ accountId: z.string().uuid() });
 export const positionParamsSchema = z.object({ positionId: z.string().uuid() });
 export const movementParamsSchema = z.object({ positionId: z.string().uuid(), movementId: z.string().uuid() });
 /** The day of the figures is the server's: no date comes from outside. */
-export const portfolioQuerySchema = z.object({ householdId: z.string().uuid().optional(), accountId: z.string().uuid().optional() }).strict();
+export const portfolioQuerySchema = z
+  .object({
+    householdId: z.string().uuid().optional(),
+    accountId: z.string().uuid().optional(),
+    /** A member's user id, or 'all' for every account of the household. Left out: who is asking. */
+    owner: z.union([z.string().uuid(), z.literal('all')]).optional(),
+  })
+  .strict();
 export const listPositionsQuerySchema = z.object({
   includeClosed: z.enum(['true', 'false']).optional().transform((v) => v === 'true'),
 });
