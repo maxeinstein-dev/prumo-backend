@@ -1,6 +1,7 @@
 import { planStatus, type PlanStatus } from './allocation.js';
 import type { AssetClass } from './investments.asset-class.js';
 import { incomeLast12MonthsCents, type CalcMovement, type PositionKind } from './investments.calc.js';
+import { darfEstimates, fixedIncomeTax, type PositionTax, type TaxRate } from './portfolio-tax.js';
 
 /**
  * The figures of the portfolio (carteira L2, specs/investimentos-carteira.md section 4). Pure: no database, no clock.
@@ -71,6 +72,10 @@ export interface Figures {
   realizedCents: number;
   variationPct: number | null;
   returnPct: number | null;
+  /** Carteira L15: the IR (and IOF) the open fixed income would pay if redeemed today, and the net next to the gross. */
+  estimatedTaxCents: number;
+  netValueCents: number;
+  netProfitCents: number;
 }
 
 const round1 = (n: number): number => Math.round(n * 10) / 10;
@@ -99,8 +104,9 @@ export function sharesPct(values: readonly number[]): number[] {
   return tenths.map((t) => t / 10);
 }
 
-function figuresOf(parts: ReadonlyArray<{ valueCents: number; costCents: number; movements: readonly CalcMovement[] }>, asOf: string): Figures {
+function figuresOf(parts: ReadonlyArray<{ valueCents: number; costCents: number; taxCents: number; movements: readonly CalcMovement[] }>, asOf: string): Figures {
   let value = 0;
+  let tax = 0;
   let cost = 0;
   let contributed = 0;
   let withdrawn = 0;
@@ -108,6 +114,7 @@ function figuresOf(parts: ReadonlyArray<{ valueCents: number; costCents: number;
   let income12m = 0;
   for (const p of parts) {
     value += p.valueCents;
+    tax += p.taxCents;
     cost += p.costCents;
     const upTo = p.movements.filter((m) => m.date <= asOf);
     for (const m of upTo) {
@@ -133,13 +140,26 @@ function figuresOf(parts: ReadonlyArray<{ valueCents: number; costCents: number;
     realizedCents: capitalGain - unrealized,
     variationPct: cost > 0 ? round1((value / cost - 1) * 100) : null,
     returnPct: contributed > 0 ? round1((profit / contributed) * 100) : null,
+    estimatedTaxCents: tax,
+    netValueCents: value - tax,
+    netProfitCents: profit - tax,
   };
 }
 
-const part = (p: PortfolioPositionInput) => ({
+/**
+ * The estimated tax of an open fixed-income position (carteira L15); null for the stock exchange (taxed only on the
+ * sale, see darfEstimates), for a closed position and when the table has no row in force.
+ */
+function taxOf(p: PortfolioPositionInput, rates: readonly TaxRate[], asOf: string): PositionTax | null {
+  if (p.closedAt !== null || p.kind !== 'FIXED_INCOME' || rates.length === 0) return null;
+  return fixedIncomeTax({ name: p.name, movements: p.movements, valueCents: p.valuation.valueCents, costCents: p.valuation.costCents }, rates, asOf);
+}
+
+const part = (p: PortfolioPositionInput, tax: PositionTax | null = null) => ({
   // A closed position is out of the value whatever its valuation says.
   valueCents: p.closedAt === null ? p.valuation.valueCents : 0,
   costCents: p.closedAt === null ? p.valuation.costCents : 0,
+  taxCents: tax?.estimatedCents ?? 0,
   movements: p.movements,
 });
 
@@ -149,9 +169,14 @@ export function buildPortfolio(input: {
   positions: readonly PortfolioPositionInput[];
   /** Planned share of each class (carteira L4); a class left out is planned at zero. Null or absent: no plan. */
   plan?: Partial<Record<AssetClass, number>> | null;
+  /** The dated rows of investment_tax_rates (carteira L15). Absent or empty: no tax is estimated. */
+  taxRates?: readonly TaxRate[];
 }) {
   const { asOf } = input;
   const plan = input.plan ?? null;
+  const taxRates = input.taxRates ?? [];
+  const taxes = new Map(input.positions.map((p) => [p.id, taxOf(p, taxRates, asOf)]));
+  const partOf = (p: PortfolioPositionInput) => part(p, taxes.get(p.id) ?? null);
   const open = input.positions.filter((p) => p.closedAt === null);
 
   const used = GROUPS.filter((g) => g.group !== 'OTHER' || input.positions.some((p) => p.assetClass === 'OTHER'));
@@ -179,7 +204,7 @@ export function buildPortfolio(input: {
         status: versus.status,
         missingCents: versus.missingCents,
         positionsCount: mine.length,
-        ...figuresOf(all.map(part), asOf),
+        ...figuresOf(all.map(partOf), asOf),
         sharePct: classShares[classOrder.indexOf(assetClass)]!,
         positions: mine.map((p, i) => ({
           id: p.id,
@@ -199,7 +224,8 @@ export function buildPortfolio(input: {
           valueDate: p.valuation.valueDate,
           estimated: p.valuation.estimated,
           noQuote: p.valuation.noQuote,
-          ...figuresOf([part(p)], asOf),
+          ...figuresOf([partOf(p)], asOf),
+          tax: taxes.get(p.id) ?? null,
           sharePct: positionShares.get(p.id)!,
           shareInClassPct: inClass[i]!,
         })),
@@ -221,7 +247,7 @@ export function buildPortfolio(input: {
     /** Day of the first movement of the portfolio: the figures count from there. */
     since: dates[0] ?? null,
     summary: {
-      ...figuresOf(input.positions.map(part), asOf),
+      ...figuresOf(input.positions.map(partOf), asOf),
       positionsCount: open.length,
       cashCents: input.cashCents,
       hasEstimates: open.some((p) => p.valuation.estimated),
@@ -230,6 +256,10 @@ export function buildPortfolio(input: {
     groups,
     /** Funds with no income for more than INCOME_SILENCE_DAYS (spec 4.10). */
     incomeWarnings: incomeWarnings(input.positions, asOf),
+    /** Whether a tax table was given: without it every tax is zero and the screen says nothing about tax. */
+    hasTaxTable: taxRates.length > 0,
+    /** DARFs of sales with gain still to pay (carteira L15): an estimate, never a payment slip. */
+    darf: taxRates.length > 0 ? darfEstimates(input.positions, taxRates, asOf) : [],
   };
 }
 
