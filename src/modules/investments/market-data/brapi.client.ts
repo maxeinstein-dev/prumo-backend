@@ -21,9 +21,34 @@ export interface QuotesResult {
   warnings: string[];
 }
 
+export interface IndexHistoryResult {
+  /** One close a day, by date ascending. */
+  closes: Array<{ date: string; close: number }>;
+  warnings: string[];
+}
+
 export interface BrapiClient {
   fetchQuotes(tickers: readonly string[]): Promise<QuotesResult>;
+  /**
+   * Carteira L14: the daily closes of the IBOV (^BVSP) from `from` to `to`, with the smallest range of brapi that covers
+   * the window. A range the plan refuses falls back to the shorter ones, with a warning that the history was cut.
+   */
+  fetchIndexHistory(from: string, to: string): Promise<IndexHistoryResult>;
 }
+
+/** Ranges of brapi and the days each covers, shortest first. */
+const RANGES: ReadonlyArray<[string, number]> = [
+  ['5d', 5],
+  ['1mo', 28],
+  ['3mo', 89],
+  ['6mo', 180],
+  ['1y', 364],
+  ['2y', 729],
+  ['5y', 1824],
+  ['10y', 3649],
+  ['max', Number.POSITIVE_INFINITY],
+];
+const IBOV_PATH = '%5EBVSP';
 
 export interface BrapiOptions {
   token: string | undefined;
@@ -97,7 +122,55 @@ export function createBrapiClient(options: BrapiOptions): BrapiClient {
     }
   }
 
+  async function fetchRange(range: string): Promise<{ ok: true; closes: Array<{ date: string; close: number }> } | { ok: false; status: number | null; warning: string }> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await doFetch(`${baseUrl}/${IBOV_PATH}?range=${range}&interval=1d`, {
+        headers: { Authorization: `Bearer ${options.token!.trim()}`, Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      if (!response.ok) return { ok: false, status: response.status, warning: `brapi answered HTTP ${response.status} for the IBOV: history not updated` };
+      const body = (await response.json()) as { results?: unknown } | null;
+      const item = Array.isArray(body?.results) ? (body!.results[0] as Record<string, unknown> | undefined) : undefined;
+      if (!item) return { ok: false, status: null, warning: 'brapi answered in an unexpected format for the IBOV: history not updated' };
+      const byDay = new Map<string, number>();
+      const rows = Array.isArray(item.historicalDataPrice) ? (item.historicalDataPrice as Array<Record<string, unknown>>) : [];
+      for (const row of rows) {
+        const date = dayOfTime(row?.date);
+        const close = row?.close;
+        if (date && typeof close === 'number' && Number.isFinite(close) && close > 0) byDay.set(date, close);
+      }
+      const price = item.regularMarketPrice;
+      if (typeof price === 'number' && Number.isFinite(price) && price > 0) byDay.set(dayOfTime(item.regularMarketTime) ?? today(), price);
+      return { ok: true, closes: [...byDay].sort(([a], [b]) => (a < b ? -1 : 1)).map(([date, close]) => ({ date, close })) };
+    } catch {
+      return { ok: false, status: null, warning: `brapi unavailable (${controller.signal.aborted ? 'timeout' : 'network error'}) for the IBOV: history not updated` };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   return {
+    async fetchIndexHistory(from, to) {
+      if (!options.token || options.token.trim() === '') return { closes: [], warnings: ['BRAPI_TOKEN is not set: IBOV skipped'] };
+      const days = Math.max(0, Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000));
+      const start = RANGES.findIndex(([, covers]) => covers >= days);
+      // From the range that covers the window down to the shortest that still might answer: a plan may refuse long ones.
+      for (let i = start; i >= 0; i--) {
+        const range = RANGES[i]![0];
+        const got = await fetchRange(range);
+        if (got.ok) {
+          const warnings = i === start ? [] : [`brapi refused the longer ranges: IBOV history cut to ${range}`];
+          return { closes: got.closes, warnings };
+        }
+        // Only a refusal of the plan (HTTP 400, 401, 402, 403) is worth a shorter range; anything else stops here.
+        if (got.status === null || ![400, 401, 402, 403].includes(got.status)) return { closes: [], warnings: [got.warning] };
+        if (i === 0) return { closes: [], warnings: [got.warning] };
+      }
+      return { closes: [], warnings: [] };
+    },
+
     async fetchQuotes(requested) {
       const warnings: string[] = [];
       const wanted = [...new Set(requested.map((t) => t.trim().toUpperCase()).filter((t) => t.length > 0))];

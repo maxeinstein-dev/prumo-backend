@@ -9,6 +9,7 @@ import * as service from './investments.service.js';
 import { loadPortfolio } from './portfolio.loader.js';
 import { loadPortfolioEvolution } from './portfolio-evolution.loader.js';
 import { loadPortfolioIncome } from './portfolio-income.loader.js';
+import { loadPortfolioBenchmarks } from './portfolio-benchmarks.loader.js';
 import { getAllocation, replaceAllocation } from './allocation.js';
 import { saveManualQuote } from './manual-quote.js';
 
@@ -36,6 +37,7 @@ vi.mock('./investments.service.js', () => ({
 vi.mock('./portfolio.loader.js', () => ({ loadPortfolio: vi.fn() }));
 vi.mock('./portfolio-evolution.loader.js', () => ({ loadPortfolioEvolution: vi.fn() }));
 vi.mock('./portfolio-income.loader.js', () => ({ loadPortfolioIncome: vi.fn() }));
+vi.mock('./portfolio-benchmarks.loader.js', () => ({ loadPortfolioBenchmarks: vi.fn() }));
 vi.mock('./allocation.js', () => ({ getAllocation: vi.fn(), replaceAllocation: vi.fn() }));
 vi.mock('./manual-quote.js', () => ({ saveManualQuote: vi.fn() }));
 
@@ -179,6 +181,32 @@ describe('GET /investments/portfolio/income (carteira L13)', () => {
     const res = await app.inject({ method: 'GET', url: `/investments/portfolio/income?householdId=${HH}` });
     expect(res.statusCode).toBe(403);
     expect(loadPortfolioIncome).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /investments/portfolio/benchmarks (carteira L14)', () => {
+  beforeEach(() => {
+    vi.mocked(loadPortfolioBenchmarks).mockResolvedValue({ asOf: '2026-12-07', total: { last12m: null }, byClass: [], ifixAvailable: false } as never);
+    vi.mocked(requireHouseholdMember).mockResolvedValue({ memberId: 'm-1', householdId: HH, userId: 'user-1', role: 'OWNER' } as never);
+  });
+
+  it('the portfolio of who asks against the indexes, by default', async () => {
+    const res = await app.inject({ method: 'GET', url: `/investments/portfolio/benchmarks?householdId=${HH}` });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ success: true, data: { byClass: [], ifixAvailable: false } });
+    expect(loadPortfolioBenchmarks).toHaveBeenCalledWith({ householdId: HH, accountId: undefined, ownerUserId: 'user-1' });
+  });
+  it('passes the account and the owner on', async () => {
+    await app.inject({ method: 'GET', url: `/investments/portfolio/benchmarks?householdId=${HH}&accountId=${ACC}&owner=all` });
+    expect(loadPortfolioBenchmarks).toHaveBeenCalledWith({ householdId: HH, accountId: ACC, ownerUserId: undefined });
+  });
+  it('any other parameter is a 400, and a household of someone else a 403, before anything is read', async () => {
+    const bad = await app.inject({ method: 'GET', url: `/investments/portfolio/benchmarks?householdId=${HH}&today=2020-01-01` });
+    expect(bad.statusCode).toBe(400);
+    vi.mocked(requireHouseholdMember).mockRejectedValueOnce(new ForbiddenError('no'));
+    const res = await app.inject({ method: 'GET', url: `/investments/portfolio/benchmarks?householdId=${HH}` });
+    expect(res.statusCode).toBe(403);
+    expect(loadPortfolioBenchmarks).not.toHaveBeenCalled();
   });
 });
 

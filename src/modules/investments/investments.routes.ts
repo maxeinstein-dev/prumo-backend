@@ -10,6 +10,7 @@ import {
   movementParamsSchema,
   allocationBodySchema,
   allocationQuerySchema,
+  portfolioBenchmarksQuerySchema,
   portfolioEvolutionQuerySchema,
   portfolioIncomeQuerySchema,
   portfolioQuerySchema,
@@ -22,6 +23,7 @@ import { ForbiddenError } from '../../shared/errors/index.js';
 import { loadPortfolio } from './portfolio.loader.js';
 import { loadPortfolioEvolution } from './portfolio-evolution.loader.js';
 import { loadPortfolioIncome } from './portfolio-income.loader.js';
+import { loadPortfolioBenchmarks } from './portfolio-benchmarks.loader.js';
 import { saveManualQuote } from './manual-quote.js';
 
 const dataObject = {
@@ -84,6 +86,20 @@ export async function investmentRoutes(app: FastifyInstance) {
     const ownerUserId = query.owner === 'all' ? undefined : (query.owner ?? membership.userId);
     const data = await loadPortfolioIncome({ householdId, accountId: query.accountId, ownerUserId, assetClass: query.class, period: query.period });
     return reply.send({ success: true, data });
+  });
+
+  /**
+   * GET /investments/portfolio/benchmarks?householdId=&accountId=&owner= (carteira L14): the time-weighted return of 12
+   * months and since the start against the CDI (and the stocks against the IBOV), by type too, and the annualized return.
+   */
+  app.get('/portfolio/benchmarks', {
+    schema: { description: 'The portfolio return against the CDI and the IBOV, for 12 months and since the start, by type too, and the annualized return', tags, security, response: { 200: dataObject } },
+  }, async (request, reply) => {
+    const query = portfolioBenchmarksQuerySchema.parse(request.query ?? {});
+    const householdId = query.householdId ?? (await ensurePersonalHousehold(request));
+    const membership = await requireHouseholdMember(request, householdId);
+    const ownerUserId = query.owner === 'all' ? undefined : (query.owner ?? membership.userId);
+    return reply.send({ success: true, data: await loadPortfolioBenchmarks({ householdId, accountId: query.accountId, ownerUserId }) });
   });
 
   /** GET /investments/allocation?householdId=&owner= : the allocation plan of a person (who asks, by default). */

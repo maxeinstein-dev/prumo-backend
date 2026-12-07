@@ -10,8 +10,10 @@ const db = vi.hoisted(() => {
     r.ticker === where.ticker && r.date.getTime() === where.date.getTime() && (where.source?.not === undefined || r.source !== where.source.not);
   const d: Record<string, any> = {
     investmentPosition: { findMany: vi.fn() },
+    investmentMovement: { aggregate: vi.fn() },
     assetQuote: {
       groupBy: vi.fn(),
+      aggregate: vi.fn(),
       upsert: vi.fn(async ({ where, create, update }: any) => {
         const k = key(where.ticker_date.ticker, where.ticker_date.date);
         const row = quoteTable.has(k) ? { ...quoteTable.get(k)!, ...update } : { source: 'brapi', ...create };
@@ -59,7 +61,7 @@ const fixed = (indexer: string, first = '2026-11-02', anchor: string | null = nu
   kind: 'FIXED_INCOME', ticker: null, indexer, anchorDate: anchor ? day(anchor) : null, movements: [{ date: day(first) }],
 });
 
-let brapi: { fetchQuotes: ReturnType<typeof vi.fn> };
+let brapi: { fetchQuotes: ReturnType<typeof vi.fn>; fetchIndexHistory: ReturnType<typeof vi.fn> };
 let bcb: { fetchSeries: ReturnType<typeof vi.fn> };
 const run = () => runInvestmentRefresh({ brapi: brapi as unknown as BrapiClient, bcb: bcb as unknown as BcbClient, today: '2026-11-25' });
 
@@ -71,7 +73,13 @@ beforeEach(() => {
   db.indexRate.aggregate.mockResolvedValue({ _min: { date: null }, _max: { date: null } });
   db.indexRate.createMany.mockResolvedValue({ count: 0 });
   snapshots.recordAccountSnapshots.mockResolvedValue({ recorded: [{ accountId: 'a', totalCents: 1 }], failedAccountIds: [] });
-  brapi = { fetchQuotes: vi.fn(async () => ({ quotes: [{ ticker: 'TEST11', date: '2026-11-25', close: 10.5 }, { ticker: 'ABCD3', date: '2026-11-25', close: 20 }], warnings: [] })) };
+  brapi = {
+    fetchQuotes: vi.fn(async () => ({ quotes: [{ ticker: 'TEST11', date: '2026-11-25', close: 10.5 }, { ticker: 'ABCD3', date: '2026-11-25', close: 20 }], warnings: [] })),
+    fetchIndexHistory: vi.fn(async () => ({ closes: [], warnings: [] })),
+  };
+  // No movement anywhere unless a test says so: the CDI and the IBOV of the comparison (L14) are then not asked.
+  db.investmentMovement.aggregate.mockResolvedValue({ _min: { date: null } });
+  db.assetQuote.aggregate.mockResolvedValue({ _min: { date: null }, _max: { date: null } });
   bcb = { fetchSeries: vi.fn(async () => ({ rates: [{ date: '2026-11-24', value: 0.05 }], warnings: [] })) };
 });
 
@@ -150,10 +158,75 @@ describe('runInvestmentRefresh', () => {
     expect(bcb.fetchSeries).toHaveBeenCalledWith('IPCA', '2026-03-01', '2026-11-25');
   });
 
-  it('asks only the indexes in use, and nothing from the Banco Central without fixed income', async () => {
+  it('asks only the indexes in use, and nothing from the Banco Central without fixed income or movement', async () => {
     db.investmentPosition.findMany.mockResolvedValue([stock('TEST11')]);
     await run();
     expect(bcb.fetchSeries).not.toHaveBeenCalled();
+  });
+
+  it('L14: the CDI of the comparison is asked from the first movement of any position, even with no CDI position', async () => {
+    db.investmentPosition.findMany.mockResolvedValue([stock('TEST11')]);
+    db.investmentMovement.aggregate.mockResolvedValue({ _min: { date: day('2024-03-04') } });
+    await run();
+    expect(bcb.fetchSeries).toHaveBeenCalledTimes(1);
+    expect(bcb.fetchSeries).toHaveBeenCalledWith('CDI', '2024-03-04', '2026-11-25');
+  });
+
+  it('L14: a CDI position newer than the first movement still asks the CDI from the first movement', async () => {
+    db.investmentPosition.findMany.mockResolvedValue([fixed('CDI', '2026-11-02')]);
+    db.investmentMovement.aggregate.mockResolvedValue({ _min: { date: day('2025-06-10') } });
+    await run();
+    expect(bcb.fetchSeries).toHaveBeenCalledWith('CDI', '2025-06-10', '2026-11-25');
+  });
+
+  it('L14: a CDI used only by the comparison is never reported stale', async () => {
+    db.investmentPosition.findMany.mockResolvedValue([stock('TEST11'), stock('ABCD3')]);
+    db.investmentMovement.aggregate.mockResolvedValue({ _min: { date: day('2025-06-10') } });
+    bcb.fetchSeries.mockResolvedValue({ rates: [], warnings: ['Banco Central unavailable'] });
+    const r = await run();
+    expect(r.stale.staleIndexes).toEqual([]);
+  });
+
+  it('L14: with no IBOV stored, asks the IBOV history since the first movement and stores one close a day under ^BVSP', async () => {
+    db.investmentMovement.aggregate.mockResolvedValue({ _min: { date: day('2025-03-04') } });
+    brapi.fetchIndexHistory.mockResolvedValue({
+      closes: [{ date: '2025-03-05', close: 120000 }, { date: '2026-11-24', close: 150000.5 }, { date: '2026-11-25', close: 151000 }],
+      warnings: [],
+    });
+    const r = await run();
+    expect(brapi.fetchIndexHistory).toHaveBeenCalledWith('2025-03-04', '2026-11-25');
+    expect(stored('^BVSP', '2025-03-05')).toEqual({ close: '120000', source: 'brapi' });
+    expect(stored('^BVSP', '2026-11-25')).toEqual({ close: '151000', source: 'brapi' });
+    expect(r.indexClosesSaved).toBe(3);
+  });
+
+  it('L14: with closes stored, asks only from the last stored day', async () => {
+    db.investmentMovement.aggregate.mockResolvedValue({ _min: { date: day('2025-03-04') } });
+    db.assetQuote.aggregate.mockResolvedValue({ _min: { date: day('2025-03-05') }, _max: { date: day('2026-11-21') } });
+    await run();
+    expect(brapi.fetchIndexHistory).toHaveBeenCalledWith('2026-11-21', '2026-11-25');
+  });
+
+  it('L14: the close of the IBOV stored earlier on the same day is brought up to date', async () => {
+    db.investmentMovement.aggregate.mockResolvedValue({ _min: { date: day('2025-03-04') } });
+    quoteTable.set('^BVSP|2026-11-25', { ticker: '^BVSP', date: day('2026-11-25'), close: { toString: () => '149000' }, source: 'brapi' });
+    brapi.fetchIndexHistory.mockResolvedValue({ closes: [{ date: '2026-11-25', close: 151000 }], warnings: [] });
+    await run();
+    expect(stored('^BVSP', '2026-11-25')).toEqual({ close: '151000', source: 'brapi' });
+  });
+
+  it('L14: a failed IBOV fetch is only a warning; nothing stored is touched and the run goes on', async () => {
+    db.investmentMovement.aggregate.mockResolvedValue({ _min: { date: day('2025-03-04') } });
+    brapi.fetchIndexHistory.mockResolvedValue({ closes: [], warnings: ['brapi unavailable (timeout) for the IBOV'] });
+    const r = await run();
+    expect(r.warnings).toContain('brapi unavailable (timeout) for the IBOV');
+    expect(snapshots.recordAccountSnapshots).toHaveBeenCalled();
+    expect(r.stale.staleTickers).toBe(0);
+  });
+
+  it('L14: no movement anywhere: the IBOV is not asked', async () => {
+    await run();
+    expect(brapi.fetchIndexHistory).not.toHaveBeenCalled();
   });
 
   it('no stock position: brapi is not called', async () => {

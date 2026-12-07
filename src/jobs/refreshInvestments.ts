@@ -2,7 +2,8 @@
  * Daily routine of the investments (P21 L2). Run once a day, after the market close (the run of the day stores the close it
  * finds, and a later run of the same day only replaces it):
  *   1. closes of the tickers with an open position (brapi, one request per ticker; needs BRAPI_TOKEN in the environment);
- *   2. CDI / Selic / IPCA since the last stored day (Banco Central, no key);
+ *   2. CDI / Selic / IPCA since the last stored day (Banco Central, no key); the CDI and the IBOV (brapi) from the first
+ *      movement of any position, for the comparison of the portfolio (carteira L14);
  *   3. the snapshot of each investment account that holds positions, into account_valuations.
  *
  * A fetch problem is only a warning (nothing stored is erased; the snapshot uses the last known values). The process exits
@@ -43,7 +44,7 @@ export async function runInvestmentsJob(options: { today?: string; env?: { BRAPI
   if (purgeError) throw purgeError;
   for (const warning of result.warnings) console.warn(`[InvestmentsJob] WARNING: ${warning}`);
   console.log(
-    `[InvestmentsJob] Finished. Quotes saved: ${result.quotesSaved}, rates saved: ${result.ratesSaved}, ` +
+    `[InvestmentsJob] Finished. Quotes saved: ${result.quotesSaved}, rates saved: ${result.ratesSaved}, IBOV closes saved: ${result.indexClosesSaved}, ` +
       `snapshots recorded: ${result.snapshots.length}, warnings: ${result.warnings.length}`,
   );
   // Stale quotes or index rates fail the run (the workflow opens its issue); everything above was already done.

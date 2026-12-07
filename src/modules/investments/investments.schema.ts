@@ -158,6 +158,14 @@ export const portfolioIncomeQuerySchema = z
     period: z.enum(INCOME_PERIODS).default('12m'),
   })
   .strict();
+/** GET /investments/portfolio/benchmarks (carteira L14): the same scope as /portfolio. */
+export const portfolioBenchmarksQuerySchema = z
+  .object({
+    householdId: z.string().uuid().optional(),
+    accountId: z.string().uuid().optional(),
+    owner: z.union([z.string().uuid(), z.literal('all')]).optional(),
+  })
+  .strict();
 /** GET and PUT /investments/allocation: whose plan (left out, who asks). */
 export const allocationQuerySchema = z
   .object({ householdId: z.string().uuid().optional(), owner: z.string().uuid().optional() })

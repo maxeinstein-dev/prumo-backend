@@ -166,6 +166,59 @@ describe('brapi client (one request per ticker, like the Rende)', () => {
   });
 });
 
+describe('brapi client: IBOV history (carteira L14)', () => {
+  const history = (rows: Array<[number, number]>, price = 151000, time: unknown = '2026-11-25T20:07:49.000Z') =>
+    json({ results: [{ symbol: '^BVSP', regularMarketPrice: price, regularMarketTime: time, historicalDataPrice: rows.map(([date, close]) => ({ date, close, open: 1 })) }] });
+  const unix = (d: string) => Date.parse(`${d}T13:00:00Z`) / 1000;
+
+  it('asks the ^BVSP daily history with the smallest range that covers the window, the token only in the header', async () => {
+    const fetchFn = vi.fn(async () => history([[unix('2026-11-21'), 150000], [unix('2026-11-24'), 150500]]));
+    const r = await createBrapiClient({ token: TOKEN, fetch: asFetch(fetchFn), today: () => '2026-11-25' }).fetchIndexHistory('2026-11-21', '2026-11-25');
+    const [url, init] = (fetchFn.mock.calls as unknown as Array<[string, RequestInit]>)[0]!;
+    expect(url).toBe('https://brapi.dev/api/quote/%5EBVSP?range=5d&interval=1d');
+    expect(url).not.toContain(TOKEN);
+    expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
+    expect(r.warnings).toEqual([]);
+    // the history and the price of the day, by date
+    expect(r.closes).toEqual([
+      { date: '2026-11-21', close: 150000 },
+      { date: '2026-11-24', close: 150500 },
+      { date: '2026-11-25', close: 151000 },
+    ]);
+  });
+
+  it('a longer window takes a longer range', async () => {
+    const fetchFn = vi.fn(async () => history([]));
+    const client = createBrapiClient({ token: TOKEN, fetch: asFetch(fetchFn) });
+    await client.fetchIndexHistory('2025-03-04', '2026-11-25');
+    await client.fetchIndexHistory('2026-09-01', '2026-11-25');
+    const urls = (fetchFn.mock.calls as unknown as Array<[string]>).map((c) => c[0]);
+    expect(urls[0]).toContain('range=2y');
+    expect(urls[1]).toContain('range=3mo');
+  });
+
+  it('a range the plan refuses falls back to shorter ones and warns that the history was cut', async () => {
+    const fetchFn = vi.fn(async (url: string) => (url.includes('range=3mo') ? history([[unix('2026-09-01'), 140000]]) : json({ error: true }, 403)));
+    const r = await createBrapiClient({ token: TOKEN, fetch: asFetch(fetchFn) }).fetchIndexHistory('2025-03-04', '2026-11-25');
+    const urls = (fetchFn.mock.calls as unknown as Array<[string]>).map((c) => c[0]);
+    expect(urls.map((u) => /range=(\w+)/.exec(u)![1])).toEqual(['2y', '1y', '6mo', '3mo']);
+    expect(r.closes[0]).toEqual({ date: '2026-09-01', close: 140000 });
+    expect(r.warnings).toHaveLength(1);
+    expect(r.warnings[0]).toMatch(/IBOV.*3mo/);
+  });
+
+  it('without a token, no call and a warning; a network failure is a warning, never a throw', async () => {
+    const none = vi.fn();
+    const r1 = await createBrapiClient({ token: undefined, fetch: asFetch(none) }).fetchIndexHistory('2026-11-01', '2026-11-25');
+    expect(none).not.toHaveBeenCalled();
+    expect(r1).toEqual({ closes: [], warnings: [expect.stringContaining('BRAPI_TOKEN')] });
+    const r2 = await createBrapiClient({ token: TOKEN, fetch: asFetch(async () => { throw new Error('boom'); }) }).fetchIndexHistory('2026-11-01', '2026-11-25');
+    expect(r2.closes).toEqual([]);
+    expect(r2.warnings).toHaveLength(1);
+    expect(r2.warnings[0]).not.toContain(TOKEN);
+  });
+});
+
 describe('Banco Central (SGS) client', () => {
   it('asks the right series and period, and reads the recorded daily CDI (percent a day)', async () => {
     const fetchFn = vi.fn(async () => json([{ data: '02/11/2026', valor: '0.054266' }, { data: '03/11/2026', valor: '0.054266' }]));
