@@ -1,7 +1,7 @@
 import { prisma } from '../../shared/db/prisma.js';
 import { NotFoundError } from '../../shared/errors/index.js';
 import { effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
-import { cashEffectCents, computePosition, type CalcMovement, type MovementType, type PositionKind } from './investments.calc.js';
+import { computePosition, movementCashCents, type CalcMovement, type MovementType, type PositionKind } from './investments.calc.js';
 import { loadMarketData, valuePosition, type ValuablePosition } from './investments.valuation.js';
 import { planOf } from './allocation.js';
 import { ownersOf, resolveOwner, type OwnerMember } from './portfolio-owner.js';
@@ -43,6 +43,7 @@ interface MovementRow {
   date: Date;
   quantity: DecimalLike | null;
   amount: DecimalLike;
+  outsideCash?: boolean;
   createdAt: Date;
 }
 
@@ -111,7 +112,7 @@ export async function readPortfolioRows(opts: PortfolioScope) {
   let cashCents = accounts.reduce((s, a) => s + cents(a.balance), 0);
   for (const m of movements) {
     const amountCents = cents(m.amount);
-    cashCents += cashEffectCents(m.type, amountCents);
+    cashCents += movementCashCents({ type: m.type, amountCents, outsideCash: m.outsideCash });
     const calc: CalcMovement = {
       id: m.id,
       type: m.type,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   cashEffectCents,
+  movementCashCents,
   deriveAmounts,
   computePosition,
   incomeLast12MonthsCents,
@@ -17,6 +18,18 @@ const mv = (type: CalcMovement['type'], date: string, quantity: number | null, a
   createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, seq)),
   quantity,
   amountCents,
+});
+
+describe('movementCashCents (carteira L10): a movement of the history settled outside the cash', () => {
+  it('a movement marked outside the cash never touches it, whatever its type', () => {
+    for (const type of ['BUY', 'SELL', 'INCOME', 'OPENING'] as const) {
+      expect(movementCashCents({ type, amountCents: 5000, outsideCash: true })).toBe(0);
+    }
+  });
+  it('unmarked it is the usual effect', () => {
+    expect(movementCashCents({ type: 'BUY', amountCents: 5000, outsideCash: false })).toBe(-5000);
+    expect(movementCashCents({ type: 'INCOME', amountCents: 120 })).toBe(120);
+  });
 });
 
 describe('cashEffectCents: what a movement does to the cash held at the broker', () => {

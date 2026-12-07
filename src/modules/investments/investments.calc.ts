@@ -51,6 +51,15 @@ export function cashEffectCents(type: MovementType, amountCents: number): number
   }
 }
 
+/**
+ * The cash effect of a stored movement (carteira L10): a movement of the history marked outside the cash (an income
+ * already spent or withdrawn, a buy paid with money that never went through the account) counts in the figures and
+ * never in the cash.
+ */
+export function movementCashCents(m: { type: MovementType; amountCents: number; outsideCash?: boolean }): number {
+  return m.outsideCash ? 0 : cashEffectCents(m.type, m.amountCents);
+}
+
 export function sortMovements<T extends Pick<CalcMovement, 'date' | 'createdAt' | 'id'>>(movements: T[]): T[] {
   return [...movements].sort((a, b) => {
     if (a.date !== b.date) return a.date < b.date ? -1 : 1;
