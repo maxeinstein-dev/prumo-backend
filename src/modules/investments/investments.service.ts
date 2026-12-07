@@ -12,6 +12,7 @@ import {
   type MovementType,
   type PositionKind,
 } from './investments.calc.js';
+import { assertAssetClassFitsKind, effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
 import { loadMarketData, valuePosition, type MarketData } from './investments.valuation.js';
 import type { CreateMovementInput, CreatePositionInput, UpdatePositionInput } from './investments.schema.js';
 
@@ -42,6 +43,7 @@ interface PositionRow {
   householdId: string;
   accountId: string;
   kind: PositionKind;
+  assetClass?: AssetClass | null;
   ticker: string | null;
   name: string;
   savingsGoalId: string | null;
@@ -115,6 +117,8 @@ function positionView(p: PositionRow, movements: MovementRow[], today = todayDay
     accountId: p.accountId,
     savingsGoalId: p.savingsGoalId,
     kind: p.kind,
+    assetClass: p.assetClass ?? null,
+    effectiveAssetClass: effectiveAssetClass(p.kind, p.assetClass),
     ticker: p.ticker,
     name: p.name,
     indexer: p.indexer,
@@ -317,6 +321,7 @@ export async function createPosition(account: AccountRow, input: CreatePositionI
       throw new BadRequestError('Indexer, rate, maturity and anchor are for fixed income only');
     }
   }
+  assertAssetClassFitsKind(input.kind, input.assetClass);
   await assertGoal(account.householdId, input.savingsGoalId);
   if (input.ticker) {
     const twin = await prisma.investmentPosition.findFirst({
@@ -333,6 +338,7 @@ export async function createPosition(account: AccountRow, input: CreatePositionI
         householdId: account.householdId,
         accountId: account.id,
         kind: input.kind,
+        assetClass: input.assetClass ?? null,
         ticker: input.ticker ?? null,
         name: input.name,
         savingsGoalId: input.savingsGoalId ?? null,
@@ -360,6 +366,7 @@ export async function updatePosition(position: PositionRow, input: UpdatePositio
   if (!fixed && (input.indexer || input.rate !== undefined || input.maturityDate !== undefined || input.anchor !== undefined)) {
     throw new BadRequestError('Indexer, rate, maturity and anchor are for fixed income only');
   }
+  assertAssetClassFitsKind(position.kind, input.assetClass);
   await assertGoal(position.householdId, input.savingsGoalId);
   // Closing takes the position out of the account's value, so it must be empty first (decided by the user on
   // 25/11/2026): a stock position sold out, a fixed income position fully redeemed. Otherwise it would vanish from the
@@ -373,6 +380,7 @@ export async function updatePosition(position: PositionRow, input: UpdatePositio
 
   const data: Prisma.InvestmentPositionUncheckedUpdateInput = {};
   if (input.name !== undefined) data.name = input.name;
+  if (input.assetClass !== undefined) data.assetClass = input.assetClass;
   if (input.savingsGoalId !== undefined) data.savingsGoalId = input.savingsGoalId;
   if (input.indexer !== undefined) data.indexer = input.indexer;
   if (input.rate !== undefined) data.rate = new Prisma.Decimal(input.rate);
