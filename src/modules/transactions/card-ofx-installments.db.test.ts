@@ -115,9 +115,9 @@ describe.skipIf(!adminUrl)('card OFX installments on a real database', () => {
     await admin.end().catch(() => undefined);
   });
 
-  it('"LOJA DE MOVEIS 01/03" is installment 1 of 3 and brings installments 2 and 3, dated one month apart', async () => {
+  it('"Loja de Moveis - Parcela 1/3" is installment 1 of 3 and brings installments 2 and 3, dated one month apart', async () => {
     const card = await newCard('Cartao Moveis');
-    const { preview, result } = await importStatement(card, SEPTEMBER([{ fitid: 'fit-m1', date: '20260915', amount: '-33.34', memo: 'LOJA DE MOVEIS 01/03' }]));
+    const { preview, result } = await importStatement(card, SEPTEMBER([{ fitid: 'fit-m1', date: '20260915', amount: '-33.34', memo: 'Loja de Moveis - Parcela 1/3' }]));
     expect(preview.lines.find((l) => l.fitid === 'fit-m1')?.installment).toEqual({ number: 1, total: 3 });
     expect(result).toMatchObject({ created: 1, futureInstallments: 2 });
     const plan = await planOf(card.id);
@@ -126,13 +126,13 @@ describe.skipIf(!adminUrl)('card OFX installments on a real database', () => {
       [2, 3, 3334, '2026-10-15'],
       [3, 3, 3334, '2026-11-15'],
     ]);
-    expect(plan.map((p) => p.desc)).toEqual(['LOJA DE MOVEIS 01/03', 'LOJA DE MOVEIS 02/03', 'LOJA DE MOVEIS 03/03']);
+    expect(plan.map((p) => p.desc)).toEqual(['Loja de Moveis - Parcela 1/3', 'Loja de Moveis - Parcela 2/3', 'Loja de Moveis - Parcela 3/3']);
     // the installments to come carry the amount of the line: an estimate (100,02) until the bank shows them
     expect(plan.reduce((sum, p) => sum + p.cents, 0)).toBe(10002);
     expect((await cardState(card.id)).balance).toBe(10002);
   });
 
-  it('the usual "Loja - Parcela 1/3" memo gets the same dates and values', async () => {
+  it('the usual "Loja - Parcela 1/3" memo gets the same dates and values (the form of the issuer)', async () => {
     const card = await newCard('Cartao Parcela');
     await importStatement(card, SEPTEMBER([{ fitid: 'fit-p1', date: '20260928', amount: '-50.01', memo: 'Loja Exemplo - Parcela 1/3' }]));
     expect((await planOf(card.id)).map((p) => [p.n, p.cents, p.date])).toEqual([
@@ -144,7 +144,7 @@ describe.skipIf(!adminUrl)('card OFX installments on a real database', () => {
 
   it('a line that is already installment 2 (dated on the closing day, like the issuer) repeats its amount, one month apart', async () => {
     const card = await newCard('Cartao Parcela Dois');
-    await importStatement(card, OCTOBER([{ fitid: 'fit-q2', date: '20261002', amount: '-33.33', memo: 'LOJA DE MOVEIS 02/04' }]));
+    await importStatement(card, OCTOBER([{ fitid: 'fit-q2', date: '20261002', amount: '-33.33', memo: 'Loja de Moveis - Parcela 2/4' }]));
     expect((await planOf(card.id)).map((p) => [p.n, p.cents, p.date])).toEqual([
       [2, 3333, '2026-10-02'],
       [3, 3333, '2026-11-02'],
@@ -154,9 +154,9 @@ describe.skipIf(!adminUrl)('card OFX installments on a real database', () => {
 
   it('the statement of the next month adopts installment 2 instead of creating another one', async () => {
     const card = await newCard('Cartao Mes Seguinte');
-    await importStatement(card, SEPTEMBER([{ fitid: 'fit-n1', date: '20260915', amount: '-33.34', memo: 'LOJA DE MOVEIS 01/03' }]));
+    await importStatement(card, SEPTEMBER([{ fitid: 'fit-n1', date: '20260915', amount: '-33.34', memo: 'Loja de Moveis - Parcela 1/3' }]));
     expect((await cardState(card.id)).balance).toBe(10002);
-    const { preview, result } = await importStatement(card, OCTOBER([{ fitid: 'fit-n2', date: '20261002', amount: '-33.33', memo: 'LOJA DE MOVEIS 02/03' }]));
+    const { preview, result } = await importStatement(card, OCTOBER([{ fitid: 'fit-n2', date: '20261002', amount: '-33.33', memo: 'Loja de Moveis - Parcela 2/3' }]));
     expect(preview.proposals.map((p) => p.kind)).not.toContain('create');
     expect(result.created ?? 0).toBe(0);
     const plan = await planOf(card.id);
@@ -169,7 +169,7 @@ describe.skipIf(!adminUrl)('card OFX installments on a real database', () => {
 
   it('a first installment whose amount has no extra cents keeps every installment equal', async () => {
     const card = await newCard('Cartao Igual');
-    await importStatement(card, SEPTEMBER([{ fitid: 'fit-e1', date: '20260915', amount: '-40.00', memo: 'LOJA DE MOVEIS 01/05' }]));
+    await importStatement(card, SEPTEMBER([{ fitid: 'fit-e1', date: '20260915', amount: '-40.00', memo: 'Loja de Moveis - Parcela 1/5' }]));
     expect((await planOf(card.id)).map((p) => p.cents)).toEqual([4000, 4000, 4000, 4000, 4000]);
   });
 
@@ -181,6 +181,23 @@ describe.skipIf(!adminUrl)('card OFX installments on a real database', () => {
       { fitid: 'fit-f3', date: '20260917', amount: '-12.00', memo: 'LOJA 01/01' },
     ]));
     expect(preview.lines.map((l) => l.installment)).toEqual([null, null, null]);
+    expect(await planOf(card.id)).toEqual([]);
+  });
+
+  // P31 review: the real issuer writes "Loja - Parcela N/M" and nothing else (checked on real statements, shape only). A date
+  // at the end of a memo ("UBER TRIP 05/09") or a store that ends in NN/TT ("LOJA DE MOVEIS 01/03") must not create future
+  // installments nobody confirmed: the line enters as a single purchase and the preview says it looks like a plan.
+  it('a memo that only ends in NN/TT is a single purchase, creates no future installments and is flagged in the preview', async () => {
+    const card = await newCard('Cartao Solto');
+    const { preview, result } = await importStatement(card, SEPTEMBER([
+      { fitid: 'fit-s1', date: '20260915', amount: '-20.00', memo: 'UBER TRIP 05/09' },
+      { fitid: 'fit-s2', date: '20260916', amount: '-62.80', memo: 'LOJA DE MOVEIS 01/03' },
+    ]));
+    expect(preview.lines.map((l) => l.installment)).toEqual([null, null]);
+    expect(preview.warnings.join(' ')).toMatch(/UBER TRIP 05\/09/);
+    expect(preview.warnings.join(' ')).toMatch(/LOJA DE MOVEIS 01\/03/);
+    expect(result).toMatchObject({ created: 2, futureInstallments: 0 });
+    expect(await prisma.transaction.count({ where: { accountId: card.id } })).toBe(2);
     expect(await planOf(card.id)).toEqual([]);
   });
 });

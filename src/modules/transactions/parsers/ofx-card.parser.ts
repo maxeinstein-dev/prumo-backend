@@ -59,7 +59,7 @@ export const MAX_CARD_OFX_FITID_LENGTH = 255;
 
 const CARD_STATEMENT_REGEX = /<CCSTMTRS>/i;
 const INSTALLMENT_IN_MEMO = /\bparcela\s+(\d{1,3})\s*\/\s*(\d{1,3})\b/i;
-/** "LOJA DE MOVEIS 01/03": NN/TT at the very end of the memo, both with two digits (not "12/2026", not "5/3"). */
+/** "LOJA DE MOVEIS 01/03": NN/TT at the very end of the memo, both with two digits (not "12/2026", not "5/3"). Not a plan by itself. */
 const BARE_INSTALLMENT_AT_END = /(?:^|\s)(\d{2})\/(\d{2})\s*$/;
 
 /** True when the text holds a credit card statement (`CCSTMTRS`), whatever else it holds. */
@@ -116,21 +116,27 @@ export function classifyCardOfxLine(memo: string, signedAmount: number): CardOfx
   return 'refund';
 }
 
-function hasBareInstallment(memo: string): boolean {
-  return !INSTALLMENT_IN_MEMO.test(memo) && installmentFromMemo(memo) !== null;
+/**
+ * True when the memo ends in "NN/TT" shaped like a plan (01 <= NN <= TT, TT >= 2) but is not the issuer's "Parcela N/M":
+ * a date ("UBER TRIP 05/09") or a store that ends in numbers looks the same. Such a line stays a single purchase: no
+ * future installment is created from a guess, the preview only warns.
+ */
+export function looksLikeUnconfirmedInstallment(memo: string): boolean {
+  if (INSTALLMENT_IN_MEMO.test(memo)) return false;
+  const match = BARE_INSTALLMENT_AT_END.exec(memo.trim());
+  if (!match) return false;
+  const number = Number(match[1]);
+  const total = Number(match[2]);
+  return number >= 1 && number <= total && total >= 2 && total <= MAX_CARD_INSTALLMENTS;
 }
 
 /** "Loja - Parcela 3/10" -> { number: 3, total: 10 }; null when absent or not a real plan (N > M, M > 99). */
 export function installmentFromMemo(memo: string): CardOfxInstallment | null {
   const match = INSTALLMENT_IN_MEMO.exec(memo);
-  const bare = match ? null : BARE_INSTALLMENT_AT_END.exec(memo.trim());
-  const found = match ?? bare;
-  if (!found) return null;
-  const number = Number(found[1]);
-  const total = Number(found[2]);
+  if (!match) return null;
+  const number = Number(match[1]);
+  const total = Number(match[2]);
   if (number < 1 || number > total || total > MAX_CARD_INSTALLMENTS) return null;
-  // "LOJA 01/01" is not a plan: the bare form needs at least two installments
-  if (bare && total < 2) return null;
   return { number, total };
 }
 
@@ -138,7 +144,6 @@ export function installmentFromMemo(memo: string): CardOfxInstallment | null {
 export function merchantFromMemo(memo: string): string {
   const stripped = memo
     .replace(/\s*-\s*parcela\s+\d+\s*\/\s*\d+/gi, '')
-    .replace(hasBareInstallment(memo) ? BARE_INSTALLMENT_AT_END : /(?!)/, '')
     .replace(/\s*-\s*nupay\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim();

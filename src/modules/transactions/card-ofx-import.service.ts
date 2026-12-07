@@ -23,6 +23,7 @@ import {
   classifyCardOfxLine,
   fitidToken,
   installmentFromMemo,
+  looksLikeUnconfirmedInstallment,
   merchantFromMemo,
   parseCardOfx,
   type CardOfxStatementLine,
@@ -193,11 +194,7 @@ export function joinNotes(existing: string | null, append: string | null): strin
 /** The memo of installment `number` of the plan ("Loja - Parcela 3/10" -> "Loja - Parcela 4/10"). */
 export function futureInstallmentMemo(memo: string, number: number, total: number): string {
   const pattern = /(parcela\s+)\d{1,3}(\s*\/\s*)\d{1,3}/i;
-  if (!pattern.test(memo)) {
-    // "LOJA DE MOVEIS 01/03": the same shape, the numbers replaced
-    if (installmentFromMemo(memo)) return memo.replace(/(\d{2})\/(\d{2})(\s*)$/, `${String(number).padStart(2, '0')}/${String(total).padStart(2, '0')}$3`);
-    return `${merchantFromMemo(memo)} - Parcela ${number}/${total}`;
-  }
+  if (!pattern.test(memo)) return `${merchantFromMemo(memo)} - Parcela ${number}/${total}`;
   return memo.replace(pattern, (_whole, before: string, slash: string) => `${before}${number}${slash}${total}`);
 }
 
@@ -879,6 +876,16 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
   if (statement.skipped.length > 0) {
     const reasons = statement.skipped.slice(0, 5).map((s) => `#${s.position}: ${s.reason}`);
     warnings.push(`${statement.skipped.length} lançamento(s) do OFX não puderam ser lidos (${reasons.join('; ')}).`);
+  }
+
+  // P31: the issuer writes "Parcela N/M"; a memo that only ends in NN/TT stays a single purchase (no future installment
+  // is created from a date or a store name), and the user is told which lines look like a plan.
+  const unconfirmed = statement.lines.filter((l) => l.kind === 'purchase' && looksLikeUnconfirmedInstallment(l.memo));
+  if (unconfirmed.length > 0) {
+    const shown = unconfirmed.slice(0, 5).map((l) => `"${l.memo}"`).join(', ');
+    warnings.push(
+      `${unconfirmed.length} compra(s) terminam em NN/TT (${shown}${unconfirmed.length > 5 ? ', ...' : ''}) e entram como compra única, sem parcelas futuras: o banco escreve as parcelas como "Parcela N/M". Se for parcelada, lance as parcelas à mão.`,
+    );
   }
 
   const days = statement.lines.map((l) => l.date).sort();

@@ -7,6 +7,7 @@ import {
   classifyCardOfxLine,
   fitidToken,
   installmentFromMemo,
+  looksLikeUnconfirmedInstallment,
   isCardStatementOfx,
   merchantFromMemo,
   parseCardOfx,
@@ -368,6 +369,19 @@ describe('card OFX helpers', () => {
     expect(installmentFromMemo('Loja - Parcela 0/10')).toBeNull();
     expect(installmentFromMemo('Loja - Parcela 3/100')).toBeNull();
     expect(installmentFromMemo('Loja 3/10')).toBeNull();
+    // P31 review: only the issuer's "Parcela N/M" is a plan; a date or a number at the end of the memo is not
+    expect(installmentFromMemo('UBER TRIP 05/09')).toBeNull();
+    expect(installmentFromMemo('LOJA DE MOVEIS 01/03')).toBeNull();
+  });
+
+  it('flags a memo that ends in NN/TT as a possible plan only when it is not the form of the issuer', () => {
+    expect(looksLikeUnconfirmedInstallment('LOJA DE MOVEIS 01/03')).toBe(true);
+    expect(looksLikeUnconfirmedInstallment('UBER TRIP 05/09')).toBe(true);
+    expect(looksLikeUnconfirmedInstallment('Loja - Parcela 1/3')).toBe(false);
+    expect(looksLikeUnconfirmedInstallment('PAG*LOJA 12/2026')).toBe(false);
+    expect(looksLikeUnconfirmedInstallment('MERCADO 5/3')).toBe(false);
+    expect(looksLikeUnconfirmedInstallment('LOJA 01/01')).toBe(false);
+    expect(merchantFromMemo('LOJA DE MOVEIS 01/03')).toBe('LOJA DE MOVEIS 01/03');
   });
 
   it('strips installment and NuPay suffixes from the merchant in any order', () => {
