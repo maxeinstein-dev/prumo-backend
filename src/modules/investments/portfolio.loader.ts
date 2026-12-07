@@ -29,7 +29,7 @@ interface MemberRow {
   createdAt: Date;
   user: { displayName: string | null; email: string };
 }
-interface PositionRow extends ValuablePosition {
+export interface PositionRow extends ValuablePosition {
   id: string;
   accountId: string;
   assetClass: AssetClass | null;
@@ -59,8 +59,18 @@ export type PortfolioOfOwner = Portfolio & {
 /** The part of the e-mail before the @ stands in for a missing display name. */
 const nameOf = (m: MemberRow): string => m.user.displayName?.trim() || m.user.email.split('@')[0] || m.user.email;
 
-export async function loadPortfolio(opts: { householdId: string; accountId?: string; ownerUserId?: string; asOf?: string }): Promise<PortfolioOfOwner> {
-  const asOf = opts.asOf ?? todayDay();
+export interface PortfolioScope {
+  householdId: string;
+  accountId?: string;
+  /** A member's user id; left out, every account of the household. */
+  ownerUserId?: string;
+}
+
+/**
+ * The rows of a portfolio: the accounts of the scope, their positions and movements (in cents), and the cash at the
+ * broker. Shared by the portfolio and its evolution, so both read the same set.
+ */
+export async function readPortfolioRows(opts: PortfolioScope) {
   // Every active investment account of the household is read: the owner list needs them all, whatever is asked.
   const household = (await prisma.account.findMany({
     where: { householdId: opts.householdId, type: 'INVESTMENT', isActive: true },
@@ -82,7 +92,7 @@ export async function loadPortfolio(opts: { householdId: string; accountId?: str
     .map((o) => o.account)
     .filter((a) => !opts.accountId || a.id === opts.accountId);
   if (opts.accountId && accounts.length === 0) throw new NotFoundError('Investment account');
-  if (accounts.length === 0) return { ...buildPortfolio({ asOf, cashCents: 0, positions: [] }), owners, ownerUserId };
+  if (accounts.length === 0) return { accounts, owners, ownerUserId, positions: [] as PositionRow[], byPosition: new Map<string, CalcMovement[]>(), cashCents: 0 };
 
   const accountIds = accounts.map((a) => a.id);
   const positions = (await prisma.investmentPosition.findMany({
@@ -112,10 +122,16 @@ export async function loadPortfolio(opts: { householdId: string; accountId?: str
     byPosition.set(m.positionId, [...(byPosition.get(m.positionId) ?? []), calc]);
   }
 
+  return { accounts, owners, ownerUserId, positions: positions.filter((p) => accountOf.has(p.accountId)), byPosition, cashCents };
+}
+
+export async function loadPortfolio(opts: PortfolioScope & { asOf?: string }): Promise<PortfolioOfOwner> {
+  const asOf = opts.asOf ?? todayDay();
+  const { accounts, owners, ownerUserId, positions, byPosition, cashCents } = await readPortfolioRows(opts);
+  if (accounts.length === 0) return { ...buildPortfolio({ asOf, cashCents: 0, positions: [] }), owners, ownerUserId };
+  const accountOf = new Map(accounts.map((a) => [a.id, a]));
   const market = await loadMarketData(positions, asOf);
-  const inputs: PortfolioPositionInput[] = positions
-    .filter((p) => accountOf.has(p.accountId))
-    .map((p) => {
+  const inputs: PortfolioPositionInput[] = positions.map((p) => {
       const own = byPosition.get(p.id) ?? [];
       const valuation = valuePosition(p, own, market, asOf);
       const figures = computePosition(p.kind as PositionKind, own);

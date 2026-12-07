@@ -19,6 +19,29 @@ export interface MarketData {
   rates: Map<string, RateRow[]>;
 }
 
+/**
+ * Every close up to the day of the tickers, and the stored series of the indexes, of positions open or closed: what the
+ * evolution needs to value a position on any past day (valueStockPosition picks the last close up to that day).
+ */
+export async function loadMarketHistory(positions: readonly ValuablePosition[], asOf: string): Promise<MarketData> {
+  const tickers = [...new Set(positions.filter((p) => p.kind === 'STOCK_EXCHANGE' && p.ticker).map((p) => p.ticker!))];
+  const indexes = [...new Set(positions.filter((p) => p.kind === 'FIXED_INCOME' && (p.indexer === 'CDI' || p.indexer === 'SELIC' || p.indexer === 'IPCA')).map((p) => p.indexer as MarketIndex))];
+  const quotes = new Map<string, QuoteRow[]>();
+  if (tickers.length > 0) {
+    const rows = (await prisma.assetQuote.findMany({
+      where: { ticker: { in: tickers }, date: { lte: asDate(asOf) } },
+      orderBy: [{ ticker: 'asc' }, { date: 'asc' }],
+    })) as unknown as Array<{ ticker: string; date: Date; close: DecimalLike }>;
+    for (const r of rows) quotes.set(r.ticker, [...(quotes.get(r.ticker) ?? []), { date: dayOf(r.date), close: r.close.toNumber() }]);
+  }
+  const rates = new Map<string, RateRow[]>();
+  if (indexes.length > 0) {
+    const rows = (await prisma.indexRate.findMany({ where: { index: { in: indexes } }, orderBy: { date: 'asc' } })) as unknown as Array<{ index: string; date: Date; value: DecimalLike }>;
+    for (const r of rows) rates.set(r.index, [...(rates.get(r.index) ?? []), { date: dayOf(r.date), value: r.value.toNumber() }]);
+  }
+  return { quotes, rates };
+}
+
 export interface ValuablePosition {
   kind: PositionKind;
   ticker: string | null;

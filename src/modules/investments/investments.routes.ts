@@ -7,12 +7,14 @@ import {
   createPositionSchema,
   listPositionsQuerySchema,
   movementParamsSchema,
+  portfolioEvolutionQuerySchema,
   portfolioQuerySchema,
   positionParamsSchema,
   updatePositionSchema,
 } from './investments.schema.js';
 import * as service from './investments.service.js';
 import { loadPortfolio } from './portfolio.loader.js';
+import { loadPortfolioEvolution } from './portfolio-evolution.loader.js';
 
 const dataObject = {
   type: 'object',
@@ -44,6 +46,21 @@ export async function investmentRoutes(app: FastifyInstance) {
     // Each person sees their own portfolio by default (carteira L2b); another member's, or all, only when asked.
     const ownerUserId = query.owner === 'all' ? undefined : (query.owner ?? membership.userId);
     return reply.send({ success: true, data: await loadPortfolio({ householdId, accountId: query.accountId, ownerUserId }) });
+  });
+
+  /**
+   * GET /investments/portfolio/evolution?householdId=&accountId=&owner=&class=&period= : the bars of the portfolio (applied
+   * and gain, month by month, or day by day for 30d) and its time-weighted return, of the same scope as /portfolio.
+   */
+  app.get('/portfolio/evolution', {
+    schema: { description: 'Evolution of the investment portfolio (applied and capital gain per month or per day) and its time-weighted return for 12 months and since the start', tags, security, response: { 200: dataObject } },
+  }, async (request, reply) => {
+    const query = portfolioEvolutionQuerySchema.parse(request.query ?? {});
+    const householdId = query.householdId ?? (await ensurePersonalHousehold(request));
+    const membership = await requireHouseholdMember(request, householdId);
+    const ownerUserId = query.owner === 'all' ? undefined : (query.owner ?? membership.userId);
+    const data = await loadPortfolioEvolution({ householdId, accountId: query.accountId, ownerUserId, assetClass: query.class, period: query.period });
+    return reply.send({ success: true, data });
   });
 
   /** GET /investments/accounts/:accountId/positions?includeClosed=true */
