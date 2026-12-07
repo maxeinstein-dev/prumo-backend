@@ -10,6 +10,7 @@ import {
   movementParamsSchema,
   allocationBodySchema,
   allocationQuerySchema,
+  contributionQuerySchema,
   portfolioBenchmarksQuerySchema,
   portfolioEvolutionQuerySchema,
   portfolioIncomeQuerySchema,
@@ -25,6 +26,7 @@ import { loadPortfolioEvolution } from './portfolio-evolution.loader.js';
 import { loadPortfolioIncome } from './portfolio-income.loader.js';
 import { loadPortfolioBenchmarks } from './portfolio-benchmarks.loader.js';
 import { saveManualQuote } from './manual-quote.js';
+import { loadContribution } from './contribution.loader.js';
 
 const dataObject = {
   type: 'object',
@@ -110,6 +112,20 @@ export async function investmentRoutes(app: FastifyInstance) {
     const householdId = query.householdId ?? (await ensurePersonalHousehold(request));
     const membership = await requireHouseholdMember(request, householdId);
     return reply.send({ success: true, data: await getAllocation(householdId, query.owner ?? membership.userId) });
+  });
+
+  /**
+   * GET /investments/allocation/contribution?householdId=&owner=&amountCents= (carteira L16): how to split the month's
+   * contribution among the types to come closer to the plan (never selling), and the whole quotas of each asset by the
+   * user's rating. Without an amount it starts from the Investimentos budget of the month. Reads only.
+   */
+  app.get('/allocation/contribution', {
+    schema: { description: "How to split the month's contribution among the asset classes following the person's plan and ratings (never selling), in cents", tags, security, response: { 200: dataObject } },
+  }, async (request, reply) => {
+    const query = contributionQuerySchema.parse(request.query ?? {});
+    const householdId = query.householdId ?? (await ensurePersonalHousehold(request));
+    const membership = await requireHouseholdMember(request, householdId);
+    return reply.send({ success: true, data: await loadContribution({ householdId, ownerUserId: query.owner ?? membership.userId, amountCents: query.amountCents }) });
   });
 
   /**

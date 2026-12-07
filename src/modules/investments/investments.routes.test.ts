@@ -12,6 +12,7 @@ import { loadPortfolioIncome } from './portfolio-income.loader.js';
 import { loadPortfolioBenchmarks } from './portfolio-benchmarks.loader.js';
 import { getAllocation, replaceAllocation } from './allocation.js';
 import { saveManualQuote } from './manual-quote.js';
+import { loadContribution } from './contribution.loader.js';
 
 vi.mock('../../shared/middleware/auth.middleware.js', () => ({
   authMiddleware: () => async () => undefined,
@@ -40,6 +41,7 @@ vi.mock('./portfolio-income.loader.js', () => ({ loadPortfolioIncome: vi.fn() })
 vi.mock('./portfolio-benchmarks.loader.js', () => ({ loadPortfolioBenchmarks: vi.fn() }));
 vi.mock('./allocation.js', () => ({ getAllocation: vi.fn(), replaceAllocation: vi.fn() }));
 vi.mock('./manual-quote.js', () => ({ saveManualQuote: vi.fn() }));
+vi.mock('./contribution.loader.js', () => ({ loadContribution: vi.fn() }));
 
 // Invented data only.
 const HH = '44444444-4444-4444-8444-444444444444';
@@ -263,6 +265,32 @@ describe('the allocation plan (carteira L4)', () => {
     expect((await app.inject({ method: 'PUT', url: `/investments/allocation?householdId=${HH}`, payload: { targets } })).statusCode).toBe(403);
     expect(getAllocation).not.toHaveBeenCalled();
     expect(replaceAllocation).not.toHaveBeenCalled();
+  });
+});
+
+describe('how much to buy (carteira L16)', () => {
+  const OTHER_USER = '55555555-5555-4555-8555-555555555555';
+  beforeEach(() => {
+    vi.mocked(loadContribution).mockResolvedValue({ hasPlan: true, budgetCents: null, amountCents: 0, classes: [] } as never);
+    vi.mocked(requireHouseholdMember).mockResolvedValue({ memberId: 'm-1', householdId: HH, userId: 'user-1', role: 'VIEWER' } as never);
+  });
+
+  it('splits the contribution of who asks, or of another member; without an amount the budget fills it in', async () => {
+    const res = await app.inject({ method: 'GET', url: `/investments/allocation/contribution?householdId=${HH}&amountCents=100000` });
+    expect(res.statusCode).toBe(200);
+    expect(loadContribution).toHaveBeenLastCalledWith({ householdId: HH, ownerUserId: 'user-1', amountCents: 100000 });
+    await app.inject({ method: 'GET', url: `/investments/allocation/contribution?householdId=${HH}&owner=${OTHER_USER}` });
+    expect(loadContribution).toHaveBeenLastCalledWith({ householdId: HH, ownerUserId: OTHER_USER, amountCents: undefined });
+  });
+
+  it('an amount that is not whole cents from zero up is a 400, and a household of someone else a 403, before anything is read', async () => {
+    for (const amount of ['-1', '10.5', 'mil', '100000000000000']) {
+      const res = await app.inject({ method: 'GET', url: `/investments/allocation/contribution?householdId=${HH}&amountCents=${amount}` });
+      expect(res.statusCode).toBe(400);
+    }
+    vi.mocked(requireHouseholdMember).mockRejectedValueOnce(new ForbiddenError('no'));
+    expect((await app.inject({ method: 'GET', url: `/investments/allocation/contribution?householdId=${HH}` })).statusCode).toBe(403);
+    expect(loadContribution).not.toHaveBeenCalled();
   });
 });
 

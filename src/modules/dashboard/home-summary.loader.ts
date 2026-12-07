@@ -62,6 +62,16 @@ async function readBudgets(householdId: string, month: string) {
 
 type ReadBudget = Awaited<ReturnType<typeof readBudgets>>['budgets'][number];
 
+/**
+ * The planned amount of the household's Investimentos budget in `month`, in cents; null without that budget. The
+ * contribution of the portfolio starts from it (carteira L16).
+ */
+export async function loadInvestmentsBudgetCents(householdId: string, month: string): Promise<number | null> {
+  const { budgets, investmentsCategoryName } = await readBudgets(householdId, month);
+  const invest = budgets.find((b) => b.categoryName === investmentsCategoryName);
+  return invest ? toCents(invest.monthlyLimit) : null;
+}
+
 async function lineOf(householdId: string, month: string, b: ReadBudget): Promise<BudgetLine> {
   return { categoryName: b.categoryName, limitCents: toCents(b.monthlyLimit), measuredCents: toCents(b.measured), ...(await paidParts(householdId, month, b)) };
 }
