@@ -1648,28 +1648,6 @@ async function createFutureInstallments(ctx: CreateContext, proposal: ReconcileP
   return created;
 }
 
-/** Card purchases marked paid around the previous invoice, before its payment is undone (see applyPayment). */
-async function paidPurchasesUpTo(householdId: string, cardId: string, invoiceMonth: MaxFinMonth, until: Date): Promise<string[]> {
-  const end = utcDay(storedDateString(until));
-  const rows = await prisma.transaction.findMany({
-    where: {
-      householdId,
-      accountId: cardId,
-      paid: true,
-      attachmentUrl: null,
-      date: { gte: firstDayOfMonth(addMonths(invoiceMonth, -1)), lte: end },
-    },
-    select: { id: true },
-  });
-  return rows.map((r) => r.id);
-}
-
-/** Mark paid again the purchases an undo marked unpaid (and that were paid before it). */
-async function restorePaidFlags(householdId: string, ids: string[]): Promise<void> {
-  if (ids.length === 0) return;
-  await prisma.transaction.updateMany({ where: { id: { in: ids }, householdId, paid: false }, data: { paid: true } });
-}
-
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -1694,10 +1672,6 @@ async function applyPayment(
     return { action: 'created', transactionId: result.paymentTransaction.id, amount: plan.line.amount, date: plan.line.date };
   }
 
-  // Undoing a payment marks unpaid every card purchase from the invoice start to the payment date, and paying again
-  // only marks paid the purchases of the invoice period: restore the flags of the ones that were paid before.
-  const latestDate = plan.recorded.reduce((latest, p) => (p.date > latest ? p.date : latest), plan.recorded[0]!.date);
-  const paidBefore = await paidPurchasesUpTo(householdId, card.id, invoiceMonth, latestDate);
   const undone: RecordedPayment[] = [];
   let result: Awaited<ReturnType<typeof pay>>;
   try {
@@ -1717,7 +1691,6 @@ async function applyPayment(
           paymentDate: parseLocalDateString(storedDateString(recorded.date)),
         });
       }
-      await restorePaidFlags(householdId, paidBefore);
     } catch (restoreError) {
       throw new Error(
         `${errorText(error)}; and the recorded payment of the ${month} invoice could not be put back (${errorText(restoreError)}): check it`,
@@ -1725,13 +1698,6 @@ async function applyPayment(
       );
     }
     throw error;
-  }
-  try {
-    await restorePaidFlags(householdId, paidBefore);
-  } catch (flagError) {
-    warnings.push(
-      `Pagamento da fatura de ${month} ajustado, mas não foi possível marcar como pagas as compras que já estavam (${errorText(flagError)}).`,
-    );
   }
   return { action: 'adjusted', transactionId: result.paymentTransaction.id, amount: plan.line.amount, date: plan.line.date };
 }

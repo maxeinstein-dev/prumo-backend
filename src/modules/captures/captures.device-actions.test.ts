@@ -404,7 +404,7 @@ describe('POST /captures/device/confirm', () => {
     store.occurrences = [];
     // nor when it is what is still owed on an open card invoice (paid at the bank's app)
     store.accounts.push({ id: 'card-open', householdId: PERSONAL_ID, isActive: true, type: 'CREDIT', name: 'Cartão Teste' });
-    store.invoices = { 'card-open:2026-11': { total: 25, statementTotal: 25, dueDate: '2026-11-10' } };
+    store.invoices = { 'card-open:2026-11': { total: 25, remainingToPay: 25, statementTotal: 25, dueDate: '2026-11-10' } };
     expect((await deviceConfirm(cap.dedupKey, device())).json().error).toMatchObject({ code: 'CAPTURE_BILL_PAYMENT' });
     store.invoices = {};
     store.accounts.pop();

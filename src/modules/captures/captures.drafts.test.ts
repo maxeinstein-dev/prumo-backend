@@ -373,7 +373,7 @@ describe('GET /captures', () => {
       { id: ACCOUNT_ID, householdId: PERSONAL_ID, isActive: true, type: 'CHECKING', name: 'Conta Teste' },
       { id: CARD_ID, householdId: PERSONAL_ID, isActive: true, type: 'CREDIT', name: 'Cartão Teste' },
     ];
-    store.invoices = { [`${CARD_ID}:2026-11`]: { total: 1234.56, statementTotal: 1300, dueDate: '2026-11-10' } };
+    store.invoices = { [`${CARD_ID}:2026-11`]: { total: 1234.56, remainingToPay: 1234.56, statementTotal: 1300, dueDate: '2026-11-10' } };
     addCapture(1, { parsed: { kind: 'PIX_OUT', type: 'EXPENSE', amountCents: 123456, amount: 1234.56 } });
     addCapture(2, { parsed: { kind: 'PIX_OUT', type: 'EXPENSE', amountCents: 5000, amount: 50 } });
     const { data } = (await get('/captures')).json();

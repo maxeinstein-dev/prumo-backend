@@ -225,8 +225,8 @@ describe('calculateCreditCardInvoice payments by invoice tag', () => {
 
     const sep = await invoice('2026-09');
 
-    expect(sep.total).toBeGreaterThan(0.01);
-    expect(sep.total).toBeLessThan(0.0100001);
+    // What is left is computed in whole cents now (P30), so the drift is gone: one cent, and the invoice is paid
+    expect(sep.total).toBe(0.01);
     expect(sep.isPaid).toBe(true);
   });
 
@@ -338,24 +338,22 @@ describe('payCreditCardInvoice', () => {
 });
 
 describe('undoCreditCardPayment', () => {
-  it('deletes the payment found by id and only reopens purchases up to the end of the invoice window', async () => {
+  it('deletes the payment found by id and marks no purchase as unpaid (the invoice is paid by the sum of its payments)', async () => {
     const pay = payment('2026-10-06', 1000, '2026-10');
     store.rows = [pay];
 
     await undoCreditCardPayment({ accountId: CARD.id, transactionId: pay.id } as never, CARD.householdId);
 
     expect(updates.deleted).toHaveBeenCalledWith({ where: { id: pay.id } });
-    const where = updates.updateMany.mock.calls[0][0].where;
-    expect(where.date.gte).toEqual(day('2026-09-02'));
-    expect(where.date.lte).toEqual(day('2026-10-01'));
+    expect(updates.updateMany).not.toHaveBeenCalled();
   });
 
-  it('keeps the payment date as the bound when it is before the window end (legacy payment inside the window)', async () => {
+  it('does not touch purchases either for a legacy payment dated inside the window', async () => {
     const pay = payment('2026-09-20', 1000, '2026-10');
     store.rows = [pay];
 
     await undoCreditCardPayment({ accountId: CARD.id, transactionId: pay.id } as never, CARD.householdId);
 
-    expect(updates.updateMany.mock.calls[0][0].where.date.lte).toEqual(day('2026-09-20'));
+    expect(updates.updateMany).not.toHaveBeenCalled();
   });
 });

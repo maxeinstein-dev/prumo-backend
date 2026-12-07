@@ -200,6 +200,17 @@ describe('settleInvoices', () => {
     expect(out).toEqual([]);
   });
 
+  it('a paid invoice does not wipe the debt of an earlier open one (each invoice is paid on its own, P30)', () => {
+    const out = settleInvoices(
+      walkOf(
+        ['2026-10', snap({ statementTotal: 484.9, currentPayments: 0, outstandingFromPrevious: 0, dueDate: '2026-11-05' })],
+        ['2026-11', snap({ state: 'paid', statementTotal: 729.9, currentPayments: 729.9, outstandingFromPrevious: 484.9, dueDate: '2026-11-08' })],
+      ),
+      T,
+    );
+    expect(out).toEqual([expect.objectContaining({ amountCents: 48490, overdue: true })]);
+  });
+
   it('a net credit of the overdue group is carried and reduces the next invoice payment', () => {
     const out = settleInvoices(
       walkOf(['2026-10', snap({ statementTotal: -100, dueDate: '2026-10-28' })], ['2026-11', snap({ statementTotal: 300 })]),

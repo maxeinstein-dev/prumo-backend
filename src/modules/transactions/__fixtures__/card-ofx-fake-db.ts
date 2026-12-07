@@ -472,18 +472,10 @@ export const fakeServices = {
     }
     return { paymentTransaction: { ...payment } };
   }),
-  /** Deletes the payment and, like the real one, marks unpaid every card purchase from the invoice start to its date. */
+  /** Deletes the payment and, like the real one (P30), leaves every card purchase as it was. */
   undoCreditCardPayment: vi.fn(async (input: { accountId: string; transactionId: string }, householdId: string) => {
     const payment = store.transactions.find((t) => t.id === input.transactionId && t.householdId === householdId);
     if (!payment?.attachmentUrl) throw prismaError('NOT_FOUND', 'Payment transaction not found');
-    const [, , key] = payment.attachmentUrl.split(':');
-    const [year, monthIndex] = key!.split('-').map(Number);
-    const { start } = invoicePeriod(input.accountId, `${year}-${String(monthIndex! + 1).padStart(2, '0')}`);
-    for (const t of store.transactions) {
-      if (t.accountId === input.accountId && t.paid && t.attachmentUrl === null && t.date >= start && t.date <= payment.date) {
-        t.paid = false;
-      }
-    }
     store.transactions = store.transactions.filter((t) => t.id !== payment.id);
     return { undoneTransaction: { ...payment } };
   }),

@@ -23,45 +23,36 @@ beforeEach(() => {
   seedAccount({ id: ACC, householdId: HH, name: 'Conta Teste', balance: 1000 });
 });
 
-describe('the invoice payment link written by create and update', () => {
+describe('the invoice payment link written by create and update (P30: only the pay route writes it)', () => {
   const input = { householdId: HH, accountId: ACC, categoryName: 'OTHER_EXPENSES', type: 'EXPENSE' as const, amount: 80, description: 'Pagamento', date: new Date(2026, 9, 6), paid: true, isSplit: false };
 
-  it('create: a well-formed marker text also fills the columns', async () => {
-    await createTransaction({ ...input, attachmentUrl: `invoice_pay:${CARD}:2026-9` } as never);
-    expect(rowsOf('transaction')[0]).toMatchObject({
-      attachmentUrl: `invoice_pay:${CARD}:2026-9`,
-      invoicePaymentAccountId: CARD,
-      invoicePaymentMonth: '2026-10',
-    });
+  it('create: a row with the payment marker is refused (the pay route is the only way), and nothing is written', async () => {
+    await expect(createTransaction({ ...input, attachmentUrl: `invoice_pay:${CARD}:2026-9` } as never)).rejects.toThrow(/rota de pagar fatura/);
+    await expect(createTransaction({ ...input, attachmentUrl: 'invoice_pay:abc' } as never)).rejects.toThrow(/rota de pagar fatura/);
+    expect(rowsOf('transaction')).toHaveLength(0);
   });
 
-  it('create: a plain URL, a marker that is not strictly well formed, and no attachment leave the columns empty', async () => {
+  it('create: a plain URL and no attachment leave the columns empty', async () => {
     await createTransaction({ ...input, attachmentUrl: 'https://example.com/a.pdf' } as never);
-    await createTransaction({ ...input, attachmentUrl: 'invoice_pay:abc' } as never);
     await createTransaction(input as never);
+    expect(rowsOf('transaction')).toHaveLength(2);
     for (const row of rowsOf('transaction')) expect(row.invoicePaymentAccountId ?? null).toBeNull();
     for (const row of rowsOf('transaction')) expect(row.invoicePaymentMonth ?? null).toBeNull();
   });
 
-  it('update: changing the text moves the columns with it', async () => {
+  it('update: a plain row cannot be turned into a payment by writing the marker text', async () => {
     const t = seedTransaction({ householdId: HH, accountId: ACC, amount: 80, description: 'Pagamento', type: 'EXPENSE', categoryName: 'OTHER_EXPENSES', date: '2026-10-06', paid: true });
-    await updateTransaction(t.id, HH, { attachmentUrl: `invoice_pay:${CARD}:2026-9` });
-    expect(rowById('transaction', t.id)).toMatchObject({ invoicePaymentAccountId: CARD, invoicePaymentMonth: '2026-10' });
-    await updateTransaction(t.id, HH, { attachmentUrl: `invoice_pay:${CARD}:2026-10` });
-    expect(rowById('transaction', t.id)).toMatchObject({ invoicePaymentAccountId: CARD, invoicePaymentMonth: '2026-11' });
+    await expect(updateTransaction(t.id, HH, { attachmentUrl: `invoice_pay:${CARD}:2026-9` })).rejects.toThrow(/rota de pagar fatura/);
+    expect(rowById('transaction', t.id)).toMatchObject({ attachmentUrl: null });
   });
 
-  it('update: clearing or replacing the text clears the columns (the row stops being a payment, as before)', async () => {
+  it('update: clearing or replacing the text of an orphan payment (its card is gone) clears the columns, as before', async () => {
     const t = seedTransaction({
       householdId: HH, accountId: ACC, amount: 80, description: 'Pagamento', type: 'EXPENSE', categoryName: 'OTHER_EXPENSES', date: '2026-10-06', paid: true,
       attachmentUrl: `invoice_pay:${CARD}:2026-9`, invoicePaymentAccountId: CARD, invoicePaymentMonth: '2026-10',
     });
     await updateTransaction(t.id, HH, { attachmentUrl: null });
     expect(rowById('transaction', t.id)).toMatchObject({ attachmentUrl: null, invoicePaymentAccountId: null, invoicePaymentMonth: null });
-
-    await updateTransaction(t.id, HH, { attachmentUrl: `invoice_pay:${CARD}:2026-9` });
-    await updateTransaction(t.id, HH, { attachmentUrl: 'https://example.com/a.pdf' });
-    expect(rowById('transaction', t.id)).toMatchObject({ invoicePaymentAccountId: null, invoicePaymentMonth: null });
   });
 
   it('update: an update that does not mention the attachment leaves the link alone', async () => {

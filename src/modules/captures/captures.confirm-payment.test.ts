@@ -277,11 +277,18 @@ describe('capturePaymentOptions', () => {
 
   it('an open invoice of the same value is a candidate (and the suggestion)', async () => {
     s.capture = capture(54321);
-    s.invoices = { '2026-12': { total: 543.21, statementTotal: 543.21, dueDate: '2026-12-10' }, '2026-11': { total: 0, statementTotal: 400, dueDate: '2026-11-10' } };
+    s.invoices = { '2026-12': { total: 543.21, remainingToPay: 543.21, statementTotal: 543.21, dueDate: '2026-12-10' }, '2026-11': { total: 0, remainingToPay: 0, statementTotal: 400, dueDate: '2026-11-10' } };
     const options = await capturePaymentOptions(HH, 'cap-1');
     const invoices = options.candidates.filter((c) => c.kind === 'invoice');
     expect(invoices.map((c) => [c.cardAccountId, c.month, c.amount])).toEqual([[CARD, '2026-12', 543.21]]);
     expect(options.suggestion).toEqual([invoices[0]!.key]);
+  });
+
+  it('the invoice candidate carries what is left of that invoice, not the running debt of the card (P30)', async () => {
+    s.capture = capture(76490);
+    s.invoices = { '2026-12': { total: 1979.7, remainingToPay: 764.9, statementTotal: 764.9, dueDate: '2026-12-10' } };
+    const options = await capturePaymentOptions(HH, 'cap-1');
+    expect(options.candidates.filter((c) => c.kind === 'invoice').map((c) => [c.month, c.amount])).toEqual([['2026-12', 764.9]]);
   });
 
   it('a card purchase gets no options', async () => {

@@ -69,6 +69,234 @@ export async function loadInvoicePayments(
   return { previousTotal: sum(previous), currentTotal: sum(currentRows), currentRows };
 }
 
+/** Net effect of a card row on the debt: purchases add, income (refunds) subtract. Rows without a category are ignored. */
+function signedDebtAmount(t: { amount: { toNumber(): number }; type: string | null; categoryName: string | null }): number {
+  if (!t.categoryName) return 0;
+  const isIncome = t.type === TransactionType.INCOME ||
+    (t.type !== TransactionType.EXPENSE && getCategoriesByType(CategoryType.INCOME).includes(t.categoryName as any));
+  return isIncome ? -t.amount.toNumber() : t.amount.toNumber();
+}
+
+/**
+ * The one calculation of an invoice (P30): previous balance, net purchases of the window, payments tagged to it, the
+ * invoice amount (before payments) and what is left to pay, in whole cents. The statement (`calculateCreditCardInvoice`)
+ * and the payment (`payCreditCardInvoice`) both read it, so "how much is missing" is never computed twice.
+ * `previousBalance` and `currentNetExpenses` are in reais (as the statement has always shown them); the `*Cents` fields
+ * are exact.
+ */
+export async function loadInvoiceAmounts(
+  client: Pick<Prisma.TransactionClient, 'transaction'>,
+  params: {
+    householdId: string;
+    account: { id: string; balance: { toNumber(): number }; closingDay?: number | null; dueDay?: number | null };
+    invoice: { year: number; monthNum: number };
+    today: Date;
+  }
+) {
+  const { householdId, account, invoice, today } = params;
+  const accountId = account.id;
+  const window = creditCardInvoiceWindow(invoice.year, invoice.monthNum, effectiveClosingDay(account));
+  const invoiceStart = window.start;
+  const invoiceEnd = window.end;
+
+  // Everything of the card before the invoice window (purchases only: payments are read by their tag)
+  const previousTransactions = await client.transaction.findMany({
+    where: { accountId, householdId, date: { lt: invoiceStart }, ...withoutPaymentMarkerWhere() },
+  });
+  const previousNetExpenses = previousTransactions.reduce((sum: number, t) => sum + signedDebtAmount(t), 0);
+
+  // Payments by the invoice they pay (tag), already paid as of today
+  const payments = await loadInvoicePayments(client, householdId, accountId, invoice, today);
+
+  let previousBalance = 0;
+  if (previousTransactions.length > 0) {
+    previousBalance = Math.max(0, previousNetExpenses - payments.previousTotal);
+  } else {
+    // No purchase before this invoice: the opening debt is the card balance minus every movement from this invoice on
+    // (this window and the later ones), summed in cents.
+    const inWindow = await client.transaction.findMany({
+      where: {
+        OR: [
+          { accountId, householdId, date: { gte: invoiceStart, lte: invoiceEnd } },
+          { householdId, ...invoicePaymentOfCardWhere(accountId), date: { gte: invoiceStart, lte: invoiceEnd } },
+        ],
+      },
+    });
+    const later = await client.transaction.findMany({
+      where: {
+        OR: [
+          { accountId, householdId, date: { gt: invoiceEnd } },
+          { householdId, ...invoicePaymentOfCardWhere(accountId), date: { gt: invoiceEnd } },
+        ],
+      },
+    });
+    const movementsFromPeriod = [...inWindow, ...later];
+    previousBalance =
+      movementsFromPeriod.length === 0
+        ? Math.max(0, account.balance.toNumber())
+        : openingDebtFromMovements(account.balance, movementsFromPeriod, accountId);
+  }
+
+  const currentPeriodTransactions = await client.transaction.findMany({
+    where: { accountId, householdId, date: { gte: invoiceStart, lte: invoiceEnd }, ...withoutPaymentMarkerWhere() },
+  });
+  const currentNetExpenses = currentPeriodTransactions.reduce((sum: number, t) => sum + signedDebtAmount(t), 0);
+
+  // Each invoice is paid on its own (P30): its amount is its own net purchases, what is left is that minus the payments
+  // tagged to it. A payment above its invoice (and a net credit of a window) pays the earlier open invoices, oldest
+  // first, so nothing is paid twice and nothing is lost: the card debt is the sum of what is left of every invoice.
+  const ownNetCents = toCents(currentNetExpenses);
+  const invoiceAmountCents = Math.max(0, ownNetCents);
+  const paidCents = toCents(payments.currentTotal);
+  const viewedOrdinal = invoiceOrdinal(invoice.year, invoice.monthNum);
+  const allocation = await allocateInvoicePayments(client, {
+    householdId,
+    accountId,
+    closingDay: effectiveClosingDay(account),
+    today,
+    viewedOrdinal,
+    openingDebtCents: previousTransactions.length === 0 ? toCents(previousBalance) : 0,
+  });
+  const remainingCents = allocation.remaining.get(viewedOrdinal) ?? 0;
+  const allocatedCents = allocation.allocated.get(viewedOrdinal) ?? 0;
+  let previousOpenRaw = 0;
+  for (const [ordinal, left] of allocation.remaining) if (ordinal < viewedOrdinal) previousOpenRaw += left;
+  // One-cent residues of summed decimals are not a debt
+  const previousOpenCents = previousOpenRaw <= 1 ? 0 : previousOpenRaw;
+  return {
+    window,
+    previousBalance,
+    currentNetExpenses,
+    currentPeriodTransactions,
+    payments,
+    invoiceAmountCents,
+    paidCents,
+    /** What a payment of an LATER invoice above its amount already covered of this one. */
+    allocatedCents,
+    remainingCents,
+    previousOpenCents,
+    /** Running debt up to and including this invoice, by the statement's own rule (previous balance + own - payments). */
+    runningCents: Math.max(0, toCents(previousBalance) + ownNetCents - paidCents),
+  };
+}
+
+/** Invoice ordinal (year * 12 + zero-based month) a card purchase dated `date` belongs to. */
+function purchaseInvoiceOrdinal(date: Date, closingDay: number | null): number {
+  const base = invoiceOrdinal(date.getUTCFullYear(), date.getUTCMonth() + 1);
+  for (const ordinal of [base, base + 1]) {
+    const w = creditCardInvoiceWindow(Math.floor(ordinal / 12), (ordinal % 12) + 1, closingDay);
+    if (date >= w.start && date <= w.end) return ordinal;
+  }
+  return base;
+}
+
+/**
+ * What is left of every invoice of a card once the payments above their own invoice are spread over the earlier open
+ * ones, oldest first (a net credit of a window is spread the same way). Keyed by invoice ordinal; the debt the card
+ * had before its first purchase (`openingDebtCents`) is the oldest "invoice". Pure arithmetic on whole cents, so the
+ * remainders add up to the card debt exactly.
+ */
+async function allocateInvoicePayments(
+  client: Pick<Prisma.TransactionClient, 'transaction'>,
+  params: { householdId: string; accountId: string; closingDay: number | null; today: Date; viewedOrdinal: number; openingDebtCents: number }
+) {
+  const { householdId, accountId, closingDay, today, viewedOrdinal } = params;
+  const purchases = await client.transaction.findMany({
+    where: { accountId, householdId, ...withoutPaymentMarkerWhere() },
+    select: { date: true, amount: true, type: true, categoryName: true },
+  });
+  const paymentRows = await client.transaction.findMany({
+    where: { householdId, ...invoicePaymentOfCardWhere(accountId), date: { lte: today } },
+    select: { amount: true, attachmentUrl: true, invoicePaymentAccountId: true, invoicePaymentMonth: true },
+  });
+  const own = new Map<number, number>([[viewedOrdinal, 0]]);
+  for (const t of purchases) {
+    const ordinal = purchaseInvoiceOrdinal(t.date, closingDay);
+    own.set(ordinal, (own.get(ordinal) ?? 0) + toCents(signedDebtAmount(t)));
+  }
+  const paid = new Map<number, number>();
+  for (const row of paymentRows) {
+    const ordinal = invoicePaymentOrdinal(row, accountId);
+    if (ordinal === null) continue;
+    paid.set(ordinal, (paid.get(ordinal) ?? 0) + toCents(row.amount.toNumber()));
+    if (!own.has(ordinal)) own.set(ordinal, 0);
+  }
+  const ordinals = [...own.keys()].sort((a, b) => a - b);
+  const opening = params.openingDebtCents > 0 ? (ordinals[0] ?? viewedOrdinal) - 1 : null;
+  if (opening !== null) {
+    own.set(opening, params.openingDebtCents);
+    ordinals.unshift(opening);
+  }
+
+  const remaining = new Map<number, number>();
+  const surplus = new Map<number, number>();
+  for (const o of ordinals) {
+    const amount = Math.max(0, own.get(o) ?? 0);
+    const p = paid.get(o) ?? 0;
+    remaining.set(o, Math.max(0, amount - p));
+    surplus.set(o, Math.max(0, p - amount) + Math.max(0, -(own.get(o) ?? 0)));
+  }
+  const allocated = new Map<number, number>();
+  // The surplus covers the earlier open invoices, oldest first; whatever no earlier invoice needs is a credit on the
+  // card (centavos of rounding, an overpayment) and lowers the next open invoices, oldest first, as the bank does.
+  const leftover = new Map<number, number>();
+  for (const k of ordinals) {
+    let left = surplus.get(k)!;
+    for (const j of ordinals) {
+      if (j >= k || left <= 0) break;
+      const open = remaining.get(j)!;
+      if (open <= 0) continue;
+      const take = Math.min(left, open);
+      remaining.set(j, open - take);
+      allocated.set(j, (allocated.get(j) ?? 0) + take);
+      left -= take;
+    }
+    leftover.set(k, left);
+  }
+  for (const k of ordinals) {
+    let left = leftover.get(k)!;
+    for (const j of ordinals) {
+      if (j <= k || left <= 0) continue;
+      const open = remaining.get(j)!;
+      if (open <= 0) continue;
+      const take = Math.min(left, open);
+      remaining.set(j, open - take);
+      allocated.set(j, (allocated.get(j) ?? 0) + take);
+      left -= take;
+    }
+  }
+  return { remaining, allocated };
+}
+
+/**
+ * An invoice that its payments cover settles the purchases of its window that were still pending (paid = false, so not in
+ * the card balance yet): they are marked paid and added to the balance, so each purchase is counted once (the payments
+ * already took the whole invoice off it). Nothing else changes.
+ */
+async function settlePendingPurchases(
+  tx: Prisma.TransactionClient,
+  cardId: string,
+  householdId: string,
+  purchases: ReadonlyArray<{ id: string; paid: boolean; amount: { toNumber(): number }; type: string | null; categoryName: string | null }>
+) {
+  const pending = purchases.filter((t) => t.paid === false);
+  if (pending.length === 0) return;
+  const pendingCents = pending.reduce((sum, t) => sum + toCents(signedDebtAmount(t)), 0);
+  await tx.transaction.updateMany({
+    where: { id: { in: pending.map((t) => t.id) }, householdId, paid: false },
+    data: { paid: true },
+  });
+  await tx.account.update({
+    where: { id: cardId },
+    data: {
+      balance: { increment: fromCents(pendingCents) }, // Legacy field
+      totalBalance: { increment: fromCents(pendingCents) },
+      availableBalance: { increment: fromCents(pendingCents) },
+    },
+  });
+  await recalculateCreditCardLimit(tx, cardId);
+}
+
 /**
  * Splits the statement rows (purchases in the invoice window, payments excluded) into the part that came from
  * installments and the part generated by recurrences. Same sign rule as the statement: income reduces the debt.
@@ -142,113 +370,22 @@ export async function calculateCreditCardInvoice(
 
   // Parse month (YYYY-MM) to start and end dates
   const [year, monthNum] = month.split('-').map(Number);
-  
-  const window = creditCardInvoiceWindow(year, monthNum, effectiveClosingDay(account));
+
+  // The one calculation of the invoice, shared with the payment (what is left to pay is never computed twice)
+  const amounts = await loadInvoiceAmounts(prisma, {
+    householdId,
+    account,
+    invoice: { year, monthNum },
+    today: options?.today ?? utcToday(),
+  });
+  const { window, previousBalance, currentPeriodTransactions, currentNetExpenses, payments } = amounts;
   const invoiceStart = window.start;
   const invoiceEnd = window.end;
-  const previousPeriodStart = window.previousStart;
-
-  // Get all transactions of the credit card before the invoice period
-  const previousTransactions = await prisma.transaction.findMany({
-    where: {
-      accountId,
-      householdId,
-      date: { lt: invoiceStart },
-      ...withoutPaymentMarkerWhere(), // Exclude payment transactions
-    },
-  });
-
-  // Calculate previous net expenses (expenses - income) before the month
-  // For credit cards: expenses increase debt, income decreases debt
-  const previousNetExpenses = previousTransactions.reduce((sum: number, t) => {
-    if (!t.categoryName) return sum;
-    // Use transaction type if available, otherwise infer from category
-    const isIncome = t.type === TransactionType.INCOME || 
-      (t.type !== TransactionType.EXPENSE && getCategoriesByType(CategoryType.INCOME).includes(t.categoryName as any));
-    if (isIncome) {
-      return sum - t.amount.toNumber(); // Income decreases debt
-    } else {
-      return sum + t.amount.toNumber(); // Expenses increase debt
-    }
-  }, 0);
-
-  // Payments by the invoice they pay (tag), already paid as of today
-  const payments = await loadInvoicePayments(prisma, householdId, accountId, { year, monthNum }, options?.today ?? utcToday());
-  const previousPaymentsTotal = payments.previousTotal;
-
-  // Calculate previous balance based on transactions
-  // Previous balance = all net expenses (expenses - income) before this month - all payments before this month
-  let previousBalance = 0;
-  
-  if (previousTransactions.length > 0) {
-    // Calculate based on previous transactions (considering both expenses and income)
-    previousBalance = Math.max(0, previousNetExpenses - previousPaymentsTotal);
-  } else {
-    // No previous transactions - check if account has initial debt
-    // The card balance already holds the movements of this invoice and of the later ones, so the opening debt is the
-    // balance minus all of them: this period's movements plus those dated after it.
-    const currentPeriodTransactions = await prisma.transaction.findMany({
-      where: {
-        OR: [
-          { accountId, householdId, date: { gte: invoiceStart, lte: invoiceEnd } },
-          { householdId, ...invoicePaymentOfCardWhere(accountId), date: { gte: invoiceStart, lte: invoiceEnd } },
-        ],
-      },
-    });
-    const laterTransactions = await prisma.transaction.findMany({
-      where: {
-        OR: [
-          { accountId, householdId, date: { gt: invoiceEnd } },
-          { householdId, ...invoicePaymentOfCardWhere(accountId), date: { gt: invoiceEnd } },
-        ],
-      },
-    });
-    const movementsFromPeriod = [...currentPeriodTransactions, ...laterTransactions];
-
-    if (movementsFromPeriod.length === 0) {
-      // No transactions at all - use account balance as initial debt
-      previousBalance = Math.max(0, account.balance.toNumber());
-    } else {
-      // Has movements from this invoice on, but none before
-      // Calculate net change from this invoice on
-      // Opening debt = current balance minus what this period's movements did to it (summed in cents)
-      previousBalance = openingDebtFromMovements(account.balance, movementsFromPeriod, accountId);
-    }
-  }
-
-  // Get current invoice period transactions (purchases in the period)
-  const currentPeriodTransactions = await prisma.transaction.findMany({
-    where: {
-      accountId,
-      householdId,
-      date: { gte: invoiceStart, lte: invoiceEnd },
-      ...withoutPaymentMarkerWhere(), // Exclude payment transactions
-    },
-  });
-
-  // Calculate current net expenses (expenses - income) in the period
-  // For credit cards: expenses increase debt, income decreases debt
-  const currentNetExpenses = currentPeriodTransactions.reduce((sum: number, t) => {
-    if (!t.categoryName) return sum;
-    // Use transaction type if available, otherwise infer from category
-    const isIncome = t.type === TransactionType.INCOME || 
-      (t.type !== TransactionType.EXPENSE && getCategoriesByType(CategoryType.INCOME).includes(t.categoryName as any));
-    if (isIncome) {
-      return sum - t.amount.toNumber(); // Income decreases debt
-    } else {
-      return sum + t.amount.toNumber(); // Expenses increase debt
-    }
-  }, 0);
-
-  // Get payment transactions for this invoice period
-  // monthKey format: "YYYY-M" where M is 0-indexed (0-11)
   const invoiceMonth = `${String(year).padStart(4, '0')}-${String(monthNum).padStart(2, '0')}`;
-  
+
   const currentPayments = payments.currentRows;
   const currentPaymentsTotal = payments.currentTotal;
-
-  // Total invoice = previous balance + current net expenses (expenses - income) - current payments
-  const invoiceTotal = previousBalance + currentNetExpenses - currentPaymentsTotal;
+  const invoiceTotal = fromCents(amounts.runningCents);
 
   // Get invoice transactions (purchases + payments) with pagination
   const limit = pagination?.limit || 50;
@@ -289,7 +426,8 @@ export async function calculateCreditCardInvoice(
   // Get total count for pagination info
   const totalCount = await prisma.transaction.count({ where: whereClause });
 
-  const isPaid = currentPaymentsTotal > 0 && Math.round(invoiceTotal * 100) <= 1;
+  // Paid by its own payments only: an earlier invoice still open does not keep this one unpaid
+  const isPaid = (currentPaymentsTotal > 0 || amounts.allocatedCents > 0) && amounts.remainingCents <= 1;
 
   // Statement view: dates, state and what the recurrences are still expected to add before closing.
   // `today` is the UTC date-only value (the recurrence cron uses the server's local date, which can differ by a day
@@ -316,7 +454,15 @@ export async function calculateCreditCardInvoice(
       previousBalance,
       currentExpenses: currentNetExpenses, // Net expenses (expenses - income)
       currentPayments: currentPaymentsTotal,
-      total: Math.max(0, invoiceTotal),
+      total: invoiceTotal,
+      // P30, additive. Each invoice is paid on its own:
+      //  - invoiceAmount: the net purchases of this invoice (no earlier balance), before any payment
+      //  - remainingToPay: invoiceAmount minus the payments tagged to this invoice, in whole cents, never negative
+      //  - previousOpenAmount: what the card still owes from earlier invoices
+      // `total` keeps its old meaning, the running debt: previousOpenAmount + remainingToPay.
+      invoiceAmount: fromCents(amounts.invoiceAmountCents),
+      remainingToPay: fromCents(amounts.remainingCents),
+      previousOpenAmount: fromCents(amounts.previousOpenCents),
       // Sums of cents drift in binary (0.01000000000793): compare in whole cents.
       isPaid,
       // Additive statement fields: what the bank charges for this invoice, what is still owed from earlier invoices.
@@ -404,111 +550,22 @@ export async function payCreditCardInvoice(input: PayInvoiceInput, options: PayI
       throw new BadRequestError('Cannot pay invoice from credit card');
     }
 
-    // 3. Calculate invoice (inline calculation to avoid nested transactions)
+    // 3. What is left to pay of this invoice: the same calculation as the statement (inside this transaction)
     const [invoiceYear, invoiceMonthNum] = month.split('-').map(Number);
-    
-    const invoiceWindow = creditCardInvoiceWindow(invoiceYear, invoiceMonthNum, effectiveClosingDay(creditCard));
+    const amounts = await loadInvoiceAmounts(tx, {
+      householdId,
+      account: creditCard,
+      invoice: { year: invoiceYear, monthNum: invoiceMonthNum },
+      today: utcToday(),
+    });
+    const invoiceWindow = amounts.window;
     const invoiceMonthStart = invoiceWindow.start;
     const invoiceMonthEnd = invoiceWindow.end;
-
-    // Get previous transactions
-    const invoicePreviousTransactions = await tx.transaction.findMany({
-      where: {
-        accountId,
-        householdId: householdId!,
-        date: { lt: invoiceMonthStart },
-        ...withoutPaymentMarkerWhere(),
-      },
-    });
-
-    // Calculate previous net expenses (expenses - income) before the invoice period
-    const invoicePreviousNetExpenses = invoicePreviousTransactions.reduce((sum: number, t) => {
-      if (!t.categoryName) return sum;
-      // Use transaction type if available, otherwise infer from category
-      const isIncome = t.type === TransactionType.INCOME || 
-        (t.type !== TransactionType.EXPENSE && getCategoriesByType(CategoryType.INCOME).includes(t.categoryName as any));
-      if (isIncome) {
-        return sum - t.amount.toNumber(); // Income decreases debt
-      } else {
-        return sum + t.amount.toNumber(); // Expenses increase debt
-      }
-    }, 0);
-
-    const invoicePayments = await loadInvoicePayments(
-      tx,
-      householdId!,
-      accountId,
-      { year: invoiceYear, monthNum: invoiceMonthNum },
-      utcToday()
-    );
-    const invoicePreviousPaymentsTotal = invoicePayments.previousTotal;
-
-    // Calculate previous balance based on transactions
-    // Previous balance = all expenses before this month - all payments before this month
-    let invoicePreviousBalance = 0;
-    
-    if (invoicePreviousTransactions.length > 0) {
-      // Calculate based on previous transactions
-      invoicePreviousBalance = Math.max(0, invoicePreviousNetExpenses - invoicePreviousPaymentsTotal);
-    } else {
-      // No previous transactions - check if account has initial debt
-      // Get current period transactions to see if balance was modified
-      const currentPeriodTransactions = await tx.transaction.findMany({
-        where: {
-          OR: [
-            { accountId, householdId: householdId!, date: { gte: invoiceMonthStart, lte: invoiceMonthEnd } },
-            { householdId: householdId!, ...invoicePaymentOfCardWhere(accountId), date: { gte: invoiceMonthStart, lte: invoiceMonthEnd } },
-          ],
-        },
-      });
-      
-      if (currentPeriodTransactions.length === 0) {
-        // No transactions at all - use account balance as initial debt
-        invoicePreviousBalance = Math.max(0, creditCard.balance.toNumber());
-      } else {
-        // Has transactions in current period but none before
-        // Calculate net change in current period
-        // Opening debt = current balance minus what this period's movements did to it (summed in cents)
-        invoicePreviousBalance = openingDebtFromMovements(creditCard.balance, currentPeriodTransactions, accountId);
-      }
-    }
-
-    // Get current period transactions
-    const invoiceCurrentPeriodTransactions = await tx.transaction.findMany({
-      where: {
-        accountId,
-        householdId: householdId!,
-        date: { gte: invoiceMonthStart, lte: invoiceMonthEnd },
-        ...withoutPaymentMarkerWhere(),
-      },
-    });
-
-    // Calculate current net expenses (expenses - income) in the invoice period
-    const invoiceCurrentNetExpenses = invoiceCurrentPeriodTransactions.reduce((sum: number, t) => {
-      if (!t.categoryName) return sum;
-      // Use transaction type if available, otherwise infer from category
-      const isIncome = t.type === TransactionType.INCOME || 
-        (t.type !== TransactionType.EXPENSE && getCategoriesByType(CategoryType.INCOME).includes(t.categoryName as any));
-      if (isIncome) {
-        return sum - t.amount.toNumber(); // Income decreases debt
-      } else {
-        return sum + t.amount.toNumber(); // Expenses increase debt
-      }
-    }, 0);
-
-    // Pagamentos já realizados nesta fatura (parcial ou total) — devem ser descontados do total
-    const invoiceCurrentPaymentsTotal = invoicePayments.currentTotal;
-
-    // Total restante = saldo anterior + despesas líquidas do período (expenses - income) - pagamentos já feitos neste período
-    const invoiceRemaining = Math.max(
-      0,
-      invoicePreviousBalance + invoiceCurrentNetExpenses - invoiceCurrentPaymentsTotal
-    );
-
+    const invoiceRemaining = fromCents(amounts.remainingCents);
     const invoice = {
       total: invoiceRemaining,
-      previousBalance: invoicePreviousBalance,
-      currentExpenses: invoiceCurrentNetExpenses, // Net expenses (expenses - income)
+      previousBalance: amounts.previousBalance,
+      currentExpenses: amounts.currentNetExpenses, // Net expenses (expenses - income)
     };
 
     // 4. Determine amount to pay: se amount não informado, usar o restante da fatura
@@ -581,20 +638,13 @@ export async function payCreditCardInvoice(input: PayInvoiceInput, options: PayI
     // Recalculate credit card limit after payment
     await recalculateCreditCardLimit(tx, accountId);
 
-    // 8. Mark credit card transactions in the month as paid
-    // Only unpaid transactions that are part of the invoice
-    await tx.transaction.updateMany({
-      where: {
-        accountId,
-        householdId: householdId!,
-        date: { gte: invoiceMonthStart, lte: invoiceMonthEnd },
-        paid: false,
-        ...withoutPaymentMarkerWhere(), // Only purchases, not payments
-      },
-      data: {
-        paid: true,
-      },
-    });
+    // 8. The invoice is paid when the payments cover it; a partial payment changes no purchase. Only then are the
+    // purchases of its window that were still pending (paid = false, so not in the balance yet) settled: marked paid
+    // and added to the balance, so each purchase is counted once (the payment above took the whole invoice off it).
+    const coveredNow = toCents(amountToPay) >= amounts.remainingCents;
+    if (coveredNow) {
+      await settlePendingPurchases(tx, accountId, householdId, amounts.currentPeriodTransactions);
+    }
 
     // 9. Get updated accounts
     const updatedCreditCard = await tx.account.findUnique({
@@ -617,7 +667,73 @@ export async function payCreditCardInvoice(input: PayInvoiceInput, options: PayI
 }
 
 /**
- * Undo credit card invoice payment
+ * Takes one invoice payment back, inside the caller's database transaction: the amount returns to the source account
+ * and to the card (balance and limit) and the payment row is deleted. Nothing else changes: no purchase is marked
+ * unpaid, because the invoice is paid or not by the sum of its payments, and the other payments stay as they are.
+ * Shared by the undo route and by the common delete of a payment row, so both leave exactly the same state.
+ * Returns the payment row and the accounts as they are afterwards.
+ */
+export async function reverseInvoicePayment(
+  tx: Prisma.TransactionClient,
+  paymentTransaction: {
+    id: string;
+    householdId: string;
+    accountId: string | null;
+    amount: { toNumber(): number };
+    paid?: boolean | null;
+    attachmentUrl?: string | null;
+    invoicePaymentAccountId?: string | null;
+    invoicePaymentMonth?: string | null;
+  },
+  cardId: string
+) {
+  const householdId = paymentTransaction.householdId;
+  const creditCard = await tx.account.findFirst({ where: { id: cardId, householdId, isActive: true } });
+  if (!creditCard) {
+    throw new NotFoundError('Credit card account');
+  }
+  if (creditCard.type !== AccountType.CREDIT) {
+    throw new BadRequestError('Account is not a credit card');
+  }
+  if (!paymentTransaction.accountId) {
+    throw new BadRequestError('Payment transaction must have a source account');
+  }
+  const sourceAccountId = paymentTransaction.accountId;
+
+  // A payment that never took the money (pending) has nothing to give back
+  if (paymentTransaction.paid !== false) {
+    const paymentAmount = paymentTransaction.amount.toNumber();
+    // Return amount to the credit card balance (increase debt) and to the source account (increase)
+    await tx.account.update({
+      where: { id: cardId },
+      data: {
+        balance: { increment: paymentAmount }, // Legacy field
+        totalBalance: { increment: paymentAmount },
+        availableBalance: { increment: paymentAmount },
+      },
+    });
+    await tx.account.update({
+      where: { id: sourceAccountId },
+      data: {
+        balance: { increment: paymentAmount }, // Legacy field
+        totalBalance: { increment: paymentAmount },
+        availableBalance: { increment: paymentAmount },
+      },
+    });
+  }
+
+  await tx.transaction.delete({ where: { id: paymentTransaction.id } });
+  // The limit is read from the balance and the pending purchases: recalculated after the payment row is gone
+  await recalculateCreditCardLimit(tx, cardId);
+
+  return {
+    creditCardAccount: (await tx.account.findUnique({ where: { id: cardId } }))!,
+    sourceAccount: (await tx.account.findUnique({ where: { id: sourceAccountId } }))!,
+  };
+}
+
+/**
+ * Undo one credit card invoice payment (the one the route names)
  */
 export async function undoCreditCardPayment(
   input: UndoPaymentParams,
@@ -641,94 +757,127 @@ export async function undoCreditCardPayment(
       throw new BadRequestError('Transaction is not a payment for this credit card');
     }
 
-    // 2. Verify credit card account
-    const creditCard = await tx.account.findFirst({
-      where: { id: input.accountId, householdId, isActive: true },
-    });
-
-    if (!creditCard) {
-      throw new NotFoundError('Credit card account');
-    }
-
-    if (creditCard.type !== AccountType.CREDIT) {
-      throw new BadRequestError('Account is not a credit card');
-    }
-
-    // 3. Invoice month the payment belongs to (columns, or the legacy text of an older payment)
-    const paymentLink = invoicePaymentLink(paymentTransaction);
-    if (!paymentLink) {
+    // The invoice month must be readable (columns, or the legacy text of an older payment)
+    if (!invoicePaymentLink(paymentTransaction)) {
       throw new BadRequestError('Invalid payment transaction format');
     }
 
-    const [year, monthNum] = paymentLink.month.split('-').map(Number);
-    
-    const undoWindow = creditCardInvoiceWindow(year, monthNum, effectiveClosingDay(creditCard));
-    const monthStart = undoWindow.start;
-    const monthEnd = undoWindow.end;
-
-    // 4. Return amount to credit card balance (increase debt)
-    const paymentAmount = paymentTransaction.amount.toNumber();
-    await tx.account.update({
-      where: { id: input.accountId },
-      data: {
-        balance: { increment: paymentAmount }, // Legacy field
-        totalBalance: { increment: paymentAmount },
-        availableBalance: { increment: paymentAmount },
-      },
-    });
-    
-    // Recalculate credit card limit after undoing payment
-    await recalculateCreditCardLimit(tx, input.accountId);
-
-    // 5. Return amount to source account balance (increase)
-    if (!paymentTransaction.accountId) {
-      throw new BadRequestError('Payment transaction must have a source account');
-    }
-    await tx.account.update({
-      where: { id: paymentTransaction.accountId },
-      data: {
-        balance: { increment: paymentAmount }, // Legacy field
-        totalBalance: { increment: paymentAmount },
-        availableBalance: { increment: paymentAmount },
-      },
-    });
-
-    // 6. Mark transactions as unpaid (only those that were paid when this payment was made)
-    // Only transactions up to the payment date
-    await tx.transaction.updateMany({
-      where: {
-        accountId: input.accountId,
-        householdId,
-        date: {
-          gte: monthStart,
-          // Never past the invoice's own window: the payment is dated on/after the closing day
-          lte: paymentTransaction.date < monthEnd ? paymentTransaction.date : monthEnd,
-        },
-        paid: true,
-        ...withoutPaymentMarkerWhere(), // Only purchases, not payments
-      },
-      data: {
-        paid: false,
-      },
-    });
-
-    // 7. Delete the payment transaction
-    await tx.transaction.delete({
-      where: { id: input.transactionId },
-    });
-
-    // 8. Get updated accounts
-    const updatedCreditCard = await tx.account.findUnique({
-      where: { id: input.accountId },
-    });
-    const updatedSourceAccount = await tx.account.findUnique({
-      where: { id: paymentTransaction.accountId! },
-    });
+    const { creditCardAccount, sourceAccount } = await reverseInvoicePayment(tx, paymentTransaction, input.accountId);
 
     return {
-      creditCardAccount: updatedCreditCard!,
-      sourceAccount: updatedSourceAccount!,
+      creditCardAccount,
+      sourceAccount,
       undoneTransaction: paymentTransaction,
     };
+  });
+}
+
+const NOT_A_PAYMENT_ANYMORE =
+  'Este lançamento é o pagamento de uma fatura de cartão e não pode virar outro tipo de lançamento. Desfaça o pagamento antes.';
+
+/** Message of the refusal to create (or mark) a row as an invoice payment outside the pay route. */
+export const PAYMENT_ONLY_BY_PAY_ROUTE =
+  'Pagamento de fatura só pode ser criado pela rota de pagar fatura (POST /transactions/credit-cards/:accountId/pay-invoice).';
+
+/**
+ * Edit of an invoice payment row (amount, source account, date, description, notes). The payment is taken back and applied
+ * again in the same database transaction, on the same row: the source account, the card balance and the limit end up as
+ * if the new values had been paid directly. A change that would make the row something else is refused.
+ */
+export async function updateInvoicePayment(
+  transactionId: string,
+  householdId: string,
+  cardId: string,
+  input: {
+    amount?: number;
+    accountId?: string;
+    date?: Date;
+    description?: string;
+    notes?: string | null;
+    type?: string;
+    categoryName?: string;
+    attachmentUrl?: string | null;
+    paid?: boolean;
+    isRefund?: boolean;
+    competenceMonth?: string | null;
+  },
+  hooks: { beforeWrite?: (tx: Prisma.TransactionClient) => Promise<void>; inTransaction?: (tx: Prisma.TransactionClient) => Promise<void> } = {}
+) {
+  return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    await tx.$queryRaw`SELECT id FROM transactions WHERE id = ${transactionId}::uuid FOR UPDATE`;
+    const old = await tx.transaction.findFirst({ where: { id: transactionId, householdId } });
+    if (!old) throw new NotFoundError('Transaction');
+    if (!old.accountId || invoicePaymentCardId(old) !== cardId) throw new BadRequestError(NOT_A_PAYMENT_ANYMORE);
+
+    if (
+      (input.type !== undefined && input.type !== old.type) ||
+      (input.categoryName !== undefined && input.categoryName !== old.categoryName) ||
+      (input.attachmentUrl !== undefined && input.attachmentUrl !== old.attachmentUrl) ||
+      input.paid === false ||
+      input.isRefund === true ||
+      (input.competenceMonth !== undefined && input.competenceMonth !== null)
+    ) {
+      throw new BadRequestError(NOT_A_PAYMENT_ANYMORE);
+    }
+
+    const card = await tx.account.findFirst({ where: { id: cardId, householdId, isActive: true } });
+    if (!card || card.type !== AccountType.CREDIT) throw new NotFoundError('Credit card account');
+    if (input.accountId !== undefined && input.accountId !== old.accountId) {
+      const source = await tx.account.findFirst({ where: { id: input.accountId, householdId, isActive: true } });
+      if (!source) throw new NotFoundError('Source account');
+      if (source.type === AccountType.CREDIT) throw new BadRequestError('Cannot pay invoice from credit card');
+    }
+
+    if (hooks.beforeWrite) await hooks.beforeWrite(tx);
+
+    const newAmount = input.amount ?? old.amount.toNumber();
+    const newSourceId = input.accountId ?? old.accountId;
+    const moves = old.paid !== false;
+    const move = async (accountId: string, delta: number) =>
+      tx.account.update({
+        where: { id: accountId },
+        data: {
+          balance: { increment: delta }, // Legacy field
+          totalBalance: { increment: delta },
+          availableBalance: { increment: delta },
+        },
+      });
+
+    // Take the old payment back (the card owes it again, the old source gets it back) ...
+    if (moves) {
+      await move(cardId, old.amount.toNumber());
+      await move(old.accountId, old.amount.toNumber());
+    }
+    const updated = await tx.transaction.update({
+      where: { id: transactionId },
+      data: {
+        ...(input.amount !== undefined && { amount: new Prisma.Decimal(input.amount) }),
+        ...(input.accountId !== undefined && { accountId: input.accountId }),
+        ...(input.date !== undefined && { date: input.date }),
+        ...(input.description !== undefined && { description: input.description }),
+        ...(input.notes !== undefined && { notes: input.notes }),
+      },
+      include: { account: { select: { id: true, name: true, type: true } } },
+    });
+    // ... and apply the new one
+    if (moves) {
+      await move(cardId, -newAmount);
+      await move(newSourceId, -newAmount);
+    }
+    await recalculateCreditCardLimit(tx, cardId);
+
+    // The edit may make the payments cover the invoice (flags are not taken back when it stops covering, as in the undo)
+    const link = invoicePaymentLink(updated);
+    if (link) {
+      const [year, monthNum] = link.month.split('-').map(Number);
+      const freshCard = (await tx.account.findUnique({ where: { id: cardId } }))!; // balance after the moves above
+      const amounts = await loadInvoiceAmounts(tx, { householdId, account: freshCard, invoice: { year, monthNum }, today: utcToday() });
+      if ((amounts.paidCents > 0 || amounts.allocatedCents > 0) && amounts.remainingCents === 0) {
+        await settlePendingPurchases(tx, cardId, householdId, amounts.currentPeriodTransactions);
+      }
+    }
+
+    if (hooks.inTransaction) await hooks.inTransaction(tx);
+    return { ...updated, amount: updated.amount.toNumber() };
   });
 }
