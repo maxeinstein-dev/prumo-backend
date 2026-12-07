@@ -70,7 +70,12 @@ function rowOf(rates: readonly TaxRate[], rule: TaxRule, day: string, days: numb
   return (product !== null ? candidates.find((r) => r.product === product) : undefined) ?? candidates.find((r) => r.product === null) ?? null;
 }
 
-export type ExemptProduct = 'LCA' | 'LCI' | 'CRA' | 'CRI';
+/** The general IR rate of fixed income (a CDB) for `days` of application, in force on `day` (carteira L18). */
+export function fixedIncomeIrPct(rates: readonly TaxRate[], day: string, days: number): number | null {
+  return rowOf(rates, 'IR_FIXED_INCOME', day, days)?.ratePct ?? null;
+}
+
+export type ExemptProduct ='LCA' | 'LCI' | 'CRA' | 'CRI';
 
 /** The acronym as a word of its own ("LCA Banco Verde", not "Placa"), or the name written out (accents ignored). */
 const ACRONYM = /(?:^|[^\p{L}\p{N}])(LCA|LCI|CRA|CRI)(?![\p{L}\p{N}])/iu;

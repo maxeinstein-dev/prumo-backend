@@ -230,3 +230,18 @@ export const allocationBodySchema = z
 export const listPositionsQuerySchema = z.object({
   includeClosed: z.enum(['true', 'false']).optional().transform((v) => v === 'true'),
 });
+
+/** POST /investments/fixed-income/compare (carteira L18): two or three offers, the amount in reais. */
+const offerSchema = z
+  .object({
+    product: z.enum(['CDB', 'LCA', 'LCI']),
+    indexer: indexerSchema,
+    rate: numeric('Expected a number').refine((n) => n > 0 && n < 1000, 'Out of range'),
+    days: z.number().int().min(1).max(36_500),
+    amount: money,
+  })
+  .strict();
+export const compareOffersBodySchema = z
+  .object({ offers: z.array(offerSchema).min(2).max(3) })
+  .strict()
+  .transform((b) => b.offers.map(({ amount, ...o }) => ({ ...o, amountCents: Math.round(amount * 100) })));
