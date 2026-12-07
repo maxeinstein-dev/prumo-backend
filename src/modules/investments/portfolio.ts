@@ -1,3 +1,4 @@
+import { planStatus, type PlanStatus } from './allocation.js';
 import type { AssetClass } from './investments.asset-class.js';
 import { incomeLast12MonthsCents, type CalcMovement, type PositionKind } from './investments.calc.js';
 
@@ -142,14 +143,22 @@ const part = (p: PortfolioPositionInput) => ({
   movements: p.movements,
 });
 
-export function buildPortfolio(input: { asOf: string; cashCents: number; positions: readonly PortfolioPositionInput[] }) {
+export function buildPortfolio(input: {
+  asOf: string;
+  cashCents: number;
+  positions: readonly PortfolioPositionInput[];
+  /** Planned share of each class (carteira L4); a class left out is planned at zero. Null or absent: no plan. */
+  plan?: Partial<Record<AssetClass, number>> | null;
+}) {
   const { asOf } = input;
+  const plan = input.plan ?? null;
   const open = input.positions.filter((p) => p.closedAt === null);
 
   const used = GROUPS.filter((g) => g.group !== 'OTHER' || input.positions.some((p) => p.assetClass === 'OTHER'));
   const classOrder = used.flatMap((g) => g.classes);
   const openOf = (c: AssetClass) => open.filter((p) => p.assetClass === c);
   const classValues = classOrder.map((c) => openOf(c).reduce((s, p) => s + p.valuation.valueCents, 0));
+  const totalValue = open.reduce((s, p) => s + p.valuation.valueCents, 0);
   const classShares = sharesPct(classValues);
 
   // The share of each position in the portfolio, over every open position at once so the whole adds up to 100,0.
@@ -161,8 +170,14 @@ export function buildPortfolio(input: { asOf: string; cashCents: number; positio
       const all = input.positions.filter((p) => p.assetClass === assetClass);
       const mine = openOf(assetClass);
       const inClass = sharesPct(mine.map((p) => p.valuation.valueCents));
+      const plannedPct = plan === null || assetClass === 'OTHER' ? null : (plan[assetClass] ?? 0);
+      const classValue = mine.reduce((s, p) => s + p.valuation.valueCents, 0);
+      const versus: { status: PlanStatus | null; missingCents: number } = plannedPct === null ? { status: null, missingCents: 0 } : planStatus(classValue, totalValue, plannedPct);
       return {
         assetClass,
+        plannedPct,
+        status: versus.status,
+        missingCents: versus.missingCents,
         positionsCount: mine.length,
         ...figuresOf(all.map(part), asOf),
         sharePct: classShares[classOrder.indexOf(assetClass)]!,
@@ -194,6 +209,7 @@ export function buildPortfolio(input: { asOf: string; cashCents: number; positio
       group: g.group,
       valueCents: classes.reduce((s, c) => s + c.valueCents, 0),
       sharePct: round1(classes.reduce((s, c) => s + c.sharePct, 0)),
+      plannedPct: plan === null || g.group === 'OTHER' ? null : round1(classes.reduce((s, c) => s + (c.plannedPct ?? 0), 0)),
       classes,
     };
   });
@@ -201,6 +217,7 @@ export function buildPortfolio(input: { asOf: string; cashCents: number; positio
   const dates = input.positions.flatMap((p) => p.movements.map((m) => m.date)).sort();
   return {
     asOf,
+    hasPlan: plan !== null,
     /** Day of the first movement of the portfolio: the figures count from there. */
     since: dates[0] ?? null,
     summary: {

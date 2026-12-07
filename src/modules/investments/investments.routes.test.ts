@@ -8,6 +8,7 @@ import { investmentRoutes } from './investments.routes.js';
 import * as service from './investments.service.js';
 import { loadPortfolio } from './portfolio.loader.js';
 import { loadPortfolioEvolution } from './portfolio-evolution.loader.js';
+import { getAllocation, replaceAllocation } from './allocation.js';
 
 vi.mock('../../shared/middleware/auth.middleware.js', () => ({
   authMiddleware: () => async () => undefined,
@@ -32,6 +33,7 @@ vi.mock('./investments.service.js', () => ({
 
 vi.mock('./portfolio.loader.js', () => ({ loadPortfolio: vi.fn() }));
 vi.mock('./portfolio-evolution.loader.js', () => ({ loadPortfolioEvolution: vi.fn() }));
+vi.mock('./allocation.js', () => ({ getAllocation: vi.fn(), replaceAllocation: vi.fn() }));
 
 // Invented data only.
 const HH = '44444444-4444-4444-8444-444444444444';
@@ -140,6 +142,62 @@ describe('GET /investments/portfolio/evolution (carteira L3)', () => {
     const res = await app.inject({ method: 'GET', url: `/investments/portfolio/evolution?householdId=${HH}` });
     expect(res.statusCode).toBe(403);
     expect(loadPortfolioEvolution).not.toHaveBeenCalled();
+  });
+});
+
+describe('the allocation plan (carteira L4)', () => {
+  const OTHER_USER = '55555555-5555-4555-8555-555555555555';
+  const targets = [
+    { assetClass: 'FIXED_INCOME', percent: 55 },
+    { assetClass: 'REAL_ESTATE_FUND', percent: 45 },
+  ];
+  beforeEach(() => {
+    vi.mocked(getAllocation).mockResolvedValue({ ownerUserId: 'user-1', targets: [] } as never);
+    vi.mocked(replaceAllocation).mockResolvedValue({ ownerUserId: 'user-1', targets } as never);
+    vi.mocked(requireHouseholdMember).mockResolvedValue({ memberId: 'm-1', householdId: HH, userId: 'user-1', role: 'VIEWER' } as never);
+    vi.mocked(requireEditor).mockResolvedValue({ memberId: 'm-1', householdId: HH, userId: 'user-1', role: 'EDITOR' } as never);
+  });
+
+  it('GET reads the plan of who asks, or of another member', async () => {
+    const res = await app.inject({ method: 'GET', url: `/investments/allocation?householdId=${HH}` });
+    expect(res.statusCode).toBe(200);
+    expect(getAllocation).toHaveBeenLastCalledWith(HH, 'user-1');
+    await app.inject({ method: 'GET', url: `/investments/allocation?householdId=${HH}&owner=${OTHER_USER}` });
+    expect(getAllocation).toHaveBeenLastCalledWith(HH, OTHER_USER);
+  });
+
+  it('PUT replaces the plan of who asks; needs an editor', async () => {
+    const res = await app.inject({ method: 'PUT', url: `/investments/allocation?householdId=${HH}`, payload: { targets } });
+    expect(res.statusCode).toBe(200);
+    expect(requireEditor).toHaveBeenCalledWith(expect.anything(), HH);
+    expect(replaceAllocation).toHaveBeenCalledWith(HH, 'user-1', targets);
+  });
+
+  it("an editor cannot change another member's plan; the owner of the household can", async () => {
+    const refused = await app.inject({ method: 'PUT', url: `/investments/allocation?householdId=${HH}&owner=${OTHER_USER}`, payload: { targets } });
+    expect(refused.statusCode).toBe(403);
+    expect(replaceAllocation).not.toHaveBeenCalled();
+    vi.mocked(requireEditor).mockResolvedValue({ memberId: 'm-1', householdId: HH, userId: 'user-1', role: 'OWNER' } as never);
+    const ok = await app.inject({ method: 'PUT', url: `/investments/allocation?householdId=${HH}&owner=${OTHER_USER}`, payload: { targets } });
+    expect(ok.statusCode).toBe(200);
+    expect(replaceAllocation).toHaveBeenCalledWith(HH, OTHER_USER, targets);
+  });
+
+  it('a body that is not a list of classes and percents is a 400', async () => {
+    for (const payload of [{}, { targets: [{ assetClass: 'CRYPTO', percent: 100 }] }, { targets: [{ assetClass: 'STOCK', percent: 'cem' }] }, { targets, extra: 1 }]) {
+      const res = await app.inject({ method: 'PUT', url: `/investments/allocation?householdId=${HH}`, payload });
+      expect(res.statusCode).toBe(400);
+    }
+    expect(replaceAllocation).not.toHaveBeenCalled();
+  });
+
+  it('a household the user is not in is refused before anything is read or written', async () => {
+    vi.mocked(requireHouseholdMember).mockRejectedValueOnce(new ForbiddenError('no'));
+    vi.mocked(requireEditor).mockRejectedValueOnce(new ForbiddenError('no'));
+    expect((await app.inject({ method: 'GET', url: `/investments/allocation?householdId=${HH}` })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'PUT', url: `/investments/allocation?householdId=${HH}`, payload: { targets } })).statusCode).toBe(403);
+    expect(getAllocation).not.toHaveBeenCalled();
+    expect(replaceAllocation).not.toHaveBeenCalled();
   });
 });
 

@@ -41,6 +41,7 @@ model User {
   // Relations
   householdMembers         HouseholdMember[]
   investmentAccounts       Account[]         @relation("AccountInvestmentOwner")
+  allocationTargets        AllocationTarget[]
   householdInvitesSent     HouseholdInvite[] @relation("Inviter")
   householdInvitesReceived HouseholdInvite[] @relation("Invitee")
   referralsAsReferrer      Referral[]        @relation("Referrer")
@@ -78,6 +79,7 @@ model Household {
   transactions          Transaction[]
   budgets               Budget[]
   incomeBases           HouseholdIncomeBase[]
+  allocationTargets     AllocationTarget[]
   savingsGoals          SavingsGoal[]
   savingsGoalContributions SavingsGoalContribution[]
   investmentPositions   InvestmentPosition[]
@@ -1327,6 +1329,24 @@ model InvestmentPosition {
   @@index([accountId])
   @@index([savingsGoalId])
   @@map("investment_positions")
+}
+
+// The allocation plan of one person of a household (carteira L4): the share of the portfolio wanted in each asset class,
+// adding up to 100 (checked by the service). OTHER is never planned. A plan, not a recommendation.
+model AllocationTarget {
+  id          String               @id @default(uuid()) @db.Uuid
+  householdId String               @map("household_id") @db.Uuid
+  ownerUserId String               @map("owner_user_id") @db.Uuid
+  assetClass  InvestmentAssetClass @map("asset_class")
+  percent     Decimal              @db.Decimal(5, 2)
+  createdAt   DateTime             @default(now()) @map("created_at")
+  updatedAt   DateTime             @updatedAt @map("updated_at")
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  owner     User      @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+
+  @@unique([householdId, ownerUserId, assetClass])
+  @@map("allocation_targets")
 }
 
 // OPENING = what the position already held before the load (no cash). BUY spends, SELL and INCOME bring cash in the broker.

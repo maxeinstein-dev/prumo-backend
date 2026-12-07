@@ -3,6 +3,7 @@ import { NotFoundError } from '../../shared/errors/index.js';
 import { effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
 import { cashEffectCents, computePosition, type CalcMovement, type MovementType, type PositionKind } from './investments.calc.js';
 import { loadMarketData, valuePosition, type ValuablePosition } from './investments.valuation.js';
+import { planOf } from './allocation.js';
 import { ownersOf, resolveOwner, type OwnerMember } from './portfolio-owner.js';
 import { buildPortfolio, type Portfolio, type PortfolioPositionInput } from './portfolio.js';
 
@@ -128,7 +129,9 @@ export async function readPortfolioRows(opts: PortfolioScope) {
 export async function loadPortfolio(opts: PortfolioScope & { asOf?: string }): Promise<PortfolioOfOwner> {
   const asOf = opts.asOf ?? todayDay();
   const { accounts, owners, ownerUserId, positions, byPosition, cashCents } = await readPortfolioRows(opts);
-  if (accounts.length === 0) return { ...buildPortfolio({ asOf, cashCents: 0, positions: [] }), owners, ownerUserId };
+  // The plan is of a person: the whole household has none.
+  const plan = ownerUserId === null ? null : await planOf(opts.householdId, ownerUserId);
+  if (accounts.length === 0) return { ...buildPortfolio({ asOf, cashCents: 0, positions: [], plan }), owners, ownerUserId };
   const accountOf = new Map(accounts.map((a) => [a.id, a]));
   const market = await loadMarketData(positions, asOf);
   const inputs: PortfolioPositionInput[] = positions.map((p) => {
@@ -153,5 +156,5 @@ export async function loadPortfolio(opts: PortfolioScope & { asOf?: string }): P
         valuation,
       };
     });
-  return { ...buildPortfolio({ asOf, cashCents, positions: inputs }), owners, ownerUserId };
+  return { ...buildPortfolio({ asOf, cashCents, positions: inputs, plan }), owners, ownerUserId };
 }
