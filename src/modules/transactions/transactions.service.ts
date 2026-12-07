@@ -14,7 +14,8 @@ import { isCustomCategoryName, toCustomCategoryId, toCustomCategoryName } from '
 import { lockCustomCategory } from '../../shared/utils/categoryLock.js';
 import { monthOrRangeWhere, effectiveMonthWhere, addMonths, competenceWithinRange } from '../../shared/utils/competence.js';
 import { executeRecurringTransaction } from '../recurring-transactions/recurring-transactions.service.js';
-import { invoicePaymentColumnsFromTag } from './invoice-payment-link.js';
+import { invoicePaymentCardId, invoicePaymentColumnsFromTag, isInvoicePayment } from './invoice-payment-link.js';
+import { reverseInvoicePayment } from './credit-card-invoice.service.js';
 import { isInvestmentContribution } from '../budgets/budget-spending.js';
 import { applyTransfer, applyAllocation, applyDeallocation, recalculateCreditCardLimit, updateBalanceForNormalTransaction } from '../../shared/services/balance.service.js';
 import type {
@@ -1272,6 +1273,20 @@ export async function deleteTransaction(transactionId: string, householdId: stri
     throw new NotFoundError('Transaction');
   }
 
+  // The payment of a card invoice is not a plain expense: deleting it is the same as undoing it (P30), so the money
+  // also returns to the card and its limit, through the same code as the undo route.
+  const paymentCardId = isInvoicePayment(transaction) ? invoicePaymentCardId(transaction) : null;
+  if (paymentCardId && transaction.accountId && transaction.type !== TransactionType.TRANSFER) {
+    const card = await prisma.account.findFirst({ where: { id: paymentCardId, householdId, type: AccountType.CREDIT, isActive: true }, select: { id: true } });
+    if (card) {
+      await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        await options.guard?.(tx);
+        await reverseInvoicePayment(tx, transaction, paymentCardId);
+      });
+      return;
+    }
+  }
+
   // Delete transaction and revert balance
   // For TRANSFER and ALLOCATION, use BalanceService to revert
   // For INCOME/EXPENSE, use calculateBalanceChange
@@ -1527,9 +1542,21 @@ export async function batchDeleteTransactions(input: BatchDeleteTransactionsInpu
     throw new NotFoundError('Transactions');
   }
 
+  // Payments of a card invoice go through the same reversal as the undo (the money also returns to the card)
+  const cardIds = new Set(
+    (await prisma.account.findMany({ where: { householdId, type: AccountType.CREDIT, isActive: true }, select: { id: true } })).map((a: { id: string }) => a.id)
+  );
+  const paymentRows: Array<{ row: (typeof transactions)[number]; cardId: string }> = [];
+  const plainRows: typeof transactions = [];
+  for (const t of transactions) {
+    const cardId = isInvoicePayment(t) ? invoicePaymentCardId(t) : null;
+    if (cardId && t.accountId && cardIds.has(cardId) && t.type !== TransactionType.TRANSFER) paymentRows.push({ row: t, cardId });
+    else plainRows.push(t);
+  }
+
   // Calculate balance reversals per account (only for paid transactions)
   const balanceReversals = new Map<string, number>();
-  for (const t of transactions) {
+  for (const t of plainRows) {
     const wasPaid = t.paid !== false; // undefined or true = paid
       if (wasPaid && t.accountId && t.account && t.categoryName) {
       const isInc = t.type === TransactionType.INCOME;
@@ -1548,9 +1575,13 @@ export async function batchDeleteTransactions(input: BatchDeleteTransactionsInpu
     // Delete all transactions
     const deleted = await tx.transaction.deleteMany({
       where: {
-        id: { in: transactions.map((t: { id: string }) => t.id) },
+        id: { in: plainRows.map((t: { id: string }) => t.id) },
       },
     });
+    for (const { row, cardId } of paymentRows) {
+      await reverseInvoicePayment(tx, row, cardId);
+      deleted.count += 1;
+    }
 
     // Revert all account balances (only for paid transactions)
     // Use centralized balance update function to ensure consistency
