@@ -171,6 +171,19 @@ describe.skipIf(!adminUrl)('invoice payments: review findings on a real database
     });
   });
 
+  describe('choosing the paying account does not repaint the card', () => {
+    it('a card that has a colour keeps it; a card with none inherits the colour of the account', async () => {
+      const bank = await prisma.account.create({ data: { householdId, name: 'Banco Colorido', type: 'CHECKING', color: '#aa0000' } });
+      const painted = await prisma.account.create({ data: { householdId, name: 'Cartao Pintado', type: 'CREDIT', color: '#00aa00', closingDay: 5, dueDay: 12, creditLimit: 1000, totalLimit: 1000, availableLimit: 1000 } });
+      const bare = await prisma.account.create({ data: { householdId, name: 'Cartao Sem Cor', type: 'CREDIT', color: null, closingDay: 5, dueDay: 12, creditLimit: 1000, totalLimit: 1000, availableLimit: 1000 } });
+      const accounts = await import('../accounts/accounts.service.js');
+      await accounts.updateAccount(painted.id, householdId, { linkedAccountId: bank.id } as never);
+      await accounts.updateAccount(bare.id, householdId, { linkedAccountId: bank.id } as never);
+      expect((await prisma.account.findUniqueOrThrow({ where: { id: painted.id } })).color).toBe('#00aa00');
+      expect((await prisma.account.findUniqueOrThrow({ where: { id: bare.id } })).color).toBe('#aa0000');
+    });
+  });
+
   describe('performance: a card with 3.000 purchases and an old invoice still open', () => {
     it('the 90-day cash flow stays fast and still shows the old debt', async () => {
       const card = await prisma.account.create({
