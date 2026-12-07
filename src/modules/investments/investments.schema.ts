@@ -115,6 +115,8 @@ export const updatePositionSchema = z
     rate: rate.optional(),
     maturityDate: dayString.nullable().optional(),
     anchor: anchorSchema.nullable().optional(),
+    /** Carteira L17: the sector of the asset; null clears it. */
+    sector: z.string().trim().min(1).max(40).nullable().optional(),
     /** true ends the position (closedAt = today); false reopens it. */
     closed: z.boolean().optional(),
   })

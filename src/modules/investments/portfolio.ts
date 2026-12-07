@@ -44,6 +44,8 @@ export interface PortfolioPositionInput {
   /** 'YYYY-MM-DD' */
   maturityDate: string | null;
   closedAt: string | null;
+  /** Carteira L17: the sector the user typed; null when not set. */
+  sector?: string | null;
   quantity: number | null;
   avgPrice: number | null;
   /** Every movement of the position, closed or not. */
@@ -217,6 +219,7 @@ export function buildPortfolio(input: {
           indexer: p.indexer,
           rate: p.rate,
           maturityDate: p.maturityDate,
+          sector: p.sector ?? null,
           quantity: p.quantity,
           avgPrice: p.avgPrice,
           lastQuote: p.valuation.lastQuote,
@@ -254,6 +257,8 @@ export function buildPortfolio(input: {
       hasNoQuote: open.some((p) => p.valuation.noQuote),
     },
     groups,
+    /** Carteira L17: where the money is by sector. */
+    bySector: bySector(open),
     /** Funds with no income for more than INCOME_SILENCE_DAYS (spec 4.10). */
     incomeWarnings: incomeWarnings(input.positions, asOf),
     /** Whether a tax table was given: without it every tax is zero and the screen says nothing about tax. */
@@ -261,6 +266,30 @@ export function buildPortfolio(input: {
     /** DARFs of sales with gain still to pay (carteira L15): an estimate, never a payment slip. */
     darf: taxRates.length > 0 ? darfEstimates(input.positions, taxRates, asOf) : [],
   };
+}
+
+const FIXED_INCOME_CLASSES: readonly AssetClass[] = ['TREASURY', 'FIXED_INCOME'];
+
+/**
+ * The open positions by sector (carteira L17): fixed income and treasury are one sector, "Renda fixa", whatever they
+ * carry; the others by the sector the user typed (case and spaces ignored), null when not set. Largest value first;
+ * the shares add up to 100,0.
+ */
+export function bySector(open: readonly PortfolioPositionInput[]) {
+  const buckets = new Map<string, { sector: string | null; fixedIncome: boolean; valueCents: number; positionsCount: number }>();
+  for (const p of open) {
+    const fixedIncome = FIXED_INCOME_CLASSES.includes(p.assetClass);
+    const typed = p.sector?.trim().replace(/\s+/g, ' ') || null;
+    const sector = fixedIncome ? 'Renda fixa' : typed;
+    const key = fixedIncome ? '#fixed' : typed === null ? '#none' : typed.toLocaleLowerCase('pt-BR');
+    const b = buckets.get(key) ?? { sector, fixedIncome, valueCents: 0, positionsCount: 0 };
+    b.valueCents += p.valuation.valueCents;
+    b.positionsCount += 1;
+    buckets.set(key, b);
+  }
+  const list = [...buckets.values()].sort((a, b) => b.valueCents - a.valueCents || (a.sector === null ? 1 : b.sector === null ? -1 : 0));
+  const shares = sharesPct(list.map((b) => b.valueCents));
+  return list.map((b, i) => ({ ...b, sharePct: shares[i]! }));
 }
 
 export type Portfolio = ReturnType<typeof buildPortfolio>;

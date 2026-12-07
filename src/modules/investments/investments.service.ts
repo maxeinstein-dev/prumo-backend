@@ -53,6 +53,7 @@ interface PositionRow {
   anchorAmount: DecimalLike | null;
   anchorDate: Date | null;
   closedAt: Date | null;
+  sector?: string | null;
   createdAt: Date;
   account: AccountRow;
 }
@@ -127,6 +128,7 @@ function positionView(p: PositionRow, movements: MovementRow[], today = todayDay
     maturityDate: p.maturityDate ? dayOf(p.maturityDate) : null,
     anchor: p.anchorAmount && p.anchorDate ? { amount: p.anchorAmount.toNumber(), date: dayOf(p.anchorDate) } : null,
     closedAt: p.closedAt ? dayOf(p.closedAt) : null,
+    sector: p.sector ?? null,
     quantity: f.quantity,
     avgPrice: f.avgPrice,
     costAmount: reais(f.costCents),
@@ -393,6 +395,7 @@ export async function updatePosition(position: PositionRow, input: UpdatePositio
     data.anchorAmount = input.anchor ? new Prisma.Decimal(input.anchor.amount) : null;
     data.anchorDate = input.anchor ? asDate(input.anchor.date) : null;
   }
+  if (input.sector !== undefined) data.sector = input.sector;
   if (input.closed !== undefined) data.closedAt = input.closed ? asDate(todayDay()) : null;
   await prisma.investmentPosition.update({ where: { id: position.id }, data });
   return detail(prisma, position.id);
