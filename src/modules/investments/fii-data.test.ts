@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  answerQuestions,
   evaluateRule,
   fiiDataFromCvm,
   INDICATORS,
@@ -297,5 +298,36 @@ describe('resolveAnswer', () => {
   it('without data the manual answer stays (the data never makes an answer less exact)', () => {
     expect(resolveAnswer({ auto: pending, manual: { yes: true, autoRef: null } })).toEqual({ yes: true, origin: 'MANUAL' });
     expect(resolveAnswer({ auto: pending, manual: null })).toEqual({ yes: null, origin: null });
+  });
+});
+
+describe('answerQuestions', () => {
+  const months = Array.from({ length: 12 }, (_, i) => ({
+    ticker: 'TEST11',
+    month: new Date(Date.UTC(2025, 10 + i, 1)).toISOString().slice(0, 7),
+    netWorth: 1_300_000_000,
+    holders: 12000,
+    navPerShare: 100,
+    dividendYield: 0.008,
+    equityReturn: 0.01,
+  }));
+  const data = { fund: null, months, quote: null, today: '2026-12-07' };
+  const questions = [
+    { id: 'q1', rule: { indicator: 'NET_WORTH', op: '>', limit: 1e9 } as const },
+    { id: 'q2', rule: null },
+    { id: 'q3', rule: { indicator: 'PRICE_TO_BOOK', op: '<=', limit: 1.05 } as const },
+  ];
+
+  it('answers each question by its rule, keeps the manual ones and says where each answer came from', () => {
+    const manual = new Map([['q2', { yes: true, autoRef: null }]]);
+    expect(answerQuestions(questions, manual, data)).toEqual([
+      { id: 'q1', yes: true, origin: 'AUTO', auto: { yes: true, value: 1_300_000_000, ref: '2026-10', missing: null } },
+      { id: 'q2', yes: true, origin: 'MANUAL', auto: null },
+      { id: 'q3', yes: null, origin: null, auto: { yes: null, value: null, ref: '2026-10', missing: 'no_quote' } },
+    ]);
+  });
+
+  it('an asset without public data (not a FII) leaves the rules pending', () => {
+    expect(answerQuestions([questions[0]!], new Map(), null)).toEqual([{ id: 'q1', yes: null, origin: null, auto: { yes: null, value: null, ref: null, missing: 'no_data' } }]);
   });
 });
