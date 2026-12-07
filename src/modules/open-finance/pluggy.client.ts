@@ -91,8 +91,15 @@ export interface PluggyInvestment {
   type: string;
   /** e.g. 'STOCK', 'REAL_ESTATE_FUND', 'BDR', 'LCA', 'CDB', 'TREASURY' */
   subtype: string | null;
-  /** Current net value of the position, in reais (Pluggy's `balance`). */
+  /** Current net value of the position, in reais (Pluggy's `balance`: after income tax and IOF). */
   balance: number;
+  /**
+   * Current gross value, in reais (Pluggy's `amount`, "Gross amount of the investment"): what Prumo's fixed income anchor
+   * holds, since Prumo values positions before taxes. Null when Pluggy sends none.
+   */
+  grossAmount: number | null;
+  /** The entity that issued the investment (Pluggy's `issuer`), when sent. */
+  issuer: string | null;
   quantity: number | null;
   /** Unit value on `date`. */
   value: number | null;
@@ -195,6 +202,8 @@ function toInvestment(raw: Json): PluggyInvestment {
     type,
     subtype: str(raw.subtype),
     balance,
+    grossAmount: num(raw.amount),
+    issuer: str(raw.issuer),
     quantity: num(raw.quantity),
     value: num(raw.value),
     date: dayOf(raw.date),

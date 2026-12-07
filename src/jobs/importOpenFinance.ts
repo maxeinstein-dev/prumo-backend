@@ -4,18 +4,28 @@
  * with ONE Pluggy client for the whole run (the keys are traded for an API key once). A blocked bank (expired
  * authorization) or a failing household does not stop the others; the run fails at the end so the workflow opens its
  * issue (the e-mail), saying which connection to renew. Never prints the keys.
+ *
+ * After each household's import, the fixed income values Pluggy reads at the broker become the anchors of the matching
+ * positions (open-finance.fixed-income.ts, P29 "Renda fixa pelo Pluggy"). That step only warns when it fails: it never
+ * fails the run, and the report carries counts only (no value, no name).
  */
 import 'dotenv/config';
 import '../shared/config/env.js';
 
 import { prisma } from '../shared/db/prisma.js';
 import { importOpenFinance, type ImportDb, type ImportResult } from '../modules/open-finance/open-finance.import.js';
+import { ymd } from '../modules/open-finance/open-finance.analyze.js';
+import { syncFixedIncomeAnchors, type FixedIncomeDb, type FixedIncomeSyncResult } from '../modules/open-finance/open-finance.fixed-income.js';
 import { createPluggyClient } from '../modules/open-finance/pluggy.client.js';
 
 export class OpenFinanceJobError extends Error {
-  constructor(problems: string[]) {
+  /** What the run did anyway (the report still prints the fixed income counts). */
+  readonly summary?: JobSummary;
+
+  constructor(problems: string[], summary?: JobSummary) {
     super(`Open Finance import had ${problems.length} problem(s): ${problems.join(' | ')}`);
     this.name = 'OpenFinanceJobError';
+    this.summary = summary;
   }
 }
 
@@ -26,6 +36,19 @@ export interface JobSummary {
   transferDrafts: number;
   yieldDrafts: number;
   blocked: ImportResult['blocked'];
+  /** Fixed income anchors from Pluggy; `warnings.error` counts a household whose sync threw. */
+  fixedIncome: Omit<FixedIncomeSyncResult, 'warnings'> & { warnings: Record<string, number> };
+}
+
+/** The report line of the fixed income step: counts only. */
+export function fixedIncomeLine(fi: JobSummary['fixedIncome']): string {
+  const reasons = Object.entries(fi.warnings).filter(([, n]) => n > 0);
+  const total = reasons.reduce((s, [, n]) => s + n, 0);
+  const detail = reasons.length > 0 ? ` (${reasons.map(([r, n]) => `${r}: ${n}`).join(', ')})` : '';
+  return (
+    `[OpenFinanceJob] fixed income from Pluggy: accounts: ${fi.accounts}, positions: ${fi.positions}, ` +
+    `anchors written: ${fi.written}, unchanged: ${fi.unchanged}, warnings: ${total}${detail}`
+  );
 }
 
 interface JobDb {
@@ -35,6 +58,7 @@ interface JobDb {
 export async function runOpenFinanceJob(input: {
   db: JobDb;
   runImport: (args: { householdId: string }) => Promise<ImportResult>;
+  runFixedIncome?: (args: { householdId: string }) => Promise<FixedIncomeSyncResult>;
 }): Promise<JobSummary> {
   const households = (
     await input.db.openFinanceLink.findMany({
@@ -44,7 +68,14 @@ export async function runOpenFinanceJob(input: {
     })
   ).map((row) => row.householdId);
 
-  const summary: JobSummary = { households: households.length, refs: 0, drafts: 0, transferDrafts: 0, yieldDrafts: 0, blocked: [] };
+  const summary: JobSummary = {
+    households: households.length, refs: 0, drafts: 0, transferDrafts: 0, yieldDrafts: 0, blocked: [],
+    fixedIncome: { accounts: 0, positions: 0, written: 0, unchanged: 0, warnings: {} },
+  };
+  const fi = summary.fixedIncome;
+  const warn = (reason: string, n: number) => {
+    if (n > 0) fi.warnings[reason] = (fi.warnings[reason] ?? 0) + n;
+  };
   const problems: string[] = [];
   for (const householdId of households) {
     try {
@@ -58,8 +89,20 @@ export async function runOpenFinanceJob(input: {
     } catch (error) {
       problems.push(`household ${householdId.slice(0, 8)}: ${error instanceof Error ? error.message : 'unknown error'}`);
     }
+    if (input.runFixedIncome) {
+      try {
+        const r = await input.runFixedIncome({ householdId });
+        fi.accounts += r.accounts;
+        fi.positions += r.positions;
+        fi.written += r.written;
+        fi.unchanged += r.unchanged;
+        for (const [reason, n] of Object.entries(r.warnings)) warn(reason, n ?? 0);
+      } catch {
+        warn('error', 1);
+      }
+    }
   }
-  if (problems.length > 0) throw new OpenFinanceJobError(problems);
+  if (problems.length > 0) throw new OpenFinanceJobError(problems, summary);
   return summary;
 }
 
@@ -70,12 +113,16 @@ async function main() {
     const summary = await runOpenFinanceJob({
       db: prisma as unknown as JobDb,
       runImport: ({ householdId }) => importOpenFinance({ householdId, db: prisma as unknown as ImportDb, client }),
+      runFixedIncome: ({ householdId }) =>
+        syncFixedIncomeAnchors({ householdId, db: prisma as unknown as FixedIncomeDb, client, today: ymd(new Date()) }),
     });
     console.log(
       `[OpenFinanceJob] households: ${summary.households}, references: ${summary.refs}, drafts: ${summary.drafts}, ` +
         `transfer drafts: ${summary.transferDrafts}, yield drafts: ${summary.yieldDrafts}`,
     );
+    console.log(fixedIncomeLine(summary.fixedIncome));
   } catch (error) {
+    if (error instanceof OpenFinanceJobError && error.summary) console.log(fixedIncomeLine(error.summary.fixedIncome));
     console.error('[OpenFinanceJob] ❌', error instanceof Error ? error.message : 'Unknown error');
     code = 1;
   } finally {

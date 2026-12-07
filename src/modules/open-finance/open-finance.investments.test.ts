@@ -11,6 +11,8 @@ const inv = (over: Partial<PluggyInvestment>): PluggyInvestment => ({
   type: 'EQUITY',
   subtype: 'STOCK',
   balance: 0,
+  grossAmount: null,
+  issuer: null,
   quantity: null,
   value: null,
   date: '2026-11-26',
