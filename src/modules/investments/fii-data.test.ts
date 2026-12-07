@@ -1,0 +1,301 @@
+import { describe, expect, it } from 'vitest';
+import {
+  evaluateRule,
+  fiiDataFromCvm,
+  INDICATORS,
+  liquidityFromCotahist,
+  resolveAnswer,
+  validateRule,
+  type FiiFund,
+  type FiiMonth,
+} from './fii-data.js';
+
+/**
+ * Carteira L19 (specs/investimentos-carteira-fase2.md, section 8d): the yes/no questions of the rating answered from the
+ * public data of the CVM and the B3. Rule of the user: an answer follows EXACTLY what the question asks; anything else
+ * (a field the fund left blank or zeroed, a missing month, no quote) stays pending, never "no". Invented funds only.
+ */
+
+const GERAL_HEAD =
+  'Tipo_Fundo_Classe;CNPJ_Fundo_Classe;Data_Referencia;Versao;Data_Entrega;Nome_Fundo_Classe;Data_Funcionamento;Publico_Alvo;Codigo_ISIN;Quantidade_Cotas_Emitidas;Fundo_Exclusivo;Cotistas_Vinculo_Familiar;Mandato;Segmento_Atuacao;Tipo_Gestao;Prazo_Duracao;Data_Prazo_Duracao;Encerramento_Exercicio_Social;Mercado_Negociacao_Bolsa';
+const geral = (cnpj: string, ref: string, start: string, isin: string, bolsa = 'S', versao = '1') =>
+  `Classe;${cnpj};${ref};${versao};2026-01-01;FUNDO TESTE;${start};GERAL;${isin};100;N;N;;Logística;Ativa;Indeterminado;;31/12;${bolsa}`;
+const COMP_HEAD =
+  'CNPJ_Fundo_Classe;Data_Referencia;Versao;Total_Numero_Cotistas;Valor_Ativo;Patrimonio_Liquido;Cotas_Emitidas;Valor_Patrimonial_Cotas;Percentual_Despesas_Taxa_Administracao;Percentual_Rentabilidade_Efetiva_Mes;Percentual_Rentabilidade_Patrimonial_Mes;Percentual_Dividend_Yield_Mes';
+const comp = (cnpj: string, ref: string, o: { holders?: string; pl?: string; vp?: string; rent?: string; dy?: string; versao?: string } = {}) =>
+  `${cnpj};${ref};${o.versao ?? '1'};${o.holders ?? '12000'};1;${o.pl ?? '1500000000.5'};1;${o.vp ?? '100.25'};0.001;0.01;${o.rent ?? '0.005'};${o.dy ?? '0.008'}`;
+const IMOVEL_HEAD = 'CNPJ_Fundo_Classe;Data_Referencia;Versao;Classe;Nome_Imovel;Endereco;Area;Numero_Unidades;Outras_Caracteristicas_Relevantes;Percentual_Vacancia;Percentual_Inadimplencia;Percentual_Receitas_FII';
+const imovel = (cnpj: string, ref: string, receita: string, versao = '1') => `${cnpj};${ref};${versao};Imóveis para renda acabados;Galpão;Rua X;1000;1;-;0;0;${receita}`;
+
+const A = '11.111.111/0001-11';
+const B = '22.222.222/0001-22';
+
+/** Twelve months of the informe, from 2025-11 to 2026-10. */
+const months12 = Array.from({ length: 12 }, (_, i) => {
+  const d = new Date(Date.UTC(2025, 10 + i, 1));
+  return d.toISOString().slice(0, 10);
+});
+
+function cotahistLine(date: string, ticker: string, tpmerc: string, volumeCents: number, isin: string): string {
+  const line = Array(245).fill(' ');
+  const put = (from: number, text: string) => text.split('').forEach((c, i) => (line[from - 1 + i] = c));
+  put(1, '01');
+  put(3, date.replaceAll('-', ''));
+  put(11, '12');
+  put(13, ticker.padEnd(12));
+  put(25, tpmerc);
+  put(171, String(volumeCents).padStart(18, '0'));
+  put(231, isin);
+  return line.join('');
+}
+
+describe('fiiDataFromCvm', () => {
+  const geralCsv = [GERAL_HEAD, geral(A, '2026-09-01', '2015-03-10', 'BRTESTCTF000'), geral(A, '2026-10-01', '2015-03-10', 'BRTESTCTF000'), geral(B, '2026-10-01', '2024-01-01', 'BROUTRCTF000', 'N')].join('\n');
+  const compCsv = [
+    COMP_HEAD,
+    comp(A, '2026-09-01', { pl: '1000' }),
+    comp(A, '2026-10-01', { pl: '1200', versao: '1' }),
+    comp(A, '2026-10-01', { pl: '1300', versao: '2' }), // a corrected informe replaces the first one
+  ].join('\n');
+
+  it('reads each fund traded on the exchange, its ticker from the ISIN and the latest version of each month', () => {
+    const out = fiiDataFromCvm({ geral: [geralCsv], complemento: [compCsv] });
+    expect(out.funds).toEqual([
+      expect.objectContaining({ ticker: 'TEST11', cnpj: A, isin: 'BRTESTCTF000', startDate: '2015-03-10', quarterEnd: null, topPropertyRevenuePct: null, liquidityMonth: null, avgDailyLiquidity: null }),
+    ]);
+    const months = out.months.filter((m) => m.ticker === 'TEST11');
+    expect(months.map((m) => [m.month, m.netWorth])).toEqual([
+      ['2026-09', 1000],
+      ['2026-10', 1300],
+    ]);
+    expect(months[1]).toMatchObject({ holders: 12000, navPerShare: 100.25, equityReturn: 0.005, dividendYield: 0.008 });
+  });
+
+  it('a blank field stays null (never a zero that would answer "no")', () => {
+    const out = fiiDataFromCvm({ geral: [geralCsv], complemento: [[COMP_HEAD, comp(A, '2026-10-01', { holders: '', pl: '', vp: '', rent: '', dy: '' })].join('\n')] });
+    expect(out.months[0]).toMatchObject({ holders: null, netWorth: null, navPerShare: null, equityReturn: null, dividendYield: null });
+  });
+
+  it('joins two years of informes (twelve months cross the turn of the year)', () => {
+    const c2025 = [COMP_HEAD, comp(A, '2025-12-01')].join('\n');
+    const c2026 = [COMP_HEAD, comp(A, '2026-01-01')].join('\n');
+    const out = fiiDataFromCvm({ geral: [geralCsv], complemento: [c2025, c2026] });
+    expect(out.months.map((m) => m.month)).toEqual(['2025-12', '2026-01']);
+  });
+
+  it('takes the ticker the exchange uses for the ISIN, and the liquidity of the last month', () => {
+    const cotahist = { month: '2026-11', tradingDays: 2, byIsin: new Map([['BRTESTCTF000', { ticker: 'TEST11', volume: 3_000_000 }]]) };
+    const out = fiiDataFromCvm({ geral: [geralCsv], complemento: [compCsv], cotahist });
+    expect(out.funds[0]).toMatchObject({ liquidityMonth: '2026-11', avgDailyLiquidity: 1_500_000 });
+  });
+
+  it('a fund the exchange did not trade in the month has no liquidity (pending, not zero)', () => {
+    const cotahist = { month: '2026-11', tradingDays: 19, byIsin: new Map() };
+    const out = fiiDataFromCvm({ geral: [geralCsv], complemento: [compCsv], cotahist });
+    expect(out.funds[0]).toMatchObject({ liquidityMonth: null, avgDailyLiquidity: null });
+  });
+
+  describe('the largest property, in % of the revenue (informe trimestral)', () => {
+    const run = (rows: string[]) => fiiDataFromCvm({ geral: [geralCsv], complemento: [compCsv], imovel: [IMOVEL_HEAD, ...rows].join('\n') }).funds[0]!;
+
+    it('is the largest share of the latest quarter', () => {
+      expect(run([imovel(A, '2026-06-30', '0.9'), imovel(A, '2026-09-30', '0.25'), imovel(A, '2026-09-30', '0.4'), imovel(A, '2026-09-30', '0.35')])).toMatchObject({
+        quarterEnd: '2026-09-30',
+        topPropertyRevenuePct: 40,
+      });
+    });
+
+    it('a property left blank makes the largest one unknown (pending)', () => {
+      expect(run([imovel(A, '2026-09-30', '0.25'), imovel(A, '2026-09-30', '')])).toMatchObject({ quarterEnd: '2026-09-30', topPropertyRevenuePct: null });
+    });
+
+    it('all zero = the fund did not fill it (pending), and an older quarter is never used instead', () => {
+      expect(run([imovel(A, '2026-06-30', '0.5'), imovel(A, '2026-09-30', '0'), imovel(A, '2026-09-30', '0')])).toMatchObject({ quarterEnd: '2026-09-30', topPropertyRevenuePct: null });
+    });
+
+    it('a fund without properties in the informe (paper) has none', () => {
+      expect(run([])).toMatchObject({ quarterEnd: null, topPropertyRevenuePct: null });
+    });
+  });
+});
+
+describe('liquidityFromCotahist', () => {
+  it('adds the volume of the cash market (010) by ISIN and counts the trading days of the file', () => {
+    const lines = [
+      '00COTAHIST.2026BOVESPA 20261130'.padEnd(245),
+      cotahistLine('2026-11-03', 'TEST11', '010', 100_000_000, 'BRTESTCTF000'), // R$ 1.000.000,00
+      cotahistLine('2026-11-03', 'TEST11F', '020', 900_000_000, 'BRTESTCTF000'), // fractional market: out
+      cotahistLine('2026-11-04', 'TEST11', '010', 50_000_000, 'BRTESTCTF000'),
+      cotahistLine('2026-11-05', 'ABCD3', '010', 1, 'BRABCDACNOR1'),
+      '99COTAHIST.2026BOVESPA 20261130'.padEnd(245),
+    ];
+    const out = liquidityFromCotahist(Buffer.from(lines.join('\r\n'), 'latin1'));
+    expect(out.month).toBe('2026-11');
+    expect(out.tradingDays).toBe(3);
+    expect(out.byIsin.get('BRTESTCTF000')).toEqual({ ticker: 'TEST11', volume: 1_500_000 });
+    expect(out.byIsin.has('BRABCDACNOR1')).toBe(false); // only FIIs
+  });
+});
+
+describe('validateRule', () => {
+  it('accepts an indicator of the fixed list, a comparison and a number', () => {
+    expect(validateRule({ indicator: 'NET_WORTH', op: '>', limit: 1_000_000_000 })).toEqual({ indicator: 'NET_WORTH', op: '>', limit: 1_000_000_000 });
+    expect(INDICATORS).toEqual([
+      'NET_WORTH',
+      'AVG_DAILY_LIQUIDITY',
+      'MONTHS_WITH_INCOME_12M',
+      'PRICE_TO_BOOK',
+      'FUND_AGE_YEARS',
+      'HOLDERS',
+      'EQUITY_RETURN_12M',
+      'TOP_PROPERTY_REVENUE',
+    ]);
+  });
+
+  it('refuses anything else', () => {
+    expect(() => validateRule({ indicator: 'VACANCY', op: '<', limit: 10 })).toThrow();
+    expect(() => validateRule({ indicator: 'HOLDERS', op: '=', limit: 10 })).toThrow();
+    expect(() => validateRule({ indicator: 'HOLDERS', op: '>', limit: Number.NaN })).toThrow();
+  });
+});
+
+describe('evaluateRule', () => {
+  const fund: FiiFund = {
+    ticker: 'TEST11',
+    cnpj: A,
+    isin: 'BRTESTCTF000',
+    startDate: '2020-12-08',
+    quarterEnd: '2026-09-30',
+    topPropertyRevenuePct: 40,
+    liquidityMonth: '2026-11',
+    avgDailyLiquidity: 1_500_000,
+  };
+  const month = (m: string, o: Partial<FiiMonth> = {}): FiiMonth => ({
+    ticker: 'TEST11',
+    month: m,
+    netWorth: 1_300_000_000,
+    holders: 12000,
+    navPerShare: 100,
+    dividendYield: 0.008,
+    equityReturn: 0.01,
+    ...o,
+  });
+  const series = months12.map((d) => month(d.slice(0, 7)));
+  const data = (o: { months?: FiiMonth[]; fund?: Partial<FiiFund>; quote?: { close: number; date: string } | null } = {}) => ({
+    fund: { ...fund, ...o.fund },
+    months: o.months ?? series,
+    quote: o.quote === undefined ? { close: 95, date: '2026-12-04' } : o.quote,
+    today: '2026-12-07',
+  });
+
+  it('patrimônio: the latest informe', () => {
+    expect(evaluateRule({ indicator: 'NET_WORTH', op: '>', limit: 1e9 }, data())).toEqual({ yes: true, value: 1_300_000_000, ref: '2026-10', missing: null });
+    expect(evaluateRule({ indicator: 'NET_WORTH', op: '>', limit: 2e9 }, data()).yes).toBe(false);
+  });
+
+  it('a value the fund did not fill in the latest informe is pending, never an older month', () => {
+    const months = [...series.slice(0, 11), month('2026-10', { netWorth: null, holders: 0 })];
+    expect(evaluateRule({ indicator: 'NET_WORTH', op: '>', limit: 1e9 }, data({ months }))).toMatchObject({ yes: null, ref: '2026-10', missing: 'not_filled' });
+    expect(evaluateRule({ indicator: 'HOLDERS', op: '>', limit: 10000 }, data({ months }))).toMatchObject({ yes: null, missing: 'not_filled' });
+  });
+
+  it('no informe at all is pending', () => {
+    expect(evaluateRule({ indicator: 'NET_WORTH', op: '>', limit: 1 }, { fund: null, months: [], quote: null, today: '2026-12-07' })).toEqual({ yes: null, value: null, ref: null, missing: 'no_data' });
+  });
+
+  it('cotistas', () => {
+    expect(evaluateRule({ indicator: 'HOLDERS', op: '>', limit: 10000 }, data())).toMatchObject({ yes: true, value: 12000, ref: '2026-10' });
+  });
+
+  it('liquidez média diária: the month of the exchange file', () => {
+    expect(evaluateRule({ indicator: 'AVG_DAILY_LIQUIDITY', op: '>', limit: 1e6 }, data())).toEqual({ yes: true, value: 1_500_000, ref: '2026-11', missing: null });
+    expect(evaluateRule({ indicator: 'AVG_DAILY_LIQUIDITY', op: '>', limit: 1e6 }, data({ fund: { liquidityMonth: null, avgDailyLiquidity: null } })).yes).toBeNull();
+  });
+
+  it('P/VP: the quote of the app over the book value of the latest informe', () => {
+    expect(evaluateRule({ indicator: 'PRICE_TO_BOOK', op: '<=', limit: 1.05 }, data())).toEqual({ yes: true, value: 0.95, ref: '2026-10', missing: null });
+    expect(evaluateRule({ indicator: 'PRICE_TO_BOOK', op: '<=', limit: 1.05 }, data({ quote: null }))).toMatchObject({ yes: null, missing: 'no_quote' });
+  });
+
+  it('idade do fundo, in years since it started', () => {
+    expect(evaluateRule({ indicator: 'FUND_AGE_YEARS', op: '>', limit: 5 }, data())).toMatchObject({ yes: true, ref: '2026-10' });
+    expect(evaluateRule({ indicator: 'FUND_AGE_YEARS', op: '>', limit: 5 }, data({ fund: { startDate: '2021-12-08' } })).yes).toBe(false);
+    expect(evaluateRule({ indicator: 'FUND_AGE_YEARS', op: '>', limit: 5 }, data({ fund: { startDate: null } }))).toMatchObject({ yes: null, missing: 'not_filled' });
+  });
+
+  describe('rendimento nos últimos 12 meses', () => {
+    const rule = { indicator: 'MONTHS_WITH_INCOME_12M', op: '>=', limit: 12 } as const;
+
+    it('counts the months with a yield above zero', () => {
+      expect(evaluateRule(rule, data())).toEqual({ yes: true, value: 12, ref: '2026-10', missing: null });
+      const months = series.map((m, i) => (i === 4 ? { ...m, dividendYield: 0 } : m));
+      expect(evaluateRule(rule, data({ months }))).toMatchObject({ yes: false, value: 11 });
+    });
+
+    it('zero in every month = the fund did not fill it: pending, never "no"', () => {
+      const months = series.map((m) => ({ ...m, dividendYield: 0 }));
+      expect(evaluateRule(rule, data({ months }))).toMatchObject({ yes: null, missing: 'not_filled' });
+    });
+
+    it('fewer than twelve informes in a row is pending', () => {
+      expect(evaluateRule(rule, data({ months: series.slice(1) }))).toMatchObject({ yes: null, missing: 'missing_months' });
+      const gap = series.filter((_, i) => i !== 5);
+      expect(evaluateRule(rule, data({ months: gap }))).toMatchObject({ yes: null, missing: 'missing_months' });
+    });
+  });
+
+  describe('rentabilidade patrimonial em 12 meses (%)', () => {
+    const rule = { indicator: 'EQUITY_RETURN_12M', op: '>', limit: 0 } as const;
+
+    it('compounds the twelve months', () => {
+      const r = evaluateRule(rule, data());
+      expect(r.yes).toBe(true);
+      expect(r.value).toBeCloseTo((1.01 ** 12 - 1) * 100, 6);
+    });
+
+    it('a negative year answers "no"', () => {
+      const months = series.map((m) => ({ ...m, equityReturn: -0.01 }));
+      expect(evaluateRule(rule, data({ months })).yes).toBe(false);
+    });
+
+    it('zero in every month, or a blank month, is pending', () => {
+      expect(evaluateRule(rule, data({ months: series.map((m) => ({ ...m, equityReturn: 0 })) }))).toMatchObject({ yes: null, missing: 'not_filled' });
+      expect(evaluateRule(rule, data({ months: series.map((m, i) => (i === 3 ? { ...m, equityReturn: null } : m)) }))).toMatchObject({ yes: null, missing: 'not_filled' });
+    });
+  });
+
+  it('maior imóvel em % da receita: the latest quarter, pending when not filled', () => {
+    expect(evaluateRule({ indicator: 'TOP_PROPERTY_REVENUE', op: '<=', limit: 30 }, data())).toEqual({ yes: false, value: 40, ref: '2026-09-30', missing: null });
+    expect(evaluateRule({ indicator: 'TOP_PROPERTY_REVENUE', op: '<=', limit: 30 }, data({ fund: { topPropertyRevenuePct: null } }))).toMatchObject({ yes: null, missing: 'not_filled' });
+    expect(evaluateRule({ indicator: 'TOP_PROPERTY_REVENUE', op: '<=', limit: 30 }, data({ fund: { quarterEnd: null, topPropertyRevenuePct: null } }))).toMatchObject({ yes: null, missing: 'no_data' });
+  });
+
+  it('every comparison', () => {
+    const at = (op: '>=' | '<=' | '>' | '<') => evaluateRule({ indicator: 'HOLDERS', op, limit: 12000 }, data()).yes;
+    expect([at('>='), at('<='), at('>'), at('<')]).toEqual([true, true, false, false]);
+  });
+});
+
+describe('resolveAnswer', () => {
+  const auto = { yes: true, value: 1, ref: '2026-10', missing: null };
+  const pending = { yes: null, value: null, ref: null, missing: 'no_data' as const };
+
+  it('a question without a rule is the manual answer, as before', () => {
+    expect(resolveAnswer({ auto: null, manual: { yes: false, autoRef: null } })).toEqual({ yes: false, origin: 'MANUAL' });
+    expect(resolveAnswer({ auto: null, manual: null })).toEqual({ yes: null, origin: null });
+  });
+
+  it('with a rule and data, the data answers', () => {
+    expect(resolveAnswer({ auto, manual: null })).toEqual({ yes: true, origin: 'AUTO' });
+  });
+
+  it('the user may change an automatic answer; it lasts until the next informe', () => {
+    expect(resolveAnswer({ auto, manual: { yes: false, autoRef: '2026-10' } })).toEqual({ yes: false, origin: 'MANUAL' });
+    expect(resolveAnswer({ auto: { ...auto, ref: '2026-11' }, manual: { yes: false, autoRef: '2026-10' } })).toEqual({ yes: true, origin: 'AUTO' });
+  });
+
+  it('without data the manual answer stays (the data never makes an answer less exact)', () => {
+    expect(resolveAnswer({ auto: pending, manual: { yes: true, autoRef: null } })).toEqual({ yes: true, origin: 'MANUAL' });
+    expect(resolveAnswer({ auto: pending, manual: null })).toEqual({ yes: null, origin: null });
+  });
+});
