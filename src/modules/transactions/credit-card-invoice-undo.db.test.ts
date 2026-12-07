@@ -330,6 +330,81 @@ describe.skipIf(!adminUrl)('invoice payment, undo and delete on a real database'
     });
   });
 
+  describe('each invoice is paid on its own', () => {
+    // Oct = 5 Sep..4 Oct, Nov = 5 Oct..4 Nov, Dec = 5 Nov..4 Dec: all three open, paid the way the app does
+    const THREE = [
+      { key: 'oct-484-90', amount: 484.9, date: utc(2026, 9, 10) },
+      { key: 'nov-729-90', amount: 729.9, date: utc(2026, 10, 10) },
+      { key: 'dec-764-90', amount: 764.9, date: utc(2026, 11, 10) },
+    ];
+    const statement = async (cardId: string, month: string) => {
+      const invoice = await import('./credit-card-invoice.service.js');
+      const { data } = await invoice.calculateCreditCardInvoice(cardId, month, householdId);
+      return {
+        invoiceAmount: cents(data.invoiceAmount),
+        remainingToPay: cents(data.remainingToPay),
+        previousOpenAmount: cents(data.previousOpenAmount),
+        total: cents(data.total),
+        isPaid: data.isPaid,
+      };
+    };
+    /** Pays the invoice with no amount: exactly what the statement says is missing. */
+    async function payDefault(cardId: string, month: string) {
+      const invoice = await import('./credit-card-invoice.service.js');
+      const result = await invoice.payCreditCardInvoice({ accountId: cardId, householdId, sourceAccountId: sourceId, month, paymentDate: utc(2026, 11, 20) } as never);
+      return cents(result.paymentTransaction.amount);
+    }
+    const debt = async (cardId: string) => Math.max(0, cents((await prisma.account.findUniqueOrThrow({ where: { id: cardId } })).balance));
+    const sumRemaining = async (cardId: string) => {
+      let sum = 0;
+      for (const m of ['2026-10', '2026-11', '2026-12']) sum += (await statement(cardId, m)).remainingToPay;
+      return sum;
+    };
+
+    it('the December statement has only its own amount, and the open earlier invoices apart', async () => {
+      const { cardId } = await newCard('Cartao Tres Faturas', THREE);
+
+      expect(await statement(cardId, '2026-12')).toEqual({ invoiceAmount: 76490, remainingToPay: 76490, previousOpenAmount: 121480, total: 197970, isPaid: false });
+      expect(await statement(cardId, '2026-11')).toMatchObject({ invoiceAmount: 72990, remainingToPay: 72990, previousOpenAmount: 48490 });
+      expect(await statement(cardId, '2026-10')).toMatchObject({ invoiceAmount: 48490, remainingToPay: 48490, previousOpenAmount: 0 });
+    });
+
+    it('paying December leaves November untouched, and no value can be paid twice', async () => {
+      const { cardId } = await newCard('Cartao Paga Dezembro', THREE);
+
+      expect(await payDefault(cardId, '2026-12')).toBe(76490);
+
+      expect(await statement(cardId, '2026-12')).toMatchObject({ remainingToPay: 0, isPaid: true, previousOpenAmount: 121480 });
+      expect(await statement(cardId, '2026-11')).toMatchObject({ remainingToPay: 72990, isPaid: false });
+      expect(await sumRemaining(cardId)).toBe(await debt(cardId));
+    });
+
+    it('paying the three, in any order, zeroes the card, and the remaining never passes the debt', async () => {
+      const { cardId } = await newCard('Cartao Paga Tres', THREE);
+      for (const month of ['2026-11', '2026-12', '2026-10']) {
+        expect(await sumRemaining(cardId)).toBeLessThanOrEqual(await debt(cardId));
+        await payDefault(cardId, month);
+        expect(await sumRemaining(cardId)).toBe(await debt(cardId));
+      }
+      expect(await debt(cardId)).toBe(0);
+      for (const m of ['2026-10', '2026-11', '2026-12']) expect(await statement(cardId, m)).toMatchObject({ remainingToPay: 0, isPaid: true });
+    });
+
+    it('a debt the card had before its first purchase stays as the previous open amount and is paid by paying more on the invoice', async () => {
+      const card = await prisma.account.create({
+        data: { householdId, name: 'Cartao Divida Inicial', type: 'CREDIT', closingDay: 5, dueDay: 12, creditLimit: 5000, totalLimit: 5000, availableLimit: 4000, balance: 1000, totalBalance: 1000, availableBalance: 1000 },
+      });
+      await tx.createTransaction({ householdId, accountId: card.id, type: 'EXPENSE', categoryName: 'GROCERIES', amount: 200, description: 'unica', date: utc(2026, 9, 10), paid: true, isSplit: false } as never);
+
+      expect(await statement(card.id, '2026-10')).toMatchObject({ invoiceAmount: 20000, remainingToPay: 20000, previousOpenAmount: 100000, total: 120000 });
+      const invoice = await import('./credit-card-invoice.service.js');
+      await invoice.payCreditCardInvoice({ accountId: card.id, householdId, sourceAccountId: sourceId, month: '2026-10', amount: 1200, paymentDate: utc(2026, 10, 10) } as never);
+
+      expect(await statement(card.id, '2026-10')).toMatchObject({ remainingToPay: 0, previousOpenAmount: 0, total: 0, isPaid: true });
+      expect(await debt(card.id)).toBe(0);
+    });
+  });
+
   it('the invoice answer carries the invoice amount and what is left to pay, from the same function the payment uses', async () => {
     const { cardId } = await newCard('Cartao Contrato', PURCHASES);
     await pay(cardId, '2026-09', 80, 6);
