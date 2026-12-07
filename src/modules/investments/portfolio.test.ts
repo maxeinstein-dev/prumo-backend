@@ -94,6 +94,49 @@ describe('figures of one position (the worked example of the spec)', () => {
   });
 });
 
+describe('the plan in the portfolio (carteira L4)', () => {
+  // value 10.000,00: 7.000 in fixed income, 3.000 in real-estate funds
+  const fixed = pos({ id: 'f', kind: 'FIXED_INCOME', assetClass: 'FIXED_INCOME', ticker: null, movements: [mv('OPENING', '2026-01-01', 700000)] }, 700000, 700000);
+  const fund = pos({ id: 'r', movements: [mv('OPENING', '2026-01-01', 300000, 30)] }, 300000, 300000);
+  const plan = { TREASURY: 20, FIXED_INCOME: 35, REAL_ESTATE_FUND: 25, STOCK: 20 };
+
+  it('each class carries its planned share, its status and what is missing', () => {
+    const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [fixed, fund], plan });
+    const by = Object.fromEntries(p.groups.flatMap((g) => g.classes).map((c) => [c.assetClass, [c.plannedPct, c.status, c.missingCents]]));
+    expect(by).toEqual({
+      TREASURY: [20, 'BELOW', 200000],
+      FIXED_INCOME: [35, 'ABOVE', 0],
+      REAL_ESTATE_FUND: [25, 'ABOVE', 0],
+      STOCK: [20, 'BELOW', 200000],
+    });
+  });
+
+  it('the planned share of a group is the sum of its classes', () => {
+    const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [fixed, fund], plan });
+    expect(p.groups.map((g) => [g.group, g.plannedPct])).toEqual([
+      ['FIXED_INCOME', 55],
+      ['VARIABLE_INCOME', 45],
+    ]);
+    expect(p.hasPlan).toBe(true);
+  });
+
+  it('without a plan: no planned share and no status anywhere', () => {
+    const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [fixed, fund] });
+    expect(p.hasPlan).toBe(false);
+    expect(p.groups.every((g) => g.plannedPct === null)).toBe(true);
+    expect(p.groups.flatMap((g) => g.classes).every((c) => c.plannedPct === null && c.status === null && c.missingCents === 0)).toBe(true);
+  });
+
+  it('a class left out of the plan is planned at zero; "other" has no plan', () => {
+    const other = pos({ id: 'o', assetClass: 'OTHER', ticker: 'TEST3', movements: [mv('OPENING', '2026-01-01', 100, 1)] }, 100, 100);
+    const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [fixed, fund, other], plan: { FIXED_INCOME: 70, REAL_ESTATE_FUND: 30 } });
+    const classes = p.groups.flatMap((g) => g.classes);
+    expect(classes.find((c) => c.assetClass === 'STOCK')).toMatchObject({ plannedPct: 0, status: 'ON' });
+    expect(classes.find((c) => c.assetClass === 'OTHER')).toMatchObject({ plannedPct: null, status: null });
+    expect(p.groups.find((g) => g.group === 'OTHER')!.plannedPct).toBeNull();
+  });
+});
+
 describe('the portfolio', () => {
   const cdb = pos(
     { id: 'p2', kind: 'FIXED_INCOME', assetClass: 'FIXED_INCOME', ticker: null, name: 'CDB Exemplo', indexer: 'CDI', rate: 110, movements: [mv('OPENING', '2026-02-01', 600000)] },

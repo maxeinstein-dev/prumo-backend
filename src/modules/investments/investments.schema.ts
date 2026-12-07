@@ -141,6 +141,18 @@ export const portfolioEvolutionQuerySchema = z
     period: z.enum(EVOLUTION_PERIODS).default('12m'),
   })
   .strict();
+/** GET and PUT /investments/allocation: whose plan (left out, who asks). */
+export const allocationQuerySchema = z
+  .object({ householdId: z.string().uuid().optional(), owner: z.string().uuid().optional() })
+  .strict();
+/** The whole plan; an empty list clears it. The sum and the classes are checked by the service (allocation.ts). */
+export const allocationBodySchema = z
+  .object({
+    targets: z
+      .array(z.object({ assetClass: z.enum(['TREASURY', 'FIXED_INCOME', 'REAL_ESTATE_FUND', 'STOCK']), percent: z.number().finite() }).strict())
+      .max(4),
+  })
+  .strict();
 export const listPositionsQuerySchema = z.object({
   includeClosed: z.enum(['true', 'false']).optional().transform((v) => v === 'true'),
 });

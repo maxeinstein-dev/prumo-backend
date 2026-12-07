@@ -7,12 +7,16 @@ import {
   createPositionSchema,
   listPositionsQuerySchema,
   movementParamsSchema,
+  allocationBodySchema,
+  allocationQuerySchema,
   portfolioEvolutionQuerySchema,
   portfolioQuerySchema,
   positionParamsSchema,
   updatePositionSchema,
 } from './investments.schema.js';
 import * as service from './investments.service.js';
+import { getAllocation, replaceAllocation } from './allocation.js';
+import { ForbiddenError } from '../../shared/errors/index.js';
 import { loadPortfolio } from './portfolio.loader.js';
 import { loadPortfolioEvolution } from './portfolio-evolution.loader.js';
 
@@ -61,6 +65,34 @@ export async function investmentRoutes(app: FastifyInstance) {
     const ownerUserId = query.owner === 'all' ? undefined : (query.owner ?? membership.userId);
     const data = await loadPortfolioEvolution({ householdId, accountId: query.accountId, ownerUserId, assetClass: query.class, period: query.period });
     return reply.send({ success: true, data });
+  });
+
+  /** GET /investments/allocation?householdId=&owner= : the allocation plan of a person (who asks, by default). */
+  app.get('/allocation', {
+    schema: { description: 'The allocation plan of a person of the household: planned share of each asset class', tags, security, response: { 200: dataObject } },
+  }, async (request, reply) => {
+    const query = allocationQuerySchema.parse(request.query ?? {});
+    const householdId = query.householdId ?? (await ensurePersonalHousehold(request));
+    const membership = await requireHouseholdMember(request, householdId);
+    return reply.send({ success: true, data: await getAllocation(householdId, query.owner ?? membership.userId) });
+  });
+
+  /**
+   * PUT /investments/allocation?householdId=&owner= (EDITOR+): replaces the whole plan, adding up to 100 (an empty list
+   * clears it). Each person changes their own; only the owner of the household changes another member's.
+   */
+  app.put('/allocation', {
+    schema: { description: 'Replace the allocation plan of a person (EDITOR+; another member only by the owner of the household)', tags, security, response: { 200: dataObject } },
+  }, async (request, reply) => {
+    const query = allocationQuerySchema.parse(request.query ?? {});
+    const body = allocationBodySchema.parse(request.body ?? {});
+    const householdId = query.householdId ?? (await ensurePersonalHousehold(request));
+    const membership = await requireEditor(request, householdId);
+    const ownerUserId = query.owner ?? membership.userId;
+    if (ownerUserId !== membership.userId && membership.role !== 'OWNER') {
+      throw new ForbiddenError("Only the owner of the household changes another member's plan");
+    }
+    return reply.send({ success: true, data: await replaceAllocation(householdId, ownerUserId, body.targets) });
   });
 
   /** GET /investments/accounts/:accountId/positions?includeClosed=true */

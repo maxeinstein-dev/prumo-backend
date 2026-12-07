@@ -8,6 +8,7 @@ const db = vi.hoisted(() => ({
   assetQuote: { findMany: vi.fn() },
   indexRate: { findMany: vi.fn() },
   householdMember: { findMany: vi.fn() },
+  allocationTarget: { findMany: vi.fn() },
 }));
 vi.mock('../../shared/db/prisma.js', () => ({ prisma: db }));
 
@@ -86,6 +87,7 @@ beforeEach(() => {
   db.investmentMovement.findMany.mockResolvedValue(movements());
   db.assetQuote.findMany.mockResolvedValue([{ ticker: 'TEST11', date: day('2026-12-04'), close: dec(94.2) }]);
   db.indexRate.findMany.mockResolvedValue([]);
+  db.allocationTarget.findMany.mockResolvedValue([]);
   db.householdMember.findMany.mockResolvedValue([member(ANA, 'OWNER', '2026-01-01', 'Ana', 'ana@example.com'), member(BIA, 'EDITOR', '2026-02-01', null, 'bia.teste@example.com')]);
 });
 
@@ -135,6 +137,25 @@ describe('loadPortfolio by owner (carteira L2b)', () => {
   it('an account asked that belongs to another owner is a 404', async () => {
     two();
     await expect(loadPortfolio({ householdId: HH, ownerUserId: ANA, accountId: ACC2, asOf: ASOF })).rejects.toMatchObject({ statusCode: 404 });
+  });
+});
+
+describe('loadPortfolio with the plan (carteira L4)', () => {
+  it('the plan of the person asked comes with the figures', async () => {
+    db.allocationTarget.findMany.mockResolvedValue([
+      { assetClass: 'FIXED_INCOME', percent: dec(55) },
+      { assetClass: 'REAL_ESTATE_FUND', percent: dec(45) },
+    ]);
+    const p = await loadPortfolio({ householdId: HH, ownerUserId: ANA, asOf: ASOF });
+    expect(db.allocationTarget.findMany.mock.calls[0]![0].where).toEqual({ householdId: HH, ownerUserId: ANA });
+    expect(p.hasPlan).toBe(true);
+    expect(p.groups.find((g) => g.group === 'FIXED_INCOME')!.plannedPct).toBe(55);
+  });
+
+  it('the whole household has no plan of its own', async () => {
+    const p = await loadPortfolio({ householdId: HH, asOf: ASOF });
+    expect(p.hasPlan).toBe(false);
+    expect(db.allocationTarget.findMany).not.toHaveBeenCalled();
   });
 });
 
