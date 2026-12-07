@@ -1397,6 +1397,37 @@ model SectorSuggestionRun {
   @@map("sector_suggestion_runs")
 }
 
+// Carteira L19: a FII traded on the exchange, from the informes of the CVM and the quotes file of the B3 (fii-data.ts),
+// refreshed every week by the server. Public data, not of any household.
+model FiiFund {
+  ticker                String    @id @db.VarChar(12)
+  cnpj                  String    @db.VarChar(20)
+  isin                  String    @db.VarChar(12)
+  startDate             DateTime? @map("start_date") @db.Date
+  quarterEnd            DateTime? @map("quarter_end") @db.Date
+  topPropertyRevenuePct Decimal?  @map("top_property_revenue_pct") @db.Decimal(9, 4)
+  liquidityMonth        String?   @map("liquidity_month") @db.VarChar(7)
+  avgDailyLiquidity     Decimal?  @map("avg_daily_liquidity") @db.Decimal(20, 2)
+  updatedAt             DateTime  @default(now()) @map("updated_at")
+
+  @@map("fii_funds")
+}
+
+// Carteira L19: one informe mensal of a FII (blank fields stay null; fractions as the CVM files them).
+model FiiMonthly {
+  ticker        String   @db.VarChar(12)
+  month         String   @db.VarChar(7)
+  netWorth      Decimal? @map("net_worth") @db.Decimal(20, 2)
+  holders       Int?
+  navPerShare   Decimal? @map("nav_per_share") @db.Decimal(20, 8)
+  dividendYield Decimal? @map("dividend_yield") @db.Decimal(14, 10)
+  equityReturn  Decimal? @map("equity_return") @db.Decimal(14, 10)
+  updatedAt     DateTime @default(now()) @map("updated_at")
+
+  @@id([ticker, month])
+  @@map("fii_monthly")
+}
+
 // The allocation plan of one person of a household (carteira L4): the share of the portfolio wanted in each asset class,
 // adding up to 100 (checked by the service). OTHER is never planned. A plan, not a recommendation.
 model AllocationTarget {
@@ -1424,6 +1455,10 @@ model RatingQuestion {
   assetClass  InvestmentAssetClass @map("asset_class")
   text        String               @db.VarChar(200)
   sortOrder   Int                  @map("sort_order")
+  // Carteira L19: optional rule answering the question from public data (fii-data.ts); null = manual.
+  ruleIndicator String?  @map("rule_indicator") @db.VarChar(32)
+  ruleOp        String?  @map("rule_op") @db.VarChar(2)
+  ruleLimit     Decimal? @map("rule_limit") @db.Decimal(20, 6)
   createdAt   DateTime             @default(now()) @map("created_at")
   updatedAt   DateTime             @updatedAt @map("updated_at")
 
@@ -1441,6 +1476,8 @@ model RatingAnswer {
   questionId String   @map("question_id") @db.Uuid
   positionId String   @map("position_id") @db.Uuid
   yes        Boolean
+  // Carteira L19: the informe the automatic answer had when the user changed it; the change lasts until the next one.
+  autoRef    String?  @map("auto_ref") @db.VarChar(10)
   updatedAt  DateTime @updatedAt @map("updated_at")
 
   question RatingQuestion     @relation(fields: [questionId], references: [id], onDelete: Cascade)
