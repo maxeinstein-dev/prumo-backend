@@ -390,6 +390,35 @@ describe.skipIf(!adminUrl)('invoice payment, undo and delete on a real database'
       for (const m of ['2026-10', '2026-11', '2026-12']) expect(await statement(cardId, m)).toMatchObject({ remainingToPay: 0, isPaid: true });
     });
 
+    async function payExplicit(cardId: string, month: string, amount: number) {
+      const invoice = await import('./credit-card-invoice.service.js');
+      const result = await invoice.payCreditCardInvoice({ accountId: cardId, householdId, sourceAccountId: sourceId, month, amount, paymentDate: utc(2026, 11, 20) } as never);
+      return result.paymentTransaction.id;
+    }
+
+    it('a payment tied to December that covers the three invoices leaves all of them paid', async () => {
+      const { cardId } = await newCard('Cartao Pagamento Antigo Tudo', THREE);
+
+      await payExplicit(cardId, '2026-12', 1979.7);
+
+      for (const m of ['2026-10', '2026-11', '2026-12']) expect(await statement(cardId, m), m).toMatchObject({ remainingToPay: 0, isPaid: true, previousOpenAmount: 0 });
+      expect(await sumRemaining(cardId)).toBe(0);
+      expect(await debt(cardId)).toBe(0);
+    });
+
+    it('the part of a December payment above December pays the oldest open invoices first', async () => {
+      const { cardId } = await newCard('Cartao Pagamento Antigo Parte', THREE);
+
+      await payExplicit(cardId, '2026-12', 1500);
+
+      expect(await statement(cardId, '2026-10')).toMatchObject({ remainingToPay: 0, isPaid: true });
+      expect(await statement(cardId, '2026-11')).toMatchObject({ remainingToPay: 47970, isPaid: false });
+      expect(await statement(cardId, '2026-12')).toMatchObject({ remainingToPay: 0, isPaid: true, previousOpenAmount: 47970 });
+      expect(await sumRemaining(cardId)).toBe(await debt(cardId));
+      // the statement of an earlier invoice still says what the card owes up to it
+      expect(await statement(cardId, '2026-11')).toMatchObject({ previousOpenAmount: 0 });
+    });
+
     it('a debt the card had before its first purchase stays as the previous open amount and is paid by paying more on the invoice', async () => {
       const card = await prisma.account.create({
         data: { householdId, name: 'Cartao Divida Inicial', type: 'CREDIT', closingDay: 5, dueDay: 12, creditLimit: 5000, totalLimit: 5000, availableLimit: 4000, balance: 1000, totalBalance: 1000, availableBalance: 1000 },
