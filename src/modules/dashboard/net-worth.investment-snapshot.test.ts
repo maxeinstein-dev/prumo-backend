@@ -108,6 +108,20 @@ describe('net worth and the daily picture of an investment account', () => {
     expect(db.accountValuation.upsert).toHaveBeenCalledTimes(1); // only the row of the day was written
   });
 
+  it('before the picture of the day is recorded, the current month already shows the positions, not an old typed value', async () => {
+    const w = await worth();
+    expect(investmentLine(w, BRK).amount).toBe(1634.49);
+    expect(w.months[w.months.length - 1]!.investments).toBe(1634.49 + 300);
+    // reading never writes the picture
+    expect(db.accountValuation.upsert).not.toHaveBeenCalled();
+  });
+
+  it('an account with positions and no value ever recorded is not zero (carteira L6)', async () => {
+    store.valuations = store.valuations.filter((v) => v.accountId !== BRK);
+    const w = await worth();
+    expect(investmentLine(w, BRK).amount).toBe(1634.49);
+  });
+
   it('an investment account with no position keeps its typed value: the picture never touches it', async () => {
     await recordAccountSnapshots(TODAY);
     const w = await worth();
