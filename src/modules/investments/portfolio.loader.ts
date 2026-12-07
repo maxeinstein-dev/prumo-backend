@@ -6,6 +6,7 @@ import { loadMarketData, valuePosition, type ValuablePosition } from './investme
 import { planOf } from './allocation.js';
 import { ownersOf, resolveOwner, type OwnerMember } from './portfolio-owner.js';
 import { buildPortfolio, type Portfolio, type PortfolioPositionInput } from './portfolio.js';
+import type { TaxRate } from './portfolio-tax.js';
 
 /**
  * Database side of the portfolio (carteira L2): every active INVESTMENT account of a household together, or one of
@@ -50,6 +51,32 @@ interface MovementRow {
 const cents = (d: DecimalLike): number => Math.round(d.toNumber() * 100);
 const dayOf = (d: Date): string => d.toISOString().slice(0, 10);
 const todayDay = (): string => new Date().toISOString().slice(0, 10);
+
+interface TaxRateRow {
+  rule: TaxRate['rule'];
+  product: string | null;
+  minDays: number | null;
+  maxDays: number | null;
+  ratePct: DecimalLike;
+  monthlyExemption: DecimalLike | null;
+  validFrom: Date;
+  validTo: Date | null;
+}
+
+/** Every row of the dated tax table (carteira L15): a few dozen, global, read whole. */
+export async function readTaxRates(): Promise<TaxRate[]> {
+  const rows = (await prisma.investmentTaxRate.findMany({ orderBy: [{ rule: 'asc' }, { validFrom: 'asc' }] })) as unknown as TaxRateRow[];
+  return rows.map((r) => ({
+    rule: r.rule,
+    product: r.product,
+    minDays: r.minDays,
+    maxDays: r.maxDays,
+    ratePct: r.ratePct.toNumber(),
+    monthlyExemptionCents: r.monthlyExemption === null ? null : cents(r.monthlyExemption),
+    validFrom: dayOf(r.validFrom),
+    validTo: r.validTo === null ? null : dayOf(r.validTo),
+  }));
+}
 
 export type PortfolioOfOwner = Portfolio & {
   /** Who owns at least one active investment account of the household: what the selector lists. */
@@ -135,6 +162,7 @@ export async function loadPortfolio(opts: PortfolioScope & { asOf?: string }): P
   if (accounts.length === 0) return { ...buildPortfolio({ asOf, cashCents: 0, positions: [], plan }), owners, ownerUserId };
   const accountOf = new Map(accounts.map((a) => [a.id, a]));
   const market = await loadMarketData(positions, asOf);
+  const taxRates = await readTaxRates();
   const inputs: PortfolioPositionInput[] = positions.map((p) => {
       const own = byPosition.get(p.id) ?? [];
       const valuation = valuePosition(p, own, market, asOf);
@@ -157,5 +185,5 @@ export async function loadPortfolio(opts: PortfolioScope & { asOf?: string }): P
         valuation,
       };
     });
-  return { ...buildPortfolio({ asOf, cashCents, positions: inputs, plan }), owners, ownerUserId };
+  return { ...buildPortfolio({ asOf, cashCents, positions: inputs, plan, taxRates }), owners, ownerUserId };
 }

@@ -1331,6 +1331,33 @@ model InvestmentPosition {
   @@map("investment_positions")
 }
 
+// The dated tax rates of the investments (carteira L15): IR of fixed income by days held, IOF of the first 29 days, and
+// the rates of the sale of FII quotas and of stocks. A change of law is a new row with its own validFrom; the code never
+// holds a rate. Global (no household): the law is the same for everyone. Read by portfolio.loader.ts.
+model InvestmentTaxRate {
+  id               String            @id @default(uuid()) @db.Uuid
+  rule             InvestmentTaxRule
+  product          String?           @db.VarChar(10) // LCA, LCI, CRA, CRI: a product row wins over the general ones
+  minDays          Int?              @map("min_days")
+  maxDays          Int?              @map("max_days")
+  ratePct          Decimal           @map("rate_pct") @db.Decimal(7, 4)
+  monthlyExemption Decimal?          @map("monthly_exemption") @db.Decimal(15, 2)
+  validFrom        DateTime          @map("valid_from") @db.Date
+  validTo          DateTime?         @map("valid_to") @db.Date
+  note             String
+  createdAt        DateTime          @default(now()) @map("created_at")
+
+  @@index([rule, validFrom])
+  @@map("investment_tax_rates")
+}
+
+enum InvestmentTaxRule {
+  IR_FIXED_INCOME
+  IOF
+  FII_SALE
+  STOCK_SALE
+}
+
 // The allocation plan of one person of a household (carteira L4): the share of the portfolio wanted in each asset class,
 // adding up to 100 (checked by the service). OTHER is never planned. A plan, not a recommendation.
 model AllocationTarget {
