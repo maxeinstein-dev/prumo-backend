@@ -101,6 +101,21 @@ export function fiiSuggestionsFromCvm(geralCsv: string, ativoPassivoCsv: string)
   return out;
 }
 
+/** The latest month in the general file of the CVM ('YYYY-MM-DD'): the date of the data a refresh brought. */
+export function cvmDataDate(geralCsv: string): string | null {
+  const lines = geralCsv.split(/\r?\n/).filter((l) => l.trim() !== '');
+  const column = (lines.shift() ?? '').split(';').indexOf('Data_Referencia');
+  if (column < 0) return null;
+  const refs = lines.map((l) => l.split(';')[column] ?? '').filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+  return refs.length ? refs.reduce((a, b) => (b > a ? b : a)) : null;
+}
+
+/** The date in the name of the sheet the B3 publishes ("Relatório_Geral_05_09_2025 ..."), as 'YYYY-MM-DD'. */
+export function b3FileDate(name: string): string | null {
+  const m = /(\d{2})_(\d{2})_(\d{4})/.exec(name);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : null;
+}
+
 /** The sheet of the B3: sector in column B (written once, on the first company of the sector), code in column F. */
 export function stockSuggestionsFromB3(grid: Grid): Record<string, string> {
   const out: Record<string, string> = {};

@@ -34,6 +34,7 @@ import { loadOfferComparison } from './fixed-income-rates.loader.js';
 import { saveManualQuote } from './manual-quote.js';
 import { loadContribution } from './contribution.loader.js';
 import * as ratings from './ratings.service.js';
+import { sectorSuggestionsStatus } from './sector-suggestions.loader.js';
 
 const dataObject = {
   type: 'object',
@@ -56,6 +57,11 @@ export async function investmentRoutes(app: FastifyInstance) {
    * GET /investments/portfolio?householdId=&accountId=&owner= : the active investment accounts of one person of the
    * household (who asks, by default; `owner` = a member's user id, or `all`), together or one of them: value, cost, profit, income, return and the share of each class and position. Money in cents.
    */
+  /** GET /investments/sector-suggestions/status : where the suggested sectors came from (L17c), to check from outside. */
+  app.get('/sector-suggestions/status', {
+    schema: { description: 'Per kind (FII, STOCK): rows of the suggested sectors, last update, last refresh and last successful one (source, backup or not, date of the data, warnings)', tags, security, response: { 200: dataObject } },
+  }, async (_request, reply) => reply.send({ success: true, data: await sectorSuggestionsStatus() }));
+
   app.get('/portfolio', {
     schema: { description: 'The investment portfolio of the household: totals, classes grouped in fixed and variable income, and each open position with its figures and shares (cents and one-decimal percentages)', tags, security, response: { 200: dataObject } },
   }, async (request, reply) => {

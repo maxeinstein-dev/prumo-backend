@@ -2,6 +2,8 @@ import { prisma } from '../../shared/db/prisma.js';
 import { readWorkbookSheets } from '../../shared/xlsx/workbook.js';
 import { openZip, type ZipArchive } from '../../shared/xlsx/zip.js';
 import {
+  b3FileDate,
+  cvmDataDate,
   fiiSuggestionsFromCvm,
   SOURCE_OF,
   stockSuggestionsFromB3,
@@ -37,7 +39,7 @@ const cvmUrl = (year: number): string => `https://dados.cvm.gov.br/dados/FII/DOC
 const B3_LIVE_URL = `https://sistemaswebb3-listados.b3.com.br/listedCompaniesProxy/CompanyCall/GetDownloadIndustryClassification/${Buffer.from(JSON.stringify({ language: 'pt-br' })).toString('base64')}`;
 const B3_BACKUP_URL = 'https://www.b3.com.br/data/files/57/E6/AA/A1/68C7781064456178AC094EA8/ClassifSetorial.zip';
 
-type Db = Pick<typeof prisma, 'sectorSuggestion' | '$transaction'>;
+type Db = Pick<typeof prisma, 'sectorSuggestion' | 'sectorSuggestionRun' | '$transaction'>;
 type FetchLike = (url: string, init?: { signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer> }>;
 
 export interface RefreshResult {
@@ -48,6 +50,8 @@ export interface RefreshResult {
   stocks: number;
   /** Which source answered each kind, or null when none did. */
   sources: { fii: string | null; stocks: string | null };
+  /** The stocks came from the backup file of the B3 (older), not from the live sheet. */
+  fallback: boolean;
   warnings: string[];
 }
 
@@ -65,7 +69,7 @@ async function download(fetchFn: FetchLike, url: string): Promise<Buffer | numbe
   }
 }
 
-async function readCvm(fetchFn: FetchLike, today: string): Promise<{ table: Record<string, string>; source: string }> {
+async function readCvm(fetchFn: FetchLike, today: string): Promise<Read> {
   const year = Number(today.slice(0, 4));
   // In January the file of the new year may not exist yet: the one of the year before is the latest.
   for (const y of [year, year - 1]) {
@@ -80,37 +84,52 @@ async function readCvm(fetchFn: FetchLike, today: string): Promise<{ table: Reco
       if (!part) throw new Error(`file without ${name}`);
       return new TextDecoder('latin1').decode(part);
     };
-    return { table: fiiSuggestionsFromCvm(text(`inf_mensal_fii_geral_${y}.csv`), text(`inf_mensal_fii_ativo_passivo_${y}.csv`)), source: `CVM ${y}` };
+    const geral = text(`inf_mensal_fii_geral_${y}.csv`);
+    return { table: fiiSuggestionsFromCvm(geral, text(`inf_mensal_fii_ativo_passivo_${y}.csv`)), source: `CVM ${y}`, dataDate: cvmDataDate(geral), fallback: false, official: true };
   }
   throw new Error('no informe mensal for this year or the one before');
 }
 
 /** The sheet of the B3, whether the answer is the .xlsx itself (live) or a zip holding one (backup file). */
-async function b3Sheet(fetchFn: FetchLike, url: string): Promise<Record<string, string>> {
+async function b3Sheet(fetchFn: FetchLike, url: string): Promise<{ table: Record<string, string>; fileDate: string | null }> {
   const body = await download(fetchFn, url);
   if (typeof body === 'number') throw new Error(`HTTP ${body}`);
   const zip: ZipArchive = openZip(body, ZIP_LIMITS);
   const names = zip.names();
   let xlsx = body;
+  let fileDate: string | null = null;
   if (!names.some((n) => n.toLowerCase() === 'xl/workbook.xml')) {
     const inner = names.find((n) => n.toLowerCase().endsWith('.xlsx'));
     const part = inner ? zip.read(inner) : null;
     if (!part) throw new Error('no workbook in the answer');
     xlsx = part;
+    fileDate = b3FileDate(inner!);
   }
   const [sheet] = await readWorkbookSheets(xlsx);
   const table = sheet ? stockSuggestionsFromB3(sheet.grid) : {};
   if (Object.keys(table).length === 0) throw new Error('empty sheet');
-  return table;
+  return { table, fileDate };
 }
 
-async function readB3(fetchFn: FetchLike, warnings: string[]): Promise<{ table: Record<string, string>; source: string }> {
+interface Read {
+  table: Record<string, string>;
+  source: string;
+  /** 'YYYY-MM-DD' of the data: latest month of the CVM, the day of the live sheet, the date of the backup file. */
+  dataDate: string | null;
+  fallback: boolean;
+  /** The source has an official, documented API (the open data portal of the CVM); the B3 has none for this. */
+  official: boolean;
+}
+
+async function readB3(fetchFn: FetchLike, warnings: string[], today: string): Promise<Read> {
   try {
-    return { table: await b3Sheet(fetchFn, B3_LIVE_URL), source: 'B3 (ao vivo)' };
+    const live = await b3Sheet(fetchFn, B3_LIVE_URL);
+    return { table: live.table, source: 'B3 (ao vivo)', dataDate: today, fallback: false, official: false };
   } catch (e) {
     warnings.push(`B3 ao vivo: ${messageOf(e)}; usando o arquivo de reserva`);
   }
-  return { table: await b3Sheet(fetchFn, process.env.B3_SECTOR_URL || B3_BACKUP_URL), source: 'B3 (arquivo de reserva)' };
+  const backup = await b3Sheet(fetchFn, process.env.B3_SECTOR_URL || B3_BACKUP_URL);
+  return { table: backup.table, source: 'B3 (arquivo de reserva)', dataDate: backup.fileDate, fallback: true, official: false };
 }
 
 /** Replaces the rows of one kind in one transaction. */
@@ -124,40 +143,80 @@ export async function refreshSectorSuggestions(opts: { fetch?: typeof fetch; db?
   const fetchFn = (opts.fetch ?? fetch) as unknown as FetchLike;
   const db = opts.db ?? prisma;
   const today = (opts.today ?? (() => new Date().toISOString().slice(0, 10)))();
-  const warnings: string[] = [];
-  const result: RefreshResult = { ok: false, fii: 0, stocks: 0, sources: { fii: null, stocks: null }, warnings };
+  const fiiWarnings: string[] = [];
+  const stockWarnings: string[] = [];
+  const result: RefreshResult = { ok: false, fii: 0, stocks: 0, sources: { fii: null, stocks: null }, fallback: false, warnings: [] };
 
   const [cvm, b3] = await Promise.all([
     readCvm(fetchFn, today).catch((e: unknown) => {
-      warnings.push(`CVM: ${messageOf(e)}`);
+      fiiWarnings.push(`CVM: ${messageOf(e)}`);
       return null;
     }),
-    readB3(fetchFn, warnings).catch((e: unknown) => {
-      warnings.push(`B3 arquivo de reserva: ${messageOf(e)}`);
+    readB3(fetchFn, stockWarnings, today).catch((e: unknown) => {
+      stockWarnings.push(`B3 arquivo de reserva: ${messageOf(e)}`);
       return null;
     }),
   ]);
 
-  if (cvm && Object.keys(cvm.table).length > 0) {
+  const apply = async (kind: Kind, read: Read | null, warnings: string[]): Promise<number> => {
+    let rows = 0;
+    let ok = false;
+    if (read && Object.keys(read.table).length > 0) {
+      try {
+        rows = await replaceKind(db, kind, read.table);
+        ok = true;
+      } catch (e) {
+        warnings.push(`database: ${messageOf(e)}`);
+      }
+    } else if (read) warnings.push('nothing came out of the file');
     try {
-      result.fii = await replaceKind(db, 'FII', cvm.table);
-      result.sources.fii = cvm.source;
+      await db.sectorSuggestionRun.create({
+        data: {
+          kind,
+          ok,
+          source: ok ? read!.source : null,
+          fallback: ok ? read!.fallback : false,
+          official: ok ? read!.official : false,
+          rows,
+          dataDate: ok && read!.dataDate ? new Date(`${read!.dataDate}T00:00:00Z`) : null,
+          warnings: warnings.join('; '),
+        },
+      });
     } catch (e) {
-      warnings.push(`database (FIIs): ${messageOf(e)}`);
+      warnings.push(`history not written: ${messageOf(e)}`);
     }
-  } else if (cvm) warnings.push('CVM: no fund came out of the file');
+    return ok ? rows : -1;
+  };
 
-  if (b3) {
-    try {
-      result.stocks = await replaceKind(db, 'STOCK', b3.table);
-      result.sources.stocks = b3.source;
-    } catch (e) {
-      warnings.push(`database (stocks): ${messageOf(e)}`);
-    }
+  const fiiRows = await apply('FII', cvm, fiiWarnings);
+  if (fiiRows >= 0) {
+    result.fii = fiiRows;
+    result.sources.fii = cvm!.source;
   }
-
+  const stockRows = await apply('STOCK', b3, stockWarnings);
+  if (stockRows >= 0) {
+    result.stocks = stockRows;
+    result.sources.stocks = b3!.source;
+    result.fallback = b3!.fallback;
+  }
+  result.warnings = [...fiiWarnings, ...stockWarnings];
   result.ok = result.sources.fii !== null || result.sources.stocks !== null;
   return result;
+}
+
+/** For each kind: how many rows, when they were written, the last refresh and the last one that worked. */
+export async function sectorSuggestionsStatus(db: Db = prisma) {
+  const out: Record<Kind, { rows: number; updatedAt: Date | null; lastRun: unknown; lastOk: unknown }> = {} as never;
+  for (const kind of KINDS) {
+    const stats = (await db.sectorSuggestion.aggregate({ where: { kind }, _count: { _all: true }, _max: { updatedAt: true } })) as {
+      _count: { _all: number };
+      _max: { updatedAt: Date | null };
+    };
+    const lastRun = await db.sectorSuggestionRun.findFirst({ where: { kind }, orderBy: { ranAt: 'desc' } });
+    const lastOk = await db.sectorSuggestionRun.findFirst({ where: { kind, ok: true }, orderBy: { ranAt: 'desc' } });
+    out[kind] = { rows: stats._count._all, updatedAt: stats._max.updatedAt, lastRun, lastOk };
+  }
+  return out;
 }
 
 /** The suggestion for an asset, or null (fixed income, no ticker, not in the table). */
@@ -199,6 +258,7 @@ export async function startSectorSuggestions(opts: {
 }): Promise<void> {
   const refresh = opts.refresh ?? (() => refreshSectorSuggestions());
   const log = opts.log ?? ((m: string) => console.log(m));
+  const warn = opts.log ?? ((m: string) => console.warn(m));
   const db = opts.db ?? prisma;
   const now = opts.now ?? Date.now;
   const check = async (): Promise<void> => {
@@ -210,6 +270,8 @@ export async function startSectorSuggestions(opts: {
         `[sectors] ${stale.join(' and ')} stale: FIIs ${r.sources.fii ? `${r.fii} from ${r.sources.fii}` : 'kept'}, ` +
           `stocks ${r.sources.stocks ? `${r.stocks} from ${r.sources.stocks}` : 'kept'}${r.warnings.length ? ` (${r.warnings.join('; ')})` : ''}`,
       );
+      if (r.fallback) warn('[sectors] ATENÇÃO: os setores das ações vieram do arquivo de reserva da B3 (mais antigo); a planilha ao vivo falhou. Ver sector_suggestion_runs.');
+      if (!r.sources.fii || !r.sources.stocks) warn(`[sectors] ATENÇÃO: ${!r.sources.fii ? 'FIIs' : 'ações'} não atualizados; a tabela manteve os dados anteriores.`);
     } catch (e) {
       log(`[sectors] check failed: ${messageOf(e)}`);
     }
