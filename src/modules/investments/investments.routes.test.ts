@@ -9,6 +9,7 @@ import * as service from './investments.service.js';
 import { loadPortfolio } from './portfolio.loader.js';
 import { loadPortfolioEvolution } from './portfolio-evolution.loader.js';
 import { getAllocation, replaceAllocation } from './allocation.js';
+import { saveManualQuote } from './manual-quote.js';
 
 vi.mock('../../shared/middleware/auth.middleware.js', () => ({
   authMiddleware: () => async () => undefined,
@@ -34,6 +35,7 @@ vi.mock('./investments.service.js', () => ({
 vi.mock('./portfolio.loader.js', () => ({ loadPortfolio: vi.fn() }));
 vi.mock('./portfolio-evolution.loader.js', () => ({ loadPortfolioEvolution: vi.fn() }));
 vi.mock('./allocation.js', () => ({ getAllocation: vi.fn(), replaceAllocation: vi.fn() }));
+vi.mock('./manual-quote.js', () => ({ saveManualQuote: vi.fn() }));
 
 // Invented data only.
 const HH = '44444444-4444-4444-8444-444444444444';
@@ -238,6 +240,7 @@ describe('writing needs the editor role of the household that owns the account o
     ['PATCH', `/investments/positions/${POS}`, { name: 'Outro nome' }],
     ['POST', `/investments/positions/${POS}/movements`, { type: 'INCOME', date: '2026-02-10', amount: 5 }],
     ['DELETE', `/investments/positions/${POS}/movements/${MOV}`, undefined],
+    ['POST', `/investments/positions/${POS}/quote`, { date: '2026-02-10', close: 10 }],
   ])('%s %s: a viewer gets 403 and nothing is written', async (method, url, payload) => {
     vi.mocked(requireEditor).mockRejectedValueOnce(new ForbiddenError('no'));
     const res = await app.inject({ method: method as 'POST', url, payload: payload as object });
@@ -246,6 +249,7 @@ describe('writing needs the editor role of the household that owns the account o
     expect(service.updatePosition).not.toHaveBeenCalled();
     expect(service.createMovement).not.toHaveBeenCalled();
     expect(service.deleteMovement).not.toHaveBeenCalled();
+    expect(saveManualQuote).not.toHaveBeenCalled();
   });
 
   it('creating answers 201 and upper-cases the ticker', async () => {
@@ -294,5 +298,40 @@ describe('validation (strict): nothing reaches the service', () => {
     expect(b.statusCode).toBe(400);
     expect(service.createPosition).not.toHaveBeenCalled();
     expect(service.updatePosition).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /investments/positions/:positionId/quote (carteira L8)', () => {
+  const post = (payload: unknown) => app.inject({ method: 'POST', url: `/investments/positions/${POS}/quote`, payload: payload as object });
+  beforeEach(() => {
+    vi.mocked(saveManualQuote).mockResolvedValue({ ticker: 'TEST11', date: '2026-02-10', close: 10.5, source: 'manual' } as never);
+  });
+
+  it('an editor of the household of the position saves the typed close', async () => {
+    const res = await post({ date: '2026-02-10', close: '10.5' });
+    expect(res.statusCode).toBe(200);
+    expect(requireEditor).toHaveBeenCalledWith(expect.anything(), 'hh-1');
+    expect(saveManualQuote).toHaveBeenCalledWith(expect.objectContaining({ id: POS }), { date: '2026-02-10', close: 10.5 });
+    expect(res.json()).toEqual({ success: true, data: { ticker: 'TEST11', date: '2026-02-10', close: 10.5, source: 'manual' } });
+  });
+
+  it('accepts six decimal places', async () => {
+    const res = await post({ date: '2026-02-10', close: 0.123456 });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it.each([
+    ['future date', { date: '2999-01-01', close: 10 }],
+    ['impossible date', { date: '2026-02-30', close: 10 }],
+    ['zero close', { date: '2026-02-10', close: 0 }],
+    ['negative close', { date: '2026-02-10', close: -1 }],
+    ['null close', { date: '2026-02-10', close: null }],
+    ['seven decimal places', { date: '2026-02-10', close: 0.1234567 }],
+    ['no date', { close: 10 }],
+    ['unknown field', { date: '2026-02-10', close: 10, source: 'brapi' }],
+  ])('rejects %s and saves nothing', async (_label, payload) => {
+    const res = await post(payload);
+    expect(res.statusCode).toBe(400);
+    expect(saveManualQuote).not.toHaveBeenCalled();
   });
 });

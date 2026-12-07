@@ -1,14 +1,48 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// No `delete`, `deleteMany` or `update` on the market tables: a failed fetch can never erase what is stored.
+// No `delete` or `deleteMany` on the market tables: a failed fetch can never erase what is stored. The quotes live in a
+// small in-memory table (key ticker + day) so the tests read what ends up stored, not which call wrote it.
+type Row = { ticker: string; date: Date; close: { toString(): string }; source: string };
+const quoteTable = vi.hoisted(() => new Map<string, Row>());
 const db = vi.hoisted(() => {
+  const key = (ticker: string, date: Date) => `${ticker}|${date.toISOString().slice(0, 10)}`;
+  const matches = (r: Row, where: any) =>
+    r.ticker === where.ticker && r.date.getTime() === where.date.getTime() && (where.source?.not === undefined || r.source !== where.source.not);
   const d: Record<string, any> = {
     investmentPosition: { findMany: vi.fn() },
-    assetQuote: { upsert: vi.fn(), groupBy: vi.fn() },
+    assetQuote: {
+      groupBy: vi.fn(),
+      upsert: vi.fn(async ({ where, create, update }: any) => {
+        const k = key(where.ticker_date.ticker, where.ticker_date.date);
+        const row = quoteTable.has(k) ? { ...quoteTable.get(k)!, ...update } : { source: 'brapi', ...create };
+        quoteTable.set(k, row);
+        return row;
+      }),
+      updateMany: vi.fn(async ({ where, data }: any) => {
+        let count = 0;
+        for (const [k, r] of quoteTable) if (matches(r, where)) { quoteTable.set(k, { ...r, ...data }); count += 1; }
+        return { count };
+      }),
+      createMany: vi.fn(async ({ data, skipDuplicates }: any) => {
+        let count = 0;
+        for (const row of data) {
+          const k = key(row.ticker, row.date);
+          if (quoteTable.has(k)) { if (skipDuplicates) continue; throw new Error('unique violation'); }
+          quoteTable.set(k, { source: 'brapi', ...row });
+          count += 1;
+        }
+        return { count };
+      }),
+    },
     indexRate: { aggregate: vi.fn(), createMany: vi.fn() },
   };
   return d;
 });
+const stored = (ticker: string, dayStr: string) => {
+  const r = quoteTable.get(`${ticker}|${dayStr}`);
+  return r ? { close: r.close.toString(), source: r.source } : undefined;
+};
+const writes = () => db.assetQuote.upsert.mock.calls.length + db.assetQuote.updateMany.mock.calls.length + db.assetQuote.createMany.mock.calls.length;
 vi.mock('../../shared/db/prisma.js', () => ({ prisma: db }));
 
 const snapshots = vi.hoisted(() => ({ recordAccountSnapshots: vi.fn() }));
@@ -31,8 +65,8 @@ const run = () => runInvestmentRefresh({ brapi: brapi as unknown as BrapiClient,
 
 beforeEach(() => {
   vi.clearAllMocks();
+  quoteTable.clear();
   db.investmentPosition.findMany.mockResolvedValue([stock('TEST11'), stock('ABCD3'), stock('TEST11'), fixed('CDI')]);
-  db.assetQuote.upsert.mockResolvedValue({});
   db.assetQuote.groupBy.mockResolvedValue([{ ticker: 'TEST11', _max: { date: day('2026-11-25') } }, { ticker: 'ABCD3', _max: { date: day('2026-11-25') } }]);
   db.indexRate.aggregate.mockResolvedValue({ _min: { date: null }, _max: { date: null } });
   db.indexRate.createMany.mockResolvedValue({ count: 0 });
@@ -49,14 +83,34 @@ describe('runInvestmentRefresh', () => {
     expect(db.investmentPosition.findMany.mock.calls[0]![0].where).toEqual({ closedAt: null });
   });
 
-  it('saves each close once per ticker and day (upsert) with its source', async () => {
+  it('saves each close once per ticker and day with its source', async () => {
     const r = await run();
-    expect(db.assetQuote.upsert).toHaveBeenCalledTimes(2);
-    const first = db.assetQuote.upsert.mock.calls[0]![0];
-    expect(first.where).toEqual({ ticker_date: { ticker: 'TEST11', date: day('2026-11-25') } });
-    expect(first.create).toMatchObject({ ticker: 'TEST11', source: 'brapi' });
-    expect(first.create.close.toString()).toBe('10.5');
+    expect(stored('TEST11', '2026-11-25')).toEqual({ close: '10.5', source: 'brapi' });
+    expect(stored('ABCD3', '2026-11-25')).toEqual({ close: '20', source: 'brapi' });
+    expect(quoteTable.size).toBe(2);
     expect(r.quotesSaved).toBe(2);
+  });
+
+  it('a close of brapi stored earlier on the same day is brought up to date', async () => {
+    await db.assetQuote.createMany({ data: [{ ticker: 'TEST11', date: day('2026-11-25'), close: 9, source: 'brapi' }] });
+    const r = await run();
+    expect(stored('TEST11', '2026-11-25')).toEqual({ close: '10.5', source: 'brapi' });
+    expect(r.quotesSaved).toBe(2);
+  });
+
+  it('a close the user typed for the same day is neither deleted nor overwritten (carteira L8)', async () => {
+    await db.assetQuote.createMany({ data: [{ ticker: 'TEST11', date: day('2026-11-25'), close: 11.25, source: 'manual' }] });
+    const r = await run();
+    expect(stored('TEST11', '2026-11-25')).toEqual({ close: '11.25', source: 'manual' });
+    expect(stored('ABCD3', '2026-11-25')).toEqual({ close: '20', source: 'brapi' });
+    expect(r.quotesSaved).toBe(1);
+  });
+
+  it('a close the user typed for an earlier day stays, and the newer brapi close is added beside it', async () => {
+    await db.assetQuote.createMany({ data: [{ ticker: 'TEST11', date: day('2026-11-20'), close: 11.25, source: 'manual' }] });
+    await run();
+    expect(stored('TEST11', '2026-11-20')).toEqual({ close: '11.25', source: 'manual' });
+    expect(stored('TEST11', '2026-11-25')).toEqual({ close: '10.5', source: 'brapi' });
   });
 
   it('the first run asks the CDI since the oldest date of the positions, up to today', async () => {
@@ -112,7 +166,7 @@ describe('runInvestmentRefresh', () => {
     brapi.fetchQuotes.mockResolvedValue({ quotes: [], warnings: ['brapi unavailable (timeout): quotes not updated'] });
     const r = await run();
     expect(r.warnings).toContain('brapi unavailable (timeout): quotes not updated');
-    expect(db.assetQuote.upsert).not.toHaveBeenCalled();
+    expect(writes()).toBe(0);
     expect(snapshots.recordAccountSnapshots).toHaveBeenCalledWith('2026-11-25');
     expect(r.quotesSaved).toBe(0);
   });
@@ -143,12 +197,18 @@ describe('runInvestmentRefresh', () => {
     expect(err).toBeInstanceOf(InvestmentRefreshError);
     expect(err.failedAccountIds).toEqual(['acc-9']);
     expect(err.message).toContain('acc-9');
-    expect(db.assetQuote.upsert).toHaveBeenCalled();
+    expect(quoteTable.size).toBe(2);
   });
 
   it('a database failure while saving is not swallowed', async () => {
-    db.assetQuote.upsert.mockRejectedValue(new Error('db down'));
-    await expect(run()).rejects.toThrow('db down');
+    const writers = ['upsert', 'updateMany', 'createMany'];
+    const kept = writers.map((m) => db.assetQuote[m].getMockImplementation());
+    for (const m of writers) db.assetQuote[m].mockRejectedValue(new Error('db down'));
+    try {
+      await expect(run()).rejects.toThrow('db down');
+    } finally {
+      writers.forEach((m, i) => db.assetQuote[m].mockImplementation(kept[i]));
+    }
   });
 
   it('reports what is still stale in the stored data: the tickers whose fetch failed and that have no recent close', async () => {
