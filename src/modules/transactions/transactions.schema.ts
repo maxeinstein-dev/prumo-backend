@@ -234,6 +234,14 @@ export const createInstallmentPurchaseSchema = z.object({
 export type CreateInstallmentPurchaseInput = z.infer<typeof createInstallmentPurchaseSchema>;
 
 /**
+ * Delete a series of installments: all of them, or from installment number N on
+ */
+export const installmentSeriesParamSchema = z.object({ installmentId: z.string().min(1).max(100) });
+export const deleteInstallmentSeriesQuerySchema = z.object({
+  fromNumber: z.coerce.number().int().min(1).optional(),
+});
+
+/**
  * Batch delete transactions
  */
 export const batchDeleteTransactionsSchema = z.object({

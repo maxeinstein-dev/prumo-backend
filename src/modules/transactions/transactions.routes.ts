@@ -14,6 +14,8 @@ import {
   transactionSummaryQuerySchema,
   batchCreateTransactionsSchema,
   createInstallmentPurchaseSchema,
+  installmentSeriesParamSchema,
+  deleteInstallmentSeriesQuerySchema,
   batchDeleteTransactionsSchema,
   payInvoiceSchema,
   creditCardInvoiceParamsSchema,
@@ -595,6 +597,42 @@ export async function transactionRoutes(app: FastifyInstance) {
       await transactionsService.deleteTransaction(transactionId, existingTransaction.householdId);
 
       return reply.status(204).send();
+    }
+  );
+
+  /**
+   * DELETE /transactions/installments/:installmentId?fromNumber=N
+   * Delete a whole series of installments (or from installment N on) in one database transaction (P31 L4b, EDITOR+)
+   */
+  app.delete<{ Params: { installmentId: string }; Querystring: { fromNumber?: string } }>(
+    '/installments/:installmentId',
+    {
+      schema: {
+        description: 'Delete a series of installments, all or from number N on, atomically (EDITOR+)',
+        tags: ['Transactions'],
+        security: [{ bearerAuth: [] }],
+        params: { type: 'object', required: ['installmentId'], properties: { installmentId: { type: 'string' } } },
+        querystring: { type: 'object', properties: { fromNumber: { type: 'string' } } },
+        response: {
+          200: {
+            type: 'object',
+            properties: {
+              success: { type: 'boolean' },
+              data: { type: 'object', additionalProperties: true },
+            },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { installmentId } = installmentSeriesParamSchema.parse(request.params);
+      const { fromNumber } = deleteInstallmentSeriesQuerySchema.parse(request.query);
+
+      const householdId = await transactionsService.findInstallmentSeriesHousehold(installmentId);
+      await requireEditor(request, householdId);
+
+      const result = await transactionsService.deleteInstallmentSeries(installmentId, householdId, { fromNumber });
+      return reply.status(200).send({ success: true, data: result });
     }
   );
 

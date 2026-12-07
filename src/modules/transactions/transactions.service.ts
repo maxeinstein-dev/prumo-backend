@@ -1339,10 +1339,18 @@ export interface DeleteTransactionOptions {
    * nothing written (used by callers that must recheck something under the same transaction, e.g. shares).
    */
   guard?: (tx: Prisma.TransactionClient) => Promise<void>;
+  /**
+   * Run inside this open database transaction instead of opening one (a caller that deletes several rows as one unit,
+   * e.g. a whole series of installments). Reads go through it too, so the rows already deleted by the caller are gone.
+   */
+  tx?: Prisma.TransactionClient;
 }
 
 export async function deleteTransaction(transactionId: string, householdId: string, options: DeleteTransactionOptions = {}) {
-  const transaction = await prisma.transaction.findFirst({
+  const db = options.tx ?? prisma;
+  // One database transaction: the caller's when it passed one, otherwise a new one
+  const inTransaction = <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> => (options.tx ? fn(options.tx) : prisma.$transaction(fn));
+  const transaction = await db.transaction.findFirst({
     where: { id: transactionId, householdId },
     include: {
       account: {
@@ -1367,9 +1375,9 @@ export async function deleteTransaction(transactionId: string, householdId: stri
   const paymentCardId = isInvoicePayment(transaction) ? invoicePaymentCardId(transaction) : null;
   if (paymentCardId && transaction.accountId && transaction.type !== TransactionType.TRANSFER) {
     // An inactive card too: the payment is taken back the same way, so the card and its limit get the money back
-    const card = await prisma.account.findFirst({ where: { id: paymentCardId, householdId, type: AccountType.CREDIT }, select: { id: true } });
+    const card = await db.account.findFirst({ where: { id: paymentCardId, householdId, type: AccountType.CREDIT }, select: { id: true } });
     if (card) {
-      await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await inTransaction(async (tx: Prisma.TransactionClient) => {
         await options.guard?.(tx);
         await reverseInvoicePayment(tx, transaction, paymentCardId);
       });
@@ -1387,21 +1395,21 @@ export async function deleteTransaction(transactionId: string, householdId: stri
   if (wasPaid) {
     if (transactionType === TransactionType.TRANSFER && transaction.fromAccountId && transaction.toAccountId) {
       // Reverse transfer: move balance back
-      await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await inTransaction(async (tx: Prisma.TransactionClient) => {
         await applyTransfer(tx, transaction.toAccountId!, transaction.fromAccountId!, transaction.amount.toNumber());
         await tx.transaction.delete({ where: { id: transactionId } });
       });
     } else if (transactionType === TransactionType.ALLOCATION && transaction.accountId && transaction.relatedEntityId) {
       // Reverse allocation: move from allocated back to available
       const amount = Math.abs(transaction.amount.toNumber()); // Allocation amount is positive
-      await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await inTransaction(async (tx: Prisma.TransactionClient) => {
         await applyDeallocation(tx, transaction.accountId!, transaction.relatedEntityId!, amount);
         await recalculateCreditCardLimit(tx, transaction.relatedEntityId!);
         await tx.transaction.delete({ where: { id: transactionId } });
       });
     } else if (isSplit && transaction.categoryName) {
       // Split transaction: revert balances for each participant's personal account
-      await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await inTransaction(async (tx: Prisma.TransactionClient) => {
         // Find individual split transactions in personal households
         // They have notes containing "Split da transação {transactionId}"
         const splitNotePattern = `Split da transação ${transactionId}`;
@@ -1457,7 +1465,7 @@ export async function deleteTransaction(transactionId: string, householdId: stri
         isInc,
         transaction.account.type
       );
-      await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await inTransaction(async (tx: Prisma.TransactionClient) => {
         await options.guard?.(tx);
         if (transaction.accountId) {
           await updateBalanceForNormalTransaction(tx, transaction.accountId, reverseChange);
@@ -1469,7 +1477,7 @@ export async function deleteTransaction(transactionId: string, householdId: stri
       });
     } else {
       // Just delete if no account or category
-      await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      await inTransaction(async (tx: Prisma.TransactionClient) => {
         await options.guard?.(tx);
         // Delete TransactionSplit records if they exist
         if (isSplit) {
@@ -1482,7 +1490,7 @@ export async function deleteTransaction(transactionId: string, householdId: stri
     }
   } else {
     // Just delete if it wasn't paid (no balance to revert)
-    await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    await inTransaction(async (tx: Prisma.TransactionClient) => {
       await options.guard?.(tx);
       // Delete TransactionSplit records if they exist
       if (isSplit) {
@@ -1493,6 +1501,36 @@ export async function deleteTransaction(transactionId: string, householdId: stri
       await tx.transaction.delete({ where: { id: transactionId } });
     });
   }
+}
+
+/** The household that owns a series of installments (to authorize the caller before deleting it); 404 when none. */
+export async function findInstallmentSeriesHousehold(installmentId: string): Promise<string> {
+  const row = await prisma.transaction.findFirst({ where: { installmentId }, select: { householdId: true } });
+  if (!row) throw new NotFoundError('Installments');
+  return row.householdId;
+}
+
+/**
+ * Delete a whole series of installments, or from installment number N on, in ONE database transaction (P31 L4b):
+ * each row goes through the same code as the single delete (balance, limit, divisions between people, invoice
+ * payments), so either every row is gone or none is. The card rows are locked first (in id order), like the purchase.
+ * Answers 404 when the household has no such series (or no installment from that number on).
+ */
+export async function deleteInstallmentSeries(installmentId: string, householdId: string, options: { fromNumber?: number } = {}) {
+  return prisma.$transaction(
+    async (tx: Prisma.TransactionClient) => {
+      const rows = await tx.transaction.findMany({
+        where: { householdId, installmentId, ...(options.fromNumber !== undefined ? { installmentNumber: { gte: options.fromNumber } } : {}) },
+        select: { id: true, accountId: true },
+        orderBy: [{ installmentNumber: 'asc' }, { id: 'asc' }],
+      });
+      if (rows.length === 0) throw new NotFoundError('Installments');
+      await lockAccountsInOrder(tx, rows.flatMap((r) => (r.accountId ? [r.accountId] : [])));
+      for (const row of rows) await deleteTransaction(row.id, householdId, { tx });
+      return { installmentId, deletedIds: rows.map((r) => r.id) };
+    },
+    { maxWait: 10_000, timeout: 60_000 },
+  );
 }
 
 /**
