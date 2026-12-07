@@ -11,6 +11,7 @@ import {
   allocationBodySchema,
   allocationQuerySchema,
   portfolioEvolutionQuerySchema,
+  portfolioIncomeQuerySchema,
   portfolioQuerySchema,
   positionParamsSchema,
   updatePositionSchema,
@@ -20,6 +21,7 @@ import { getAllocation, replaceAllocation } from './allocation.js';
 import { ForbiddenError } from '../../shared/errors/index.js';
 import { loadPortfolio } from './portfolio.loader.js';
 import { loadPortfolioEvolution } from './portfolio-evolution.loader.js';
+import { loadPortfolioIncome } from './portfolio-income.loader.js';
 import { saveManualQuote } from './manual-quote.js';
 
 const dataObject = {
@@ -66,6 +68,21 @@ export async function investmentRoutes(app: FastifyInstance) {
     const membership = await requireHouseholdMember(request, householdId);
     const ownerUserId = query.owner === 'all' ? undefined : (query.owner ?? membership.userId);
     const data = await loadPortfolioEvolution({ householdId, accountId: query.accountId, ownerUserId, assetClass: query.class, period: query.period });
+    return reply.send({ success: true, data });
+  });
+
+  /**
+   * GET /investments/portfolio/income?householdId=&accountId=&owner=&class=&period= (carteira L13): income month by month
+   * with who paid, and the map of the last 12 months (one row per asset), of the same scope as /portfolio. Money in cents.
+   */
+  app.get('/portfolio/income', {
+    schema: { description: 'Income of the investment portfolio month by month (with the assets that paid) and the map of the last 12 months, in cents', tags, security, response: { 200: dataObject } },
+  }, async (request, reply) => {
+    const query = portfolioIncomeQuerySchema.parse(request.query ?? {});
+    const householdId = query.householdId ?? (await ensurePersonalHousehold(request));
+    const membership = await requireHouseholdMember(request, householdId);
+    const ownerUserId = query.owner === 'all' ? undefined : (query.owner ?? membership.userId);
+    const data = await loadPortfolioIncome({ householdId, accountId: query.accountId, ownerUserId, assetClass: query.class, period: query.period });
     return reply.send({ success: true, data });
   });
 

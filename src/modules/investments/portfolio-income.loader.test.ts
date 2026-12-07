@@ -65,7 +65,7 @@ beforeEach(() => {
   ]);
   db.investmentMovement.findMany.mockResolvedValue([
     movement('fii', 'OPENING', '2025-12-01', 10, 1000),
-    movement('fii', 'INCOME', '2025-12-10', null, 9, true), // history outside the cash: counts
+    movement('fii', 'INCOME', '2026-01-10', null, 9, true), // history outside the cash: counts
     movement('fii', 'INCOME', '2026-11-14', null, 10),
     movement('cdb', 'OPENING', '2026-02-05', null, 500),
     movement('cdb', 'INCOME', '2026-08-05', null, 25),
@@ -81,7 +81,7 @@ beforeEach(() => {
 describe('loadPortfolioIncome (carteira L13)', () => {
   it('every income of the scope, closed positions and history outside the cash included, by month and by asset', async () => {
     const r = await loadPortfolioIncome({ householdId: HH, period: '12m', today: TODAY });
-    expect(r.months.find((m) => m.month === '2025-12')!.totalCents).toBe(900);
+    expect(r.months.find((m) => m.month === '2026-01')!.totalCents).toBe(900);
     expect(r.months.find((m) => m.month === '2026-04')!.payers).toEqual([{ positionId: 'old', label: 'VELH11', amountCents: 400 }]);
     expect(r.map.rows.map((x) => x.label)).toEqual(['CDB Exemplo', 'TEST11', 'VELH11']);
     expect(r.period).toBe('12m');

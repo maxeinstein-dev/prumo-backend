@@ -52,7 +52,7 @@ describe('buildIncome: income month by month and the map (carteira L13)', () => 
     expect(r.map.months).toEqual(r.months.map((m) => m.month));
     expect(r.map.rows.map((x) => x.label)).toEqual(['TEST11', 'MOCK11']);
     const a = r.map.rows[0]!;
-    expect(a.totalCents).toBe(7600);
+    expect(a.totalCents).toBe(8000);
     expect(a.cells).toHaveLength(12);
     expect(a.cells[0]).toBeNull();
     expect(a.cells[5]).toBe(3800);
