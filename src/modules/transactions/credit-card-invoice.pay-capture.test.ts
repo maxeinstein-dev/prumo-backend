@@ -27,7 +27,7 @@ vi.mock('../../shared/db/prisma.js', () => {
     }),
     updateMany: vi.fn(async () => ({ count: 0 })),
   };
-  Object.assign(tx, { account, transaction });
+  Object.assign(tx, { account, transaction, $queryRaw: async () => [] });
   return { prisma: { account, transaction, recurringTransaction: { findMany: async () => [] }, $transaction: async (cb: (t: unknown) => unknown) => cb(tx) } };
 });
 vi.mock('../../shared/services/balance.service.js', () => ({

@@ -583,7 +583,7 @@ describe('loadCashFlow: invoices', () => {
     await run({ days: 180 });
     // 2026-10 .. 2027-05 = 8 months
     expect(invoice.calculate).toHaveBeenCalledTimes(8);
-    expect(invoice.calculate.mock.calls[0]).toEqual([CARD_A, '2026-10', HH, { limit: 1 }, { today: TODAY }]);
+    expect(invoice.calculate.mock.calls[0]).toEqual([CARD_A, '2026-10', HH, { limit: 1 }, { today: TODAY, allocationCache: expect.any(Map) }]);
   });
 
   it('credit and debt of different invoices offset each other: no phantom overdue invoice (card owes nothing)', async () => {

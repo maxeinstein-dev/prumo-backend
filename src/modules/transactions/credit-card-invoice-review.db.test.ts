@@ -183,7 +183,7 @@ describe.skipIf(!adminUrl)('invoice payments: review findings on a real database
         const m = ((2 + month) % 12) + 1;
         rows.push({ householdId, accountId: card.id, type: 'EXPENSE', categoryName: 'GROCERIES', amount: 10 + (i % 7), description: `p${i}`, date: utc(y, m, 1 + (i % 27)), paid: true });
       }
-      await prisma.transaction.createMany({ data: rows });
+      await prisma.transaction.createMany({ data: rows as never });
       // every month paid but the oldest (the invoice of 2024-04)
       for (let month = 1; month < 30; month++) {
         const y = 2024 + Math.floor((2 + month + 1) / 12);
@@ -202,7 +202,7 @@ describe.skipIf(!adminUrl)('invoice payments: review findings on a real database
       const elapsed = Date.now() - started;
       console.info(`[perf] cash flow 90 days, 3.000 purchases, old invoice open: ${elapsed} ms`);
       expect(flow.days.flatMap((d) => d.events).some((e) => e.source === 'invoice')).toBe(true);
-      expect(elapsed).toBeLessThan(1500);
+      expect(elapsed).toBeLessThan(1000);
     });
   });
 });

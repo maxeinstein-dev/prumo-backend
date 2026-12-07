@@ -3,6 +3,7 @@ import { BadRequestError, NotFoundError } from '../../shared/errors/index.js';
 import { addMonthKey } from '../transactions/credit-card-commitment.js';
 import { projectRecurrence, toCents, type ForecastRecurrence, type InvoiceState } from '../transactions/credit-card-invoice-forecast.js';
 import { calculateCreditCardInvoice, utcToday } from '../transactions/transactions.service.js';
+import type { InvoiceAllocation } from '../transactions/credit-card-invoice.service.js';
 import { invoicePaymentCardId, invoicePaymentOfCardWhere, isInvoicePayment } from '../transactions/invoice-payment-link.js';
 import { dayString, localDate } from '../recurring-transactions/recurring-dates.js';
 import { earlyDiscountQuoteOf, forecastBatch, referenceMonthOf } from '../recurring-transactions/recurring-forecast.js';
@@ -387,6 +388,8 @@ async function invoiceEvents(
   const cashIds = new Set(accounts.filter((a) => (CASH_TYPES as readonly string[]).includes(a.type)).map((a) => a.id));
   const lastPayerOfCard = await lastPayers(householdId, cards.map((c) => c.id), today);
   const todayDate = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1, Number(today.slice(8, 10))));
+  // What each card still owes is allocated over its invoices once per request, not once per invoice
+  const allocationCache = new Map<string, Promise<InvoiceAllocation>>();
 
   // The newest invoice is already closed in the month before today's (the walk goes further back to the oldest one open); the walk ends in the month of the period end
   const firstMonth = addMonthKey(today.slice(0, 7), -1);
@@ -399,21 +402,20 @@ async function invoiceEvents(
         : (lastPayerOfCard.get(card.id) && cashIds.has(lastPayerOfCard.get(card.id)!) ? lastPayerOfCard.get(card.id)! : null);
     if (payer && !scopeIds.has(payer)) continue;
 
-    const walk: Array<{ month: string; data: InvoiceSnapshot }> = [];
-    for (let month = firstMonth; month <= lastMonth; month = addMonthKey(month, 1)) {
-      const { data } = await calculateCreditCardInvoice(card.id, month, householdId, { limit: 1 }, { today: todayDate });
-      walk.push({ month, data });
-      // The oldest invoice still open can be older than the window: start the walk there (what is before it is paid), so
-      // an invoice overdue for more than a month is its own payment and is not folded into the first one read
-      const oldest = (data as { oldestOpenMonth?: string | null }).oldestOpenMonth;
-      if (month === firstMonth && oldest && oldest < firstMonth) {
-        const earlier: Array<{ month: string; data: InvoiceSnapshot }> = [];
-        for (let m = oldest; m < firstMonth; m = addMonthKey(m, 1)) {
-          earlier.push({ month: m, data: (await calculateCreditCardInvoice(card.id, m, householdId, { limit: 1 }, { today: todayDate })).data });
-        }
-        walk.unshift(...earlier);
-      }
-    }
+    const read = async (month: string) => ({
+      month,
+      data: (await calculateCreditCardInvoice(card.id, month, householdId, { limit: 1 }, { today: todayDate, allocationCache })).data as InvoiceSnapshot,
+    });
+    // The first invoice read says where the walk starts: the oldest invoice still open can be older than the window (what is
+    // before it is paid), so an invoice overdue for more than a month is its own payment and is not folded into the first one
+    const first = await read(firstMonth);
+    const oldest = (first.data as { oldestOpenMonth?: string | null }).oldestOpenMonth;
+    const months: string[] = [];
+    for (let m = oldest && oldest < firstMonth ? oldest : firstMonth; m < firstMonth; m = addMonthKey(m, 1)) months.push(m);
+    const earlierCount = months.length;
+    for (let m = addMonthKey(firstMonth, 1); m <= lastMonth; m = addMonthKey(m, 1)) months.push(m);
+    const others = await Promise.all(months.map(read)); // the card's allocation is shared, so these are cheap reads
+    const walk: Array<{ month: string; data: InvoiceSnapshot }> = [...others.slice(0, earlierCount), first, ...others.slice(earlierCount)];
     for (const result of settleInvoices(walk, today)) {
       if (result.dueDate === null) {
         unassigned.push({ accountId: card.id, accountName: card.name, month: result.month, dueDate: null, amountCents: result.amountCents, reason: 'no_due_date' });

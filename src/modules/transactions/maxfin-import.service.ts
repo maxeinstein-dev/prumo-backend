@@ -1480,7 +1480,9 @@ export async function confirmMaxFinImport(params: ConfirmParams): Promise<MaxFin
       if (already) {
         warnings.push(`Pagamento de fatura de ${key} já existia (${already.id}); não foi criado outro.`);
       } else {
-        const paymentDate = invoicePaymentDate(month, resolved.credit.dueDay);
+        // A due day still ahead is not a payment yet: it is recorded today (a payment is never dated in the future)
+        const dueDate = invoicePaymentDate(month, resolved.credit.dueDay);
+        const paymentDate = dueDate.getTime() > Date.now() ? new Date() : dueDate;
         const result = await payCreditCardInvoice({
           householdId,
           accountId: resolved.credit.id,

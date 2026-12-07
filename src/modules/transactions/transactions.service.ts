@@ -918,7 +918,7 @@ async function updateTransactionOnce(
   // The payment of a card invoice is edited through the payment code (P30), never as a plain expense
   const editedPaymentCardId = isInvoicePayment(existingTransaction) ? invoicePaymentCardId(existingTransaction) : null;
   if (editedPaymentCardId && existingTransaction.accountId && existingTransaction.type !== TransactionType.TRANSFER) {
-    const card = await prisma.account.findFirst({ where: { id: editedPaymentCardId, householdId, type: AccountType.CREDIT, isActive: true }, select: { id: true } });
+    const card = await prisma.account.findFirst({ where: { id: editedPaymentCardId, householdId, type: AccountType.CREDIT }, select: { id: true } });
     if (card) {
       return await updateInvoicePayment(transactionId, householdId, editedPaymentCardId, input, options);
     }
@@ -1295,7 +1295,8 @@ export async function deleteTransaction(transactionId: string, householdId: stri
   // also returns to the card and its limit, through the same code as the undo route.
   const paymentCardId = isInvoicePayment(transaction) ? invoicePaymentCardId(transaction) : null;
   if (paymentCardId && transaction.accountId && transaction.type !== TransactionType.TRANSFER) {
-    const card = await prisma.account.findFirst({ where: { id: paymentCardId, householdId, type: AccountType.CREDIT, isActive: true }, select: { id: true } });
+    // An inactive card too: the payment is taken back the same way, so the card and its limit get the money back
+    const card = await prisma.account.findFirst({ where: { id: paymentCardId, householdId, type: AccountType.CREDIT }, select: { id: true } });
     if (card) {
       await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
         await options.guard?.(tx);
@@ -1562,7 +1563,7 @@ export async function batchDeleteTransactions(input: BatchDeleteTransactionsInpu
 
   // Payments of a card invoice go through the same reversal as the undo (the money also returns to the card)
   const cardIds = new Set(
-    (await prisma.account.findMany({ where: { householdId, type: AccountType.CREDIT, isActive: true }, select: { id: true } })).map((a: { id: string }) => a.id)
+    (await prisma.account.findMany({ where: { householdId, type: AccountType.CREDIT }, select: { id: true } })).map((a: { id: string }) => a.id)
   );
   const paymentRows: Array<{ row: (typeof transactions)[number]; cardId: string }> = [];
   const plainRows: typeof transactions = [];
@@ -1596,6 +1597,8 @@ export async function batchDeleteTransactions(input: BatchDeleteTransactionsInpu
         id: { in: plainRows.map((t: { id: string }) => t.id) },
       },
     });
+    // Always in the same order (by card), so two bulk deletes never lock the cards crosswise
+    paymentRows.sort((a, b) => a.cardId.localeCompare(b.cardId));
     for (const { row, cardId } of paymentRows) {
       await reverseInvoicePayment(tx, row, cardId);
       deleted.count += 1;
