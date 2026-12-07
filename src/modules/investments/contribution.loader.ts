@@ -1,0 +1,44 @@
+import { loadInvestmentsBudgetCents } from '../dashboard/home-summary.loader.js';
+import { PLANNABLE_CLASSES, type PlannableClass } from './allocation.js';
+import { planContribution, type ContributionClass } from './contribution.js';
+import { loadPortfolio } from './portfolio.loader.js';
+
+/** The local day of the server, which runs in the household's zone (America/Sao_Paulo). */
+function localToday(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * "Quanto comprar" of a person (carteira L16): their portfolio and plan, the contribution (asked, or the Investimentos
+ * budget of the month) and its split (contribution.ts). Reads only.
+ */
+export async function loadContribution(opts: { householdId: string; ownerUserId: string; amountCents?: number; today?: string }) {
+  const today = opts.today ?? localToday();
+  const [portfolio, budgetCents] = await Promise.all([
+    loadPortfolio({ householdId: opts.householdId, ownerUserId: opts.ownerUserId }),
+    loadInvestmentsBudgetCents(opts.householdId, today.slice(0, 7)),
+  ]);
+  const amountCents = opts.amountCents ?? budgetCents ?? 0;
+  if (!portfolio.hasPlan) return { hasPlan: false, budgetCents, amountCents, unplacedCents: 0, classes: [] as ContributionClass[] };
+
+  const all = portfolio.groups.flatMap((g) => g.classes);
+  const classes = PLANNABLE_CLASSES.map((assetClass: PlannableClass) => {
+    const c = all.find((x) => x.assetClass === assetClass);
+    return {
+      assetClass,
+      valueCents: c?.valueCents ?? 0,
+      plannedPct: c?.plannedPct ?? 0,
+      positions: (c?.positions ?? []).map((p) => ({
+        positionId: p.id,
+        ticker: p.ticker,
+        name: p.name,
+        // The rating of the asset comes with L16b; until then no type is split by rating.
+        rating: null,
+        priceCents: p.lastQuote ? Math.round(p.lastQuote.price * 100) : null,
+      })),
+    };
+  });
+  const otherValueCents = all.filter((c) => c.assetClass === 'OTHER').reduce((s, c) => s + c.valueCents, 0);
+  return { hasPlan: true, budgetCents, ...planContribution({ amountCents, otherValueCents, classes }) };
+}

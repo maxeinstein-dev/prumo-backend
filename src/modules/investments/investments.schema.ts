@@ -170,6 +170,18 @@ export const portfolioBenchmarksQuerySchema = z
 export const allocationQuerySchema = z
   .object({ householdId: z.string().uuid().optional(), owner: z.string().uuid().optional() })
   .strict();
+/** GET /investments/allocation/contribution (carteira L16): whose plan and the contribution in cents (left out, the budget). */
+export const contributionQuerySchema = z
+  .object({
+    householdId: z.string().uuid().optional(),
+    owner: z.string().uuid().optional(),
+    amountCents: z
+      .string()
+      .regex(/^\d{1,11}$/, 'Whole cents from zero up')
+      .transform(Number)
+      .optional(),
+  })
+  .strict();
 /** The whole plan; an empty list clears it. The sum and the classes are checked by the service (allocation.ts). */
 export const allocationBodySchema = z
   .object({
