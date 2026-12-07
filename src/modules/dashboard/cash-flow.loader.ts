@@ -51,7 +51,8 @@ export function invoiceOwnCents(data: InvoiceSnapshot): number {
  *   the same figure but it is clamped at zero by the invoice route (it drops a credit) and it repeats invoices the walk
  *   already adds one by one, so reading it again would count the past twice and lose the credits;
  * - invoice after invoice the carry grows by the invoice's own amount (`invoiceOwnCents`);
- * - a paid invoice means the card owes nothing up to it (the route computes that with the earlier invoices): the carry resets;
+ * - a paid invoice (paid by its own payments only, P30) owes nothing itself and generates no payment, but the debt of an
+ *   earlier open invoice stays in the carry; a payment above its amount reduces the carry (it paid earlier debt down);
  * - invoices due before today are summed together and give at most ONE overdue payment, today, when the net is above one
  *   cent; a net credit (or a one-cent residue) is not a payment and moves on to the next invoice, reducing its payment;
  * - any other invoice settles on its own due date when the carry is above one cent, and the carry returns to zero; a
@@ -73,8 +74,7 @@ export function settleInvoices(walk: ReadonlyArray<{ month: string; data: Invoic
 
   for (const { month, data } of walk) {
     if (data.state === 'paid') {
-      carry = 0;
-      overdueLast = null;
+      carry += invoiceOwnCents(data); // about zero; below zero when it was paid above its amount
       continue;
     }
     const overdue = data.dueDate !== null && data.dueDate < today;

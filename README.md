@@ -287,8 +287,13 @@ Rules applied:
 
 `GET /transactions/credit-cards/:accountId/invoice/:month` returns the statement of a card invoice. Besides the fields it always had, `data` carries (P30):
 
-- `invoiceAmount` (reais): previous balance + net purchases of the invoice window, before any payment.
-- `remainingToPay` (reais, whole cents, never negative): what is left to pay of that invoice after the payments tagged to it. Equal to `total`. It comes from the same function the payment uses, so paying without an `amount` pays exactly this.
+Each invoice is paid on its own. Three fields (reais, whole cents):
+
+- `invoiceAmount`: the net purchases of this invoice's window (refunds taken off), with no earlier balance, before any payment.
+- `remainingToPay`: `invoiceAmount` minus the payments tagged to this invoice, never negative. Paying without an `amount` pays exactly this.
+- `previousOpenAmount`: what the card still owes from earlier invoices (their purchases minus the payments tagged to them; a payment above its own invoice, or a net credit, pays this down). It also holds a debt the card had before its first purchase.
+
+`total` keeps its old meaning, the running debt: `previousOpenAmount + remainingToPay`. `isPaid` depends only on this invoice's own payments (an earlier open invoice does not keep it unpaid). The card debt is `previousOpenAmount + remainingToPay` of the invoice plus whatever later invoices hold.
 
 Payments of an invoice: undoing one (`DELETE /transactions/credit-cards/:accountId/undo-payment/:transactionId`), deleting its row (`DELETE /transactions/:id`, also in batch) and editing its amount, source account or date (`PATCH /transactions/:id`) all go through the same code: the money returns to (or is taken again from) the source account, the card balance and the limit, and no purchase is marked unpaid. An invoice is paid when the sum of its payments covers it; a partial payment changes no purchase. A payment that covers the invoice also settles the purchases of its window still pending (`paid = false`). A payment row cannot be created or marked through `POST /transactions` or `PATCH /transactions/:id` (400): use `POST /transactions/credit-cards/:accountId/pay-invoice`. Editing a payment into another type, category or attachment is refused with a message asking to undo the payment first.
 

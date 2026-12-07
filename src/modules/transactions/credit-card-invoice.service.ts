@@ -142,8 +142,18 @@ export async function loadInvoiceAmounts(
   });
   const currentNetExpenses = currentPeriodTransactions.reduce((sum: number, t) => sum + signedDebtAmount(t), 0);
 
-  const invoiceAmountCents = toCents(previousBalance) + toCents(currentNetExpenses);
+  // Each invoice is paid on its own (P30): its amount is its own net purchases, what is left is that minus the payments
+  // tagged to it. What the card still owes from earlier invoices is `previousOpenCents`, apart. A payment above the
+  // invoice (and a net credit of its window) pays the earlier debt down, so nothing is paid twice and nothing is lost:
+  // previousOpen + remaining is exactly the running debt the statement always showed (`runningCents`).
+  const ownNetCents = toCents(currentNetExpenses);
+  const invoiceAmountCents = Math.max(0, ownNetCents);
   const paidCents = toCents(payments.currentTotal);
+  const remainingCents = Math.max(0, invoiceAmountCents - paidCents);
+  const surplusCents = Math.max(0, paidCents - invoiceAmountCents) + Math.max(0, -ownNetCents);
+  const previousOpenRaw = Math.max(0, toCents(previousBalance) - surplusCents);
+  // One-cent residues of summed decimals are not a debt
+  const previousOpenCents = previousOpenRaw <= 1 ? 0 : previousOpenRaw;
   return {
     window,
     previousBalance,
@@ -152,7 +162,10 @@ export async function loadInvoiceAmounts(
     payments,
     invoiceAmountCents,
     paidCents,
-    remainingCents: Math.max(0, invoiceAmountCents - paidCents),
+    remainingCents,
+    previousOpenCents,
+    /** Running debt up to and including this invoice (previous open + what is left of it). */
+    runningCents: Math.max(0, toCents(previousBalance) + ownNetCents - paidCents),
   };
 }
 
@@ -273,7 +286,7 @@ export async function calculateCreditCardInvoice(
 
   const currentPayments = payments.currentRows;
   const currentPaymentsTotal = payments.currentTotal;
-  const invoiceTotal = fromCents(amounts.remainingCents);
+  const invoiceTotal = fromCents(amounts.runningCents);
 
   // Get invoice transactions (purchases + payments) with pagination
   const limit = pagination?.limit || 50;
@@ -314,6 +327,7 @@ export async function calculateCreditCardInvoice(
   // Get total count for pagination info
   const totalCount = await prisma.transaction.count({ where: whereClause });
 
+  // Paid by its own payments only: an earlier invoice still open does not keep this one unpaid
   const isPaid = currentPaymentsTotal > 0 && amounts.remainingCents <= 1;
 
   // Statement view: dates, state and what the recurrences are still expected to add before closing.
@@ -342,10 +356,14 @@ export async function calculateCreditCardInvoice(
       currentExpenses: currentNetExpenses, // Net expenses (expenses - income)
       currentPayments: currentPaymentsTotal,
       total: invoiceTotal,
-      // P30: the invoice amount (previous balance + net purchases, before any payment) and what is left to pay of it,
-      // from the same function the payment uses. Additive: `total` keeps its meaning (it equals remainingToPay).
+      // P30, additive. Each invoice is paid on its own:
+      //  - invoiceAmount: the net purchases of this invoice (no earlier balance), before any payment
+      //  - remainingToPay: invoiceAmount minus the payments tagged to this invoice, in whole cents, never negative
+      //  - previousOpenAmount: what the card still owes from earlier invoices
+      // `total` keeps its old meaning, the running debt: previousOpenAmount + remainingToPay.
       invoiceAmount: fromCents(amounts.invoiceAmountCents),
-      remainingToPay: invoiceTotal,
+      remainingToPay: fromCents(amounts.remainingCents),
+      previousOpenAmount: fromCents(amounts.previousOpenCents),
       // Sums of cents drift in binary (0.01000000000793): compare in whole cents.
       isPaid,
       // Additive statement fields: what the bank charges for this invoice, what is still owed from earlier invoices.

@@ -54,7 +54,7 @@ function monthBounds(day: string): { previousStart: Date; end: Date; lastDay: st
 export const notTaken = { capturedNotifications: { none: {} }, capturePayments: { none: {} } } as const;
 
 /** Invoices computed in one request, by `${cardId}:${month}`: several captures of a page share them. */
-export type InvoiceCache = Map<string, Promise<{ total: unknown; statementTotal: unknown; dueDate: unknown }>>;
+export type InvoiceCache = Map<string, Promise<{ remainingToPay: unknown; statementTotal: unknown; dueDate: unknown }>>;
 
 /** The capture fields the candidates are read from. */
 export interface CaptureForBills {
@@ -98,7 +98,8 @@ export async function loadBillCandidates(
     for (const month of invoiceMonthsAround(day)) {
       try {
         const data = await invoiceOf(card.id, month);
-        const remaining = Number(data.total) || 0;
+        // What is left of THIS invoice (P30): the running debt of the card would also ask for the earlier invoices
+        const remaining = Number(data.remainingToPay) || 0;
         if (remaining <= 0) continue;
         candidates.push({
           key: `invoice:${card.id}:${month}`, kind: 'invoice', description: `Fatura ${card.name}`, date: data.dueDate ? String(data.dueDate).slice(0, 10) : null,
