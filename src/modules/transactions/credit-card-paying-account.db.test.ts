@@ -204,11 +204,14 @@ describe.skipIf(!adminUrl)('card paying account, invoice in the cash flow and li
       ]);
     });
 
-    it('with October paid, only November is left', async () => {
+    it('with October paid, only November is left (it was paid by the account of that payment)', async () => {
       const card = await newCard('Cartao Dezembro Out Paga', null, purchases);
       await pay(card, '2026-10', 484.9, utc(2026, 11, 1));
       const flow = await flowDec(card);
-      expect(flow.unassignedInvoices.map((u) => [u.month, u.amount])).toEqual([['2026-11', 729.9]]);
+      // a card that already had a payment has its account as payer (the last one), so the invoice is an event, not "apart"
+      const events = flow.days.flatMap((d) => d.events).filter((e) => e.source === 'invoice');
+      expect(events.map((e) => [e.invoiceMonth, e.amount])).toEqual([['2026-11', -729.9]]);
+      expect(flow.unassignedInvoices).toEqual([]);
     });
   });
 

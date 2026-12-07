@@ -388,7 +388,7 @@ async function invoiceEvents(
   const lastPayerOfCard = await lastPayers(householdId, cards.map((c) => c.id), today);
   const todayDate = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1, Number(today.slice(8, 10))));
 
-  // The newest invoice is already closed in the month before today's; the walk ends in the month of the period end
+  // The newest invoice is already closed in the month before today's (the walk goes further back to the oldest one open); the walk ends in the month of the period end
   const firstMonth = addMonthKey(today.slice(0, 7), -1);
   const lastMonth = end.slice(0, 7);
 
@@ -403,6 +403,16 @@ async function invoiceEvents(
     for (let month = firstMonth; month <= lastMonth; month = addMonthKey(month, 1)) {
       const { data } = await calculateCreditCardInvoice(card.id, month, householdId, { limit: 1 }, { today: todayDate });
       walk.push({ month, data });
+      // The oldest invoice still open can be older than the window: start the walk there (what is before it is paid), so
+      // an invoice overdue for more than a month is its own payment and is not folded into the first one read
+      const oldest = (data as { oldestOpenMonth?: string | null }).oldestOpenMonth;
+      if (month === firstMonth && oldest && oldest < firstMonth) {
+        const earlier: Array<{ month: string; data: InvoiceSnapshot }> = [];
+        for (let m = oldest; m < firstMonth; m = addMonthKey(m, 1)) {
+          earlier.push({ month: m, data: (await calculateCreditCardInvoice(card.id, m, householdId, { limit: 1 }, { today: todayDate })).data });
+        }
+        walk.unshift(...earlier);
+      }
     }
     for (const result of settleInvoices(walk, today)) {
       if (result.dueDate === null) {
