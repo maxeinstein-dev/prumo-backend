@@ -5,6 +5,7 @@ import type { BcbClient, MarketIndexName } from './market-data/bcb.client.js';
 import type { BrapiClient } from './market-data/brapi.client.js';
 import { staleMarketData, type StaleResult } from './investments.staleness.js';
 import { MANUAL_QUOTE_SOURCE } from './manual-quote.js';
+import { IBOV_TICKER } from './portfolio-benchmarks.loader.js';
 
 /**
  * The daily routine of the investments (P21 L2): fetch the closes of the tickers with an open position, fetch the index
@@ -25,6 +26,8 @@ export class InvestmentRefreshError extends Error {
 export interface RefreshResult {
   quotesSaved: number;
   ratesSaved: number;
+  /** IBOV closes saved (carteira L14). */
+  indexClosesSaved: number;
   snapshots: Array<{ accountId: string; totalCents: number }>;
   warnings: string[];
   /** What is still stale in the stored data after this run's fetches (investments.staleness.ts). */
@@ -83,17 +86,26 @@ export async function runInvestmentRefresh(deps: { brapi: BrapiClient; bcb: BcbC
     }
   }
 
+  // ---- the first movement of any position: the CDI and the IBOV of the comparison (carteira L14) start there
+  const firstMovement = (await prisma.investmentMovement.aggregate({ _min: { date: true } })) as { _min: { date: Date | null } };
+  const comparedSince = firstMovement._min.date ? dayOf(firstMovement._min.date) : null;
+
   // ---- index rates
   let ratesSaved = 0;
   const indexesInUse: Array<{ index: string; inUseSince: string }> = [];
   for (const index of MARKET_INDEXES) {
     const mine = positions.filter((p) => p.kind === 'FIXED_INCOME' && p.indexer === index);
-    if (mine.length === 0) continue;
     const dates = mine.flatMap((p) => [p.movements[0] ? dayOf(p.movements[0].date) : null, p.anchorDate ? dayOf(p.anchorDate) : null]).filter((d): d is string => d !== null);
+    // The CDI is also the yardstick of the whole portfolio (L14): wanted from the first movement, held or not. Only a
+    // CDI that a position uses is checked for staleness.
+    if (dates.length > 0) {
+      const inUseSince = index === 'IPCA' ? `${dates.sort()[0]!.slice(0, 7)}-01` : dates.sort()[0]!;
+      indexesInUse.push({ index, inUseSince });
+    }
+    if (index === 'CDI' && comparedSince !== null) dates.push(comparedSince);
     if (dates.length === 0) continue;
     let needed = dates.sort()[0]!;
     if (index === 'IPCA') needed = `${needed.slice(0, 7)}-01`;
-    indexesInUse.push({ index, inUseSince: needed });
     const floor = minusDays(today, MAX_WINDOW_DAYS);
     if (needed < floor) needed = floor;
 
@@ -114,6 +126,34 @@ export async function runInvestmentRefresh(deps: { brapi: BrapiClient; bcb: BcbC
     }
   }
 
+  // ---- IBOV (L14): one close a day under IBOV_TICKER, from the first movement (or the last stored day) to today
+  let indexClosesSaved = 0;
+  if (comparedSince !== null) {
+    const storedIbov = (await prisma.assetQuote.aggregate({ where: { ticker: IBOV_TICKER }, _min: { date: true }, _max: { date: true } })) as {
+      _min: { date: Date | null };
+      _max: { date: Date | null };
+    };
+    const ibovMin = storedIbov._min.date ? dayOf(storedIbov._min.date) : null;
+    const ibovMax = storedIbov._max.date ? dayOf(storedIbov._max.date) : null;
+    // History missing before what is stored (more than a carnival of gap): ask it all again; otherwise from the last day.
+    const from = ibovMin === null || ibovMax === null || comparedSince < minusDays(ibovMin, 10) ? comparedSince : ibovMax;
+    const fetched = await brapi.fetchIndexHistory(from, today);
+    warnings.push(...fetched.warnings);
+    if (fetched.closes.length > 0) {
+      const latest = fetched.closes[fetched.closes.length - 1]!;
+      const created = await prisma.assetQuote.createMany({
+        data: fetched.closes.map((c) => ({ ticker: IBOV_TICKER, date: asDate(c.date), close: new Prisma.Decimal(c.close), source: 'brapi' })),
+        skipDuplicates: true,
+      });
+      indexClosesSaved = created?.count ?? 0;
+      // The close of the last day may have been stored by an earlier run of the same day: bring it up to date.
+      await prisma.assetQuote.updateMany({
+        where: { ticker: IBOV_TICKER, date: asDate(latest.date), source: { not: MANUAL_QUOTE_SOURCE } },
+        data: { close: new Prisma.Decimal(latest.close), source: 'brapi' },
+      });
+    }
+  }
+
   // ---- snapshots (always, with the last values known)
   const snapshot = await recordAccountSnapshots(today);
   if (snapshot.failedAccountIds.length > 0) throw new InvestmentRefreshError(snapshot.failedAccountIds);
@@ -130,5 +170,5 @@ export async function runInvestmentRefresh(deps: { brapi: BrapiClient; bcb: BcbC
     indexes.push({ ...i, lastRateDay: last._max.date ? dayOf(last._max.date) : null });
   }
   const stale = staleMarketData({ today, tickers: tickers.map((ticker) => ({ ticker, lastQuoteDay: lastQuoteOf.get(ticker) ?? null })), indexes });
-  return { quotesSaved, ratesSaved, snapshots: snapshot.recorded, warnings, stale };
+  return { quotesSaved, ratesSaved, indexClosesSaved, snapshots: snapshot.recorded, warnings, stale };
 }

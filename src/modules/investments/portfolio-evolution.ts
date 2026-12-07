@@ -202,33 +202,51 @@ export function buildEvolution(input: { positions: readonly EvolutionPosition[];
     }
   }
 
-  const periods = periodReturns(positions, valueAt, today, cache);
-  const chain = (list: readonly PeriodReturn[]): number => list.reduce((acc, r) => acc * (1 + r.rate), 1) - 1;
-  const closed = periods.filter((r) => r.closed);
-  let last12mPct: number | null = null;
-  let last12mAvailableFrom: string | null = null;
-  if (first !== null && first <= today) {
-    const windowStart = oneYearBefore(today);
-    if (first <= windowStart) {
-      const startValue = totalsOn(positions, valueAt, windowStart, cache).valueCents;
-      const window = periodsBetween(positions, valueAt, windowStart, startValue, monthBoundaries(addDays(windowStart, 1), today), today, cache);
-      last12mPct = round1(chain(window));
-    } else {
-      last12mAvailableFrom = oneYearAfter(first);
-    }
-  }
+  const w = returnWindows(positions, valueAt, today, cache);
   return {
     granularity,
     /** The period asked goes back further than the history. */
     short,
     points,
     returns: {
-      last12mPct,
-      last12mAvailableFrom,
-      totalPct: closed.length > 0 ? round1(chain(periods)) : null,
+      last12mPct: w.last12m ? round1(w.last12m.rate) : null,
+      last12mAvailableFrom: w.last12mAvailableFrom,
+      totalPct: w.total ? round1(w.total.rate) : null,
       since: first !== null && first <= today ? first : null,
     },
   };
 }
 
 export type Evolution = ReturnType<typeof buildEvolution>;
+
+export interface ReturnWindow {
+  /** The day the window is valued from: the day a year before today, or the day of the first movement. */
+  from: string;
+  /** Last day of the window: today. */
+  to: string;
+  /** Time-weighted return of the window, not rounded. */
+  rate: number;
+}
+
+/**
+ * The two windows of the return, not rounded (carteira L14 compares them with the indexes over the same days):
+ *   - last12m: from the same day a year ago to today; null while the portfolio is younger (last12mAvailableFrom says when);
+ *   - total: from the first movement to today; only once one month is closed.
+ */
+export function returnWindows(
+  positions: readonly EvolutionPosition[],
+  valueAt: ValueAt,
+  today: string,
+  cache = new Map<string, DayValue>(),
+): { last12m: ReturnWindow | null; last12mAvailableFrom: string | null; total: ReturnWindow | null } {
+  const first = firstDate(positions);
+  if (first === null || first > today) return { last12m: null, last12mAvailableFrom: null, total: null };
+  const chain = (list: readonly PeriodReturn[]): number => list.reduce((acc, r) => acc * (1 + r.rate), 1) - 1;
+  const periods = periodReturns(positions, valueAt, today, cache);
+  const total = periods.some((r) => r.closed) ? { from: first, to: today, rate: chain(periods) } : null;
+  const windowStart = oneYearBefore(today);
+  if (first > windowStart) return { last12m: null, last12mAvailableFrom: oneYearAfter(first), total };
+  const startValue = totalsOn(positions, valueAt, windowStart, cache).valueCents;
+  const window = periodsBetween(positions, valueAt, windowStart, startValue, monthBoundaries(addDays(windowStart, 1), today), today, cache);
+  return { last12m: { from: windowStart, to: today, rate: chain(window) }, last12mAvailableFrom: null, total };
+}
