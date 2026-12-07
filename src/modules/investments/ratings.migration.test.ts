@@ -22,9 +22,14 @@ function modelBlock(name: string): string {
 describe('add_asset_ratings migration', () => {
   const { folder, sql } = migration();
 
-  it('runs after every migration already in the repository (migrations go in sequence: L15, then L16)', () => {
-    const others = readdirSync(migrationsDir).filter((n) => /^\d{14}_/.test(n) && n !== folder);
-    expect(others.every((n) => n < folder)).toBe(true);
+  it('runs after the L15 migration (migrations go in sequence: L15, then L16, then L17)', () => {
+    const all = readdirSync(migrationsDir).filter((n) => /^\d{14}_/.test(n));
+    const l15 = all.find((n) => n.endsWith('_add_investment_tax_rates'));
+    expect(l15).toBeDefined();
+    expect(folder > l15!).toBe(true);
+    // The L17 sector column comes after this one (portfolio-sector.test.ts checks it from its side).
+    const l17 = all.find((n) => n.endsWith('_add_position_sector'));
+    if (l17) expect(l17 > folder).toBe(true);
   });
 
   it('is additive: one optional column and three new tables, nothing dropped, updated or deleted', () => {
