@@ -33,9 +33,9 @@ describe.skipIf(!adminUrl)('purchase in installments created by the server, on a
   const utc = (y: number, m: number, d: number) => new Date(y, m - 1, d, 0, 0, 0, 0);
   const MONTHS = ['2026-11', '2026-12', '2027-01', '2027-02', '2027-03', '2027-04', '2027-05'];
 
-  async function newCard(name: string) {
+  async function newCard(name: string, closingDay = 3) {
     const card = await prisma.account.create({
-      data: { householdId, name, type: 'CREDIT', closingDay: 3, dueDay: 10, creditLimit: 5000, totalLimit: 5000, availableLimit: 5000 },
+      data: { householdId, name, type: 'CREDIT', closingDay, dueDay: 10, creditLimit: 5000, totalLimit: 5000, availableLimit: 5000 },
     });
     return card.id;
   }
@@ -109,6 +109,19 @@ describe.skipIf(!adminUrl)('purchase in installments created by the server, on a
     const byNumber = await invoicesOf(cardId, result.installmentId);
     expect(byNumber[1]).toEqual(byId[single.id]);
     expect(byNumber).toEqual({ 1: ['2027-01'], 2: ['2027-02'], 3: ['2027-03'] });
+  });
+
+  it('closing on the 30th, 90 in 3x bought on 29/01/2027: January, February and March, one per invoice (the review case)', async () => {
+    const cardId = await newCard('Cartao Fecha 30', 30);
+    const result = await buy(cardId, 90, 3, utc(2027, 1, 29));
+    expect(await invoicesOf(cardId, result.installmentId)).toEqual({ 1: ['2027-01'], 2: ['2027-02'], 3: ['2027-03'] });
+  });
+
+  it('a purchase in installments is only for a credit card: a bank account is refused (400) and nothing is written', async () => {
+    const bank = await prisma.account.create({ data: { householdId, name: 'Conta Corrente', type: 'CHECKING', balance: 100 } });
+    await expect(buy(bank.id, 90, 3, utc(2026, 12, 7))).rejects.toMatchObject({ statusCode: 400, message: expect.stringMatching(/credit card/i) });
+    expect(await prisma.transaction.count({ where: { accountId: bank.id } })).toBe(0);
+    expect(cents((await prisma.account.findUniqueOrThrow({ where: { id: bank.id } })).balance)).toBe(10000);
   });
 
   it('never puts two installments in the same invoice, for every purchase day of a month', async () => {

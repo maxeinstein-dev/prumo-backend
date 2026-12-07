@@ -29,6 +29,7 @@ import type {
   CreateInstallmentPurchaseInput,
 } from './transactions.schema.js';
 import { PAGINATED_TRANSACTION_ORDER } from './transaction-order.js';
+import { effectiveClosingDay } from '../accounts/closing-day.js';
 import { installmentAmountsCents, installmentDates } from './installment-rule.js';
 
 export { PAGINATED_TRANSACTION_ORDER };
@@ -650,8 +651,8 @@ export async function createInstallmentRowsInTx(
  * dated on the purchase day and one per month after it). The invoice of each installment comes from the card's invoice
  * window over its date, the same as for a single purchase: the date is never pushed a month ahead here.
  * Every row, the balance and the credit limit are written in ONE database transaction: the card is charged once, by the
- * sum of the rows in cents. On a credit card the rows are born paid (they take the limit); on another account they follow
- * `paid` (default: not paid).
+ * sum of the rows in cents. Only for a credit card (another account type is refused with 400): the rows are born paid, they take the limit,
+ * whatever `paid` says.
  * @returns the plan id and the rows created, in order
  */
 export async function createInstallmentPurchase(input: CreateInstallmentPurchaseInput) {
@@ -661,18 +662,21 @@ export async function createInstallmentPurchase(input: CreateInstallmentPurchase
 
   const amounts = installmentAmountsCents(Math.round(input.amount * 100), installments);
   if (amounts.some((cents) => cents < 1)) throw new BadRequestError('The amount is too small to be divided in that many installments');
-  const dates = installmentDates(input.date, installments);
   const installmentId = `inst:${randomUUID()}`;
 
   return prisma.$transaction(
     async (tx: Prisma.TransactionClient) => {
-      const account = await tx.account.findFirst({ where: { id: accountId, householdId, isActive: true }, select: { id: true, type: true } });
+      const account = await tx.account.findFirst({ where: { id: accountId, householdId, isActive: true }, select: { id: true, type: true, closingDay: true, dueDay: true } });
       if (!account) throw new NotFoundError('Account');
+      // Decision 3 of P31: installments are for the credit card only (a bank account repeats, it does not split).
+      if (account.type !== AccountType.CREDIT) throw new BadRequestError('Installments are only for a credit card account');
       await lockAccountsInOrder(tx, [account.id]);
+      // The dates follow the invoice windows of THIS card (a closing day of 29 to 31 closes February on the 28th).
+      const dates = installmentDates(input.date, installments, effectiveClosingDay(account));
 
       const customType = await lockCustomCategory(tx, householdId, categoryName);
       const isIncome = customType ? customType === CategoryType.INCOME : getCategoriesByType(CategoryType.INCOME).includes(categoryName as never);
-      const paid = account.type === AccountType.CREDIT ? true : input.paid ?? false;
+      const paid = true; // a credit card installment is born paid: it takes the limit
 
       const ids: string[] = [];
       for (let i = 0; i < installments; i++) {
