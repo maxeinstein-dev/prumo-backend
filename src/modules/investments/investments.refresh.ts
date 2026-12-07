@@ -4,13 +4,14 @@ import { recordAccountSnapshots } from './investments.snapshot.js';
 import type { BcbClient, MarketIndexName } from './market-data/bcb.client.js';
 import type { BrapiClient } from './market-data/brapi.client.js';
 import { staleMarketData, type StaleResult } from './investments.staleness.js';
+import { MANUAL_QUOTE_SOURCE } from './manual-quote.js';
 
 /**
  * The daily routine of the investments (P21 L2): fetch the closes of the tickers with an open position, fetch the index
  * rates since the last stored day, save them, and record the snapshot of each account.
  *
  * A fetch problem (no token, timeout, HTTP error, odd answer) is a WARNING: nothing stored is touched (this module has no
- * delete or rewrite of market data), and the snapshot is recorded with the last values known. What fails the run is a
+ * delete of market data, and a close the user typed is never rewritten), and the snapshot is recorded with the last values known. What fails the run is a
  * real fault: a database error, or an account whose snapshot could not be recorded.
  */
 
@@ -69,12 +70,16 @@ export async function runInvestmentRefresh(deps: { brapi: BrapiClient; bcb: BcbC
     for (const q of fetched.quotes) {
       const date = asDate(q.date);
       const close = new Prisma.Decimal(q.close);
-      await prisma.assetQuote.upsert({
-        where: { ticker_date: { ticker: q.ticker, date } },
-        create: { ticker: q.ticker, date, close, source: 'brapi' },
-        update: { close, source: 'brapi' },
+      // A close the user typed for the day (source 'manual', carteira L8) wins over brapi: only a non-manual row of the
+      // day is brought up to date, and a new row is created only when the day has none (skipDuplicates).
+      const updated = await prisma.assetQuote.updateMany({
+        where: { ticker: q.ticker, date, source: { not: MANUAL_QUOTE_SOURCE } },
+        data: { close, source: 'brapi' },
       });
-      quotesSaved += 1;
+      const saved = updated.count > 0
+        ? updated.count
+        : (await prisma.assetQuote.createMany({ data: [{ ticker: q.ticker, date, close, source: 'brapi' }], skipDuplicates: true })).count;
+      if (saved > 0) quotesSaved += 1;
     }
   }
 

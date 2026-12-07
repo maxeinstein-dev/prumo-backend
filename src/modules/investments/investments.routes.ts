@@ -6,6 +6,7 @@ import {
   createMovementSchema,
   createPositionSchema,
   listPositionsQuerySchema,
+  manualQuoteSchema,
   movementParamsSchema,
   allocationBodySchema,
   allocationQuerySchema,
@@ -19,6 +20,7 @@ import { getAllocation, replaceAllocation } from './allocation.js';
 import { ForbiddenError } from '../../shared/errors/index.js';
 import { loadPortfolio } from './portfolio.loader.js';
 import { loadPortfolioEvolution } from './portfolio-evolution.loader.js';
+import { saveManualQuote } from './manual-quote.js';
 
 const dataObject = {
   type: 'object',
@@ -136,6 +138,21 @@ export async function investmentRoutes(app: FastifyInstance) {
     const position = await service.loadPosition(positionId);
     await requireEditor(request, position.householdId);
     return reply.send({ success: true, data: await service.updatePosition(position, input) });
+  });
+
+  /**
+   * POST /investments/positions/:positionId/quote (EDITOR+, carteira L8): the close the user types for an open stock
+   * position whose ticker brapi does not know. Saved for the ticker and day with source 'manual'; the newest close up to a
+   * date values the position, wherever it came from, and the daily routine never rewrites it.
+   */
+  app.post('/positions/:positionId/quote', {
+    schema: { description: 'Save the close the user typed for the ticker of an open stock position on a day (source manual; EDITOR+)', tags, security, response: { 200: dataObject } },
+  }, async (request, reply) => {
+    const { positionId } = positionParamsSchema.parse(request.params);
+    const input = manualQuoteSchema.parse(request.body ?? {});
+    const position = await service.loadPosition(positionId);
+    await requireEditor(request, position.householdId);
+    return reply.send({ success: true, data: await saveManualQuote(position, input) });
   });
 
   /** POST /investments/positions/:positionId/movements (EDITOR+) */

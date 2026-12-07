@@ -121,6 +121,10 @@ export const updatePositionSchema = z
   .refine((v) => Object.keys(v).length > 0, 'Nothing to update');
 export type UpdatePositionInput = z.infer<typeof updatePositionSchema>;
 
+/** POST /investments/positions/:positionId/quote (carteira L8): the close the user typed for a day. */
+export const manualQuoteSchema = z.object({ date: pastOrToday, close: unitPrice }).strict();
+export type ManualQuoteInput = z.infer<typeof manualQuoteSchema>;
+
 export const accountParamsSchema = z.object({ accountId: z.string().uuid() });
 export const positionParamsSchema = z.object({ positionId: z.string().uuid() });
 export const movementParamsSchema = z.object({ positionId: z.string().uuid(), movementId: z.string().uuid() });
