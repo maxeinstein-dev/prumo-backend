@@ -1,0 +1,186 @@
+import { execSync } from 'node:child_process';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import pg from 'pg';
+
+/**
+ * P31 L3: installments the card OFX import creates for a purchase the bank has not shown yet, against a real PostgreSQL
+ * (invented data). Opt-in like the other *.db.test.ts: TEST_DATABASE_ADMIN_URL must point at a throwaway server.
+ *
+ * Card closes on the 2nd and is due on the 9th: the statement of 2 Sep..1 Oct is the invoice "2026-10".
+ */
+const adminUrl = process.env.TEST_DATABASE_ADMIN_URL;
+if (process.env.CI && !adminUrl) throw new Error('TEST_DATABASE_ADMIN_URL is required in CI (see .github/workflows/ci.yml)');
+
+vi.mock('../../shared/db/prisma.js', async () => {
+  const { PrismaClient } = await import('../../generated/prisma/client.js');
+  const { PrismaPg } = await import('@prisma/adapter-pg');
+  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+  return { prisma: new PrismaClient({ adapter: new PrismaPg(pool) }), testPool: pool };
+});
+
+interface Trn { fitid: string; date: string; amount: string; memo: string }
+
+function ofx(trns: Trn[], start: string, end: string): Buffer {
+  const body = trns
+    .map(
+      (t) =>
+        `<STMTTRN>\n<TRNTYPE>${t.amount.startsWith('-') ? 'DEBIT' : 'CREDIT'}</TRNTYPE>\n<DTPOSTED>${t.date}000000[-3:BRT]</DTPOSTED>\n` +
+        `<TRNAMT>${t.amount}</TRNAMT>\n<FITID>${t.fitid}</FITID>\n<MEMO>${t.memo}</MEMO>\n</STMTTRN>`,
+    )
+    .join('\n');
+  return Buffer.from(
+    [
+      'OFXHEADER:100', 'DATA:OFXSGML', 'VERSION:102', 'CHARSET:1252', '<OFX>',
+      '<CREDITCARDMSGSRSV1><CCSTMTTRNRS><CCSTMTRS>', '<BANKTRANLIST>',
+      `<DTSTART>${start}000000[-3:BRT]</DTSTART>`, `<DTEND>${end}000000[-3:BRT]</DTEND>`,
+      body, '</BANKTRANLIST>', '</CCSTMTRS></CCSTMTTRNRS></CREDITCARDMSGSRSV1>', '</OFX>',
+    ].join('\n'),
+    'utf8',
+  );
+}
+
+// How the issuer dates the lines (checked on a real Nubank statement, no data copied): installment 1 carries the PURCHASE
+// day; installment 2 onwards carries the first day of the statement period (the closing day), one month after the
+// previous one (02/10, 02/11, 02/12 for a card that closes on the 2nd), never the original purchase day. So the date of a
+// future installment is the date of the line it comes from plus one month per installment, from the common rule
+// (installmentDates): 25/11 -> 25/12 (purchase day, installment 1) or 02/11 -> 02/12 (closing day, installment 2 on).
+// Both land one per invoice. The future carries the amount of its own line (an estimate when the line is installment 1:
+// it may hold the cents left of the split) until the statement that shows it adopts it with the bank's amount and date.
+const SEPTEMBER = (trns: Trn[]) => ofx(trns, '20260902', '20261001');
+const OCTOBER = (trns: Trn[]) => ofx(trns, '20261002', '20261101');
+
+describe.skipIf(!adminUrl)('card OFX installments on a real database', () => {
+  const scratch = `recta_test_ofxinst_${Date.now()}`;
+  const admin = new pg.Client({ connectionString: adminUrl });
+
+  let prisma: typeof import('../../shared/db/prisma.js').prisma;
+  let pool: pg.Pool;
+  let ofxService: typeof import('./card-ofx-import.service.js');
+  let householdId: string;
+
+  const cents = (value: unknown) => Math.round(Number(value) * 100);
+  const day = (d: Date) => d.toISOString().slice(0, 10);
+
+  async function newCard(name: string) {
+    const card = await prisma.account.create({
+      data: { householdId, name, type: 'CREDIT', closingDay: 2, dueDay: 9, creditLimit: 5000, totalLimit: 5000, availableLimit: 5000 },
+    });
+    return { id: card.id, name, type: 'CREDIT' as never, householdId, dueDay: 9, closingDay: 2 };
+  }
+
+  async function importStatement(card: Awaited<ReturnType<typeof newCard>>, buffer: Buffer) {
+    const preview = await ofxService.buildCardOfxPreview({ account: card, buffer });
+    const request = {
+      accountId: preview.accountId,
+      monthKey: preview.monthKey,
+      lines: preview.lines.map(({ status: _s, group: _g, ...line }) => line),
+      ledgerBalance: preview.ledgerBalance,
+      paymentLineRef: preview.payment?.ref ?? null,
+      selectedGroups: preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group),
+      categoryMap: preview.categoryMap.map((entry) => ({ key: entry.key, type: entry.type, target: { kind: 'default' as const } })),
+      payment: { apply: true },
+    };
+    const result = await ofxService.confirmCardOfxImport({ request: request as never, account: card as never });
+    return { preview, result };
+  }
+
+  async function planOf(cardId: string) {
+    const rows = await prisma.transaction.findMany({ where: { accountId: cardId, installmentNumber: { not: null } }, orderBy: { installmentNumber: 'asc' } });
+    return rows.map((r) => ({ n: r.installmentNumber, of: r.totalInstallments, cents: cents(r.amount), date: day(r.date), ref: r.sourceRef, desc: r.description }));
+  }
+
+  async function cardState(cardId: string) {
+    const card = await prisma.account.findUniqueOrThrow({ where: { id: cardId } });
+    return { balance: cents(card.balance), limit: cents(card.availableLimit) };
+  }
+
+  beforeAll(async () => {
+    await admin.connect();
+    await admin.query(`CREATE DATABASE "${scratch}"`);
+    const scratchUrl = new URL(adminUrl!);
+    scratchUrl.pathname = `/${scratch}`;
+    execSync('npx prisma migrate deploy', { stdio: 'pipe', env: { ...process.env, DATABASE_URL: scratchUrl.toString() } });
+    process.env.DATABASE_URL = scratchUrl.toString();
+    const db = (await import('../../shared/db/prisma.js')) as unknown as { prisma: typeof prisma; testPool: pg.Pool };
+    prisma = db.prisma;
+    pool = db.testPool;
+    ofxService = await import('./card-ofx-import.service.js');
+    householdId = (await prisma.household.create({ data: { name: 'Test household' } })).id;
+  }, 120_000);
+
+  afterAll(async () => {
+    await prisma?.$disconnect();
+    await pool?.end();
+    await admin.query(`DROP DATABASE IF EXISTS "${scratch}"`).catch(() => undefined);
+    await admin.end().catch(() => undefined);
+  });
+
+  it('"LOJA DE MOVEIS 01/03" is installment 1 of 3 and brings installments 2 and 3, dated one month apart', async () => {
+    const card = await newCard('Cartao Moveis');
+    const { preview, result } = await importStatement(card, SEPTEMBER([{ fitid: 'fit-m1', date: '20260915', amount: '-33.34', memo: 'LOJA DE MOVEIS 01/03' }]));
+    expect(preview.lines.find((l) => l.fitid === 'fit-m1')?.installment).toEqual({ number: 1, total: 3 });
+    expect(result).toMatchObject({ created: 1, futureInstallments: 2 });
+    const plan = await planOf(card.id);
+    expect(plan.map((p) => [p.n, p.of, p.cents, p.date])).toEqual([
+      [1, 3, 3334, '2026-09-15'],
+      [2, 3, 3334, '2026-10-15'],
+      [3, 3, 3334, '2026-11-15'],
+    ]);
+    expect(plan.map((p) => p.desc)).toEqual(['LOJA DE MOVEIS 01/03', 'LOJA DE MOVEIS 02/03', 'LOJA DE MOVEIS 03/03']);
+    // the installments to come carry the amount of the line: an estimate (100,02) until the bank shows them
+    expect(plan.reduce((sum, p) => sum + p.cents, 0)).toBe(10002);
+    expect((await cardState(card.id)).balance).toBe(10002);
+  });
+
+  it('the usual "Loja - Parcela 1/3" memo gets the same dates and values', async () => {
+    const card = await newCard('Cartao Parcela');
+    await importStatement(card, SEPTEMBER([{ fitid: 'fit-p1', date: '20260928', amount: '-50.01', memo: 'Loja Exemplo - Parcela 1/3' }]));
+    expect((await planOf(card.id)).map((p) => [p.n, p.cents, p.date])).toEqual([
+      [1, 5001, '2026-09-28'],
+      [2, 5001, '2026-10-28'],
+      [3, 5001, '2026-11-28'],
+    ]);
+  });
+
+  it('a line that is already installment 2 (dated on the closing day, like the issuer) repeats its amount, one month apart', async () => {
+    const card = await newCard('Cartao Parcela Dois');
+    await importStatement(card, OCTOBER([{ fitid: 'fit-q2', date: '20261002', amount: '-33.33', memo: 'LOJA DE MOVEIS 02/04' }]));
+    expect((await planOf(card.id)).map((p) => [p.n, p.cents, p.date])).toEqual([
+      [2, 3333, '2026-10-02'],
+      [3, 3333, '2026-11-02'],
+      [4, 3333, '2026-12-02'],
+    ]);
+  });
+
+  it('the statement of the next month adopts installment 2 instead of creating another one', async () => {
+    const card = await newCard('Cartao Mes Seguinte');
+    await importStatement(card, SEPTEMBER([{ fitid: 'fit-n1', date: '20260915', amount: '-33.34', memo: 'LOJA DE MOVEIS 01/03' }]));
+    expect((await cardState(card.id)).balance).toBe(10002);
+    const { preview, result } = await importStatement(card, OCTOBER([{ fitid: 'fit-n2', date: '20261002', amount: '-33.33', memo: 'LOJA DE MOVEIS 02/03' }]));
+    expect(preview.proposals.map((p) => p.kind)).not.toContain('create');
+    expect(result.created ?? 0).toBe(0);
+    const plan = await planOf(card.id);
+    expect(plan).toHaveLength(3);
+    // the bank's own amount and date replace the estimate of installment 2; installment 3 stays the estimate
+    expect(plan.map((p) => [p.n, p.cents])).toEqual([[1, 3334], [2, 3333], [3, 3334]]);
+    expect(plan[1]!.date).toBe('2026-10-02');
+    expect((await cardState(card.id)).balance).toBe(10001);
+  });
+
+  it('a first installment whose amount has no extra cents keeps every installment equal', async () => {
+    const card = await newCard('Cartao Igual');
+    await importStatement(card, SEPTEMBER([{ fitid: 'fit-e1', date: '20260915', amount: '-40.00', memo: 'LOJA DE MOVEIS 01/05' }]));
+    expect((await planOf(card.id)).map((p) => p.cents)).toEqual([4000, 4000, 4000, 4000, 4000]);
+  });
+
+  it('text that only looks like a date is not an installment ("PAG*LOJA 12/2026", "MERCADO 5/3")', async () => {
+    const card = await newCard('Cartao Falso');
+    const { preview } = await importStatement(card, SEPTEMBER([
+      { fitid: 'fit-f1', date: '20260915', amount: '-10.00', memo: 'PAG*LOJA 12/2026' },
+      { fitid: 'fit-f2', date: '20260916', amount: '-11.00', memo: 'MERCADO 5/3' },
+      { fitid: 'fit-f3', date: '20260917', amount: '-12.00', memo: 'LOJA 01/01' },
+    ]));
+    expect(preview.lines.map((l) => l.installment)).toEqual([null, null, null]);
+    expect(await planOf(card.id)).toEqual([]);
+  });
+});

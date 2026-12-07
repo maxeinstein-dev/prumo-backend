@@ -50,6 +50,7 @@ import {
 import type { MaxFinCategoryMapEntry, MaxFinCategoryMapInput } from './maxfin-import.types.js';
 import { computeClosing } from './card-ofx-closing.js';
 import { isCaptureFutureRef } from '../captures/capture-installments.js';
+import { installmentDates } from './installment-rule.js';
 import { withoutPaymentMarkerWhere } from './invoice-payment-link.js';
 import { followLastAmountInTx } from '../recurring-transactions/recurring-follow.js';
 import {
@@ -192,7 +193,11 @@ export function joinNotes(existing: string | null, append: string | null): strin
 /** The memo of installment `number` of the plan ("Loja - Parcela 3/10" -> "Loja - Parcela 4/10"). */
 export function futureInstallmentMemo(memo: string, number: number, total: number): string {
   const pattern = /(parcela\s+)\d{1,3}(\s*\/\s*)\d{1,3}/i;
-  if (!pattern.test(memo)) return `${merchantFromMemo(memo)} - Parcela ${number}/${total}`;
+  if (!pattern.test(memo)) {
+    // "LOJA DE MOVEIS 01/03": the same shape, the numbers replaced
+    if (installmentFromMemo(memo)) return memo.replace(/(\d{2})\/(\d{2})(\s*)$/, `${String(number).padStart(2, '0')}/${String(total).padStart(2, '0')}$3`);
+    return `${merchantFromMemo(memo)} - Parcela ${number}/${total}`;
+  }
   return memo.replace(pattern, (_whole, before: string, slash: string) => `${before}${number}${slash}${total}`);
 }
 
@@ -436,6 +441,9 @@ async function loadCardContext(
         OR: [
           { date: { gte: firstDayOfMonth(month) } },
           { sourceRef: { startsWith: NOTIF_REF_PREFIX }, date: { gte: firstDayOfMonth(addMonths(month, -2)) } },
+          // P31: a future the OFX import made is dated from the line it came from (the purchase or closing day of its
+          // month), which can also fall before the first day of the invoice month it is charged on.
+          { sourceRef: { startsWith: 'ofx:' }, date: { gte: firstDayOfMonth(addMonths(month, -2)) } },
         ],
       },
       select: CARD_ROW_SELECT,
@@ -1617,6 +1625,9 @@ async function createFutureInstallments(ctx: CreateContext, proposal: ReconcileP
   if (proposal.futureNumbers.length === 0 || !proposal.futureBaseRef) return [];
   const base = ctx.lineByRef.get(proposal.futureBaseRef)!;
   const { number: last, total } = base.installment!;
+  // P31: the dates come from the common rule, one month after each other from the date of the line the bank showed
+  // (installment 1: the purchase day; installment 2 on: the closing day of its statement, the way the issuer dates them).
+  const dates = installmentDates(parseLocalDateString(base.date), total - last + 1);
   const created: string[] = [];
   for (const n of proposal.futureNumbers) {
     const offset = n - last;
@@ -1629,7 +1640,7 @@ async function createFutureInstallments(ctx: CreateContext, proposal: ReconcileP
           categoryName: ctx.categories.categoryNameFor(base),
           amount: base.amount,
           description: futureInstallmentMemo(base.memo, n, total).slice(0, MAX_DESCRIPTION),
-          date: firstDayOfMonth(addMonths(ctx.month, offset)),
+          date: dates[offset]!,
           notes: `parcela futura gerada na importação do OFX da fatura ${monthKey(ctx.month)}`,
           paid: true,
           isSplit: false,
