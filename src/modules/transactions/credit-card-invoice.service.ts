@@ -29,6 +29,11 @@ export function invoiceOrdinal(year: number, monthNum: number): number {
   return year * 12 + (monthNum - 1);
 }
 
+/** 'YYYY-MM' of an invoice ordinal (the inverse of invoiceOrdinal). */
+function monthKeyOfOrdinal(ordinal: number): string {
+  return `${String(Math.floor(ordinal / 12)).padStart(4, '0')}-${String((ordinal % 12) + 1).padStart(2, '0')}`;
+}
+
 /**
  * Invoice ordinal (year * 12 + zero-based month) of the legacy payment text of this card; null when it is not a payment
  * of this card or the text cannot be read. Rows are read through invoicePaymentOrdinal, which also reads the columns.
@@ -163,6 +168,11 @@ export async function loadInvoiceAmounts(
   for (const [ordinal, left] of allocation.remaining) if (ordinal < viewedOrdinal) previousOpenRaw += left;
   // One-cent residues of summed decimals are not a debt
   const previousOpenCents = previousOpenRaw <= 1 ? 0 : previousOpenRaw;
+  // The oldest invoice that still has something to pay (any month, the viewed one included), by the same remainders
+  let oldestOpenOrdinal: number | null = null;
+  for (const [ordinal, left] of allocation.remaining) {
+    if (left > 1 && (oldestOpenOrdinal === null || ordinal < oldestOpenOrdinal)) oldestOpenOrdinal = ordinal;
+  }
   return {
     window,
     previousBalance,
@@ -175,6 +185,7 @@ export async function loadInvoiceAmounts(
     allocatedCents,
     remainingCents,
     previousOpenCents,
+    oldestOpenOrdinal,
     /** Running debt up to and including this invoice, by the statement's own rule (previous balance + own - payments). */
     runningCents: Math.max(0, toCents(previousBalance) + ownNetCents - paidCents),
   };
@@ -463,6 +474,8 @@ export async function calculateCreditCardInvoice(
       invoiceAmount: fromCents(amounts.invoiceAmountCents),
       remainingToPay: fromCents(amounts.remainingCents),
       previousOpenAmount: fromCents(amounts.previousOpenCents),
+      // 'YYYY-MM' of the oldest invoice of the card that still has something to pay; null when none has
+      oldestOpenMonth: amounts.oldestOpenOrdinal === null ? null : monthKeyOfOrdinal(amounts.oldestOpenOrdinal),
       // Sums of cents drift in binary (0.01000000000793): compare in whole cents.
       isPaid,
       // Additive statement fields: what the bank charges for this invoice, what is still owed from earlier invoices.
