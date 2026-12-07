@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { effectiveRating, planPurchases, ratingFromAnswers, validateQuestions } from './ratings.js';
+import { effectiveRating, pendingAnswers, planPurchases, ratingFromAnswers, validateQuestions } from './ratings.js';
 
 // Carteira L16b (specs/investimentos-carteira-fase2.md section 7): the rating of an asset, typed or from the user's own
 // yes/no questions, and the purchases a contribution registers. Invented values only.
@@ -28,6 +28,19 @@ describe('effectiveRating: the answers win over the typed rating', () => {
   });
   it('when the questions of the type are all removed, the typed rating is back', () => {
     expect(effectiveRating({ typed: 4, questionsCount: 0, yesCount: 0, answered: 0 })).toBe(4);
+  });
+});
+
+describe('pendingAnswers: the questions still to answer to close the rating (they count as "no" meanwhile)', () => {
+  it('an asset rated by answers misses the questions it has not answered', () => {
+    expect(pendingAnswers({ typed: null, questionsCount: 10, answered: 7 })).toBe(3);
+    expect(pendingAnswers({ typed: 5, questionsCount: 10, answered: 9 })).toBe(1);
+    expect(pendingAnswers({ typed: null, questionsCount: 10, answered: 10 })).toBe(0);
+  });
+  it('an asset with no rating at all misses every question of its type; one with a typed rating and no answer misses none', () => {
+    expect(pendingAnswers({ typed: null, questionsCount: 6, answered: 0 })).toBe(6);
+    expect(pendingAnswers({ typed: 7, questionsCount: 6, answered: 0 })).toBe(0);
+    expect(pendingAnswers({ typed: null, questionsCount: 0, answered: 0 })).toBe(0);
   });
 });
 

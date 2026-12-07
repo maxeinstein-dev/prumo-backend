@@ -4,7 +4,7 @@ import { BadRequestError, NotFoundError } from '../../shared/errors/index.js';
 import { PLANNABLE_CLASSES, type PlannableClass } from './allocation.js';
 import { effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
 import { createMovementInTx, loadPosition } from './investments.service.js';
-import { effectiveRating, planPurchases, registeredSourceRef, validateQuestions, type QuestionInput } from './ratings.js';
+import { effectiveRating, pendingAnswers, planPurchases, registeredSourceRef, validateQuestions, type QuestionInput } from './ratings.js';
 
 /**
  * The rating of the assets and the registered contributions of a person (carteira L16b). The rules are in ratings.ts;
@@ -74,6 +74,8 @@ export async function getPositionRating(position: Position, ownerUserId: string)
     assetClass,
     typed,
     rating: effectiveRating({ typed, questionsCount: questions.length, yesCount, answered: answers.length }),
+    /** Questions still to answer to close the rating (carteira L16c). */
+    pending: pendingAnswers({ typed, questionsCount: questions.length, answered: answers.length }),
     yesCount,
     questionsCount: questions.length,
     questions: questions.map((q) => ({ id: q.id, text: q.text, yes: byQuestion.has(q.id) ? byQuestion.get(q.id)! : null })),
@@ -108,9 +110,12 @@ export async function savePositionRating(position: Position, ownerUserId: string
   return getPositionRating(position, ownerUserId);
 }
 
-/** The rating used for each asset (contribution.ts splits the value of a type by it); null = not rated. */
+/**
+ * The rating used for each asset (contribution.ts splits the value of a type by it; null = not rated) and how many
+ * questions of its type are still to answer.
+ */
 export async function ratingsOf(householdId: string, ownerUserId: string, positions: ReadonlyArray<{ id: string; assetClass: AssetClass }>) {
-  const out = new Map<string, number | null>();
+  const out = new Map<string, { rating: number | null; pending: number }>();
   if (positions.length === 0) return out;
   const ids = positions.map((p) => p.id);
   const [rows, questions, answers] = await Promise.all([
@@ -122,7 +127,11 @@ export async function ratingsOf(householdId: string, ownerUserId: string, positi
   for (const p of positions) {
     const qs = new Set(questions.filter((q) => q.assetClass === p.assetClass).map((q) => q.id));
     const mine = answers.filter((a) => a.positionId === p.id && qs.has(a.questionId));
-    out.set(p.id, effectiveRating({ typed: typed.get(p.id) ?? null, questionsCount: qs.size, yesCount: mine.filter((a) => a.yes).length, answered: mine.length }));
+    const t = typed.get(p.id) ?? null;
+    out.set(p.id, {
+      rating: effectiveRating({ typed: t, questionsCount: qs.size, yesCount: mine.filter((a) => a.yes).length, answered: mine.length }),
+      pending: pendingAnswers({ typed: t, questionsCount: qs.size, answered: mine.length }),
+    });
   }
   return out;
 }

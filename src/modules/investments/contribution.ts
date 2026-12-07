@@ -29,6 +29,8 @@ export interface ContributionAssetInput {
   rating: number | null;
   /** The last quote of one quota, in cents; null when there is none. */
   priceCents: number | null;
+  /** Questions of the type still to answer to close the rating (they count as "no" meanwhile). */
+  pendingAnswers?: number;
 }
 
 export interface ContributionClassInput {
@@ -41,6 +43,7 @@ export interface ContributionClassInput {
 }
 
 export interface ContributionAsset extends ContributionAssetInput {
+  pendingAnswers: number;
   /** Whole quotas to buy; null when the asset has no quote (its share is in reais then). */
   quotas: number | null;
   buyCents: number;
@@ -80,7 +83,8 @@ function assetsOf(buyCents: number, positions: readonly ContributionAssetInput[]
   const targets = splitByWeight(buyCents, order.map((p) => p.rating ?? 0));
   let carry = 0;
   let spent = 0;
-  const assets = order.map((p, i) => {
+  const assets = order.map((input, i): ContributionAsset => {
+    const p = { ...input, pendingAnswers: input.pendingAnswers ?? 0 };
     if (!p.rating) return { ...p, quotas: p.priceCents === null ? null : 0, buyCents: 0 };
     const target = targets[i]! + carry;
     if (p.priceCents === null || p.priceCents <= 0) {

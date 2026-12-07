@@ -25,6 +25,17 @@ export function effectiveRating(input: { typed: number | null; questionsCount: n
   return input.typed;
 }
 
+/**
+ * The questions still to answer to close the rating of an asset (carteira L16c): meanwhile they count as "no", so the
+ * screen asks for them. An asset rated by its answers, or with no rating at all, misses the questions it has not
+ * answered; one with a typed rating and no answer uses the typed one and misses none.
+ */
+export function pendingAnswers(input: { typed: number | null; questionsCount: number; answered: number }): number {
+  if (input.questionsCount <= 0) return 0;
+  if (input.answered === 0 && input.typed !== null) return 0;
+  return Math.max(0, input.questionsCount - input.answered);
+}
+
 export interface QuestionInput {
   /** The id of a question kept from before (its answers stay); left out for a new one. */
   id?: string;
