@@ -171,6 +171,47 @@ describe.skipIf(!adminUrl)('card paying account, invoice in the cash flow and li
     });
   });
 
+  describe('an invoice overdue for more than a month is still its own payment', () => {
+    // 07/12/2026: October (due 12/10) and November (due 12/11) are overdue; the walk used to start in November
+    const DEC = utc(2026, 12, 7);
+    async function flowDec(cardId: string) {
+      await prisma.account.updateMany({ where: { householdId, type: 'CREDIT', id: { not: cardId } }, data: { isActive: false } });
+      await prisma.account.updateMany({ where: { id: cardId }, data: { isActive: true } });
+      const { loadCashFlow } = await import('../dashboard/cash-flow.loader.js');
+      return loadCashFlow({ householdId, days: 30, today: DEC });
+    }
+    const purchases = [
+      { key: 'out', amount: 484.9, date: utc(2026, 9, 20) },
+      { key: 'nov', amount: 729.9, date: utc(2026, 10, 20) },
+    ];
+    const byMonth = <T extends { month?: string; invoiceMonth?: string | null }>(list: T[]) => list.sort((a, b) => String(a.month ?? a.invoiceMonth).localeCompare(String(b.month ?? b.invoiceMonth)));
+
+    it('without a paying account: October and November are two entries, October with its own due day', async () => {
+      const card = await newCard('Cartao Dezembro Sem Pagadora', null, purchases);
+      const flow = await flowDec(card);
+      expect(byMonth(flow.unassignedInvoices).map((u) => [u.month, u.amount, u.dueDate])).toEqual([
+        ['2026-10', 484.9, '2026-10-12'],
+        ['2026-11', 729.9, '2026-11-12'],
+      ]);
+    });
+
+    it('with a paying account: two events, one per invoice', async () => {
+      const card = await newCard('Cartao Dezembro Com Pagadora', checkingId, purchases);
+      const events = (await flowDec(card)).days.flatMap((d) => d.events).filter((e) => e.source === 'invoice');
+      expect(byMonth(events).map((e) => [e.invoiceMonth, e.amount, e.originalDate])).toEqual([
+        ['2026-10', -484.9, '2026-10-12'],
+        ['2026-11', -729.9, '2026-11-12'],
+      ]);
+    });
+
+    it('with October paid, only November is left', async () => {
+      const card = await newCard('Cartao Dezembro Out Paga', null, purchases);
+      await pay(card, '2026-10', 484.9, utc(2026, 11, 1));
+      const flow = await flowDec(card);
+      expect(flow.unassignedInvoices.map((u) => [u.month, u.amount])).toEqual([['2026-11', 729.9]]);
+    });
+  });
+
   describe('oldestOpenMonth of the invoice route', () => {
     it('with October and November open, it is October (also when November is the one being looked at)', async () => {
       const card = await newCard('Cartao Duas Abertas', checkingId, [
