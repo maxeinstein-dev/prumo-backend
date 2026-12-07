@@ -17,9 +17,11 @@ describe('add_fii_data migration (carteira L19)', () => {
   const all = readdirSync(migrationsDir).filter((n) => /^\d{14}_/.test(n));
   const folder = all.find((n) => n.endsWith('_add_fii_data'));
 
-  it('exists and runs after the sector suggestions of L17b', () => {
+  it('exists and runs after the sector suggestions of L17b and L17c', () => {
     expect(folder).toBeDefined();
     const l17b = all.find((n) => n.endsWith('_add_sector_suggestions'));
+    const l17c = all.find((n) => n.endsWith('_add_sector_suggestion_runs'));
+    if (l17c) expect(folder! > l17c).toBe(true);
     expect(folder! > l17b!).toBe(true);
   });
 
