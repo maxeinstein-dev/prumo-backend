@@ -1,0 +1,108 @@
+import { prisma } from '../../shared/db/prisma.js';
+import { NotFoundError } from '../../shared/errors/index.js';
+import { effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
+import { cashEffectCents, computePosition, type CalcMovement, type MovementType, type PositionKind } from './investments.calc.js';
+import { loadMarketData, valuePosition, type ValuablePosition } from './investments.valuation.js';
+import { buildPortfolio, type Portfolio, type PortfolioPositionInput } from './portfolio.js';
+
+/**
+ * Database side of the portfolio (carteira L2): every active INVESTMENT account of a household together, or one of
+ * them. Reads only. The value of each position comes from the very functions the account screen uses (valuePosition,
+ * computePosition), and the cash at the broker is the same sum (balance - buys + sells + income, closed positions
+ * included), so the portfolio and GET /investments/accounts/:id/positions cannot disagree: portfolio.loader.test.ts
+ * locks the two together.
+ */
+
+interface DecimalLike {
+  toNumber(): number;
+}
+interface AccountRow {
+  id: string;
+  name: string;
+  balance: DecimalLike;
+}
+interface PositionRow extends ValuablePosition {
+  id: string;
+  accountId: string;
+  assetClass: AssetClass | null;
+  name: string;
+}
+interface MovementRow {
+  id: string;
+  positionId: string;
+  type: MovementType;
+  date: Date;
+  quantity: DecimalLike | null;
+  amount: DecimalLike;
+  createdAt: Date;
+}
+
+const cents = (d: DecimalLike): number => Math.round(d.toNumber() * 100);
+const dayOf = (d: Date): string => d.toISOString().slice(0, 10);
+const todayDay = (): string => new Date().toISOString().slice(0, 10);
+
+export async function loadPortfolio(opts: { householdId: string; accountId?: string; asOf?: string }): Promise<Portfolio> {
+  const asOf = opts.asOf ?? todayDay();
+  const accounts = (await prisma.account.findMany({
+    where: { householdId: opts.householdId, type: 'INVESTMENT', isActive: true, ...(opts.accountId ? { id: opts.accountId } : {}) },
+    orderBy: { createdAt: 'asc' },
+    select: { id: true, name: true, balance: true },
+  })) as unknown as AccountRow[];
+  if (opts.accountId && accounts.length === 0) throw new NotFoundError('Investment account');
+  if (accounts.length === 0) return buildPortfolio({ asOf, cashCents: 0, positions: [] });
+
+  const accountIds = accounts.map((a) => a.id);
+  const positions = (await prisma.investmentPosition.findMany({
+    where: { accountId: { in: accountIds } },
+    orderBy: [{ createdAt: 'asc' }],
+  })) as unknown as PositionRow[];
+  const movements = (await prisma.investmentMovement.findMany({
+    where: { position: { accountId: { in: accountIds } } },
+    orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
+  })) as unknown as MovementRow[];
+
+  const accountOf = new Map(accounts.map((a) => [a.id, a]));
+  const byPosition = new Map<string, CalcMovement[]>();
+  // Every movement counts in the cash, those of closed positions too.
+  let cashCents = accounts.reduce((s, a) => s + cents(a.balance), 0);
+  for (const m of movements) {
+    const amountCents = cents(m.amount);
+    cashCents += cashEffectCents(m.type, amountCents);
+    const calc: CalcMovement = {
+      id: m.id,
+      type: m.type,
+      date: dayOf(m.date),
+      createdAt: m.createdAt,
+      quantity: m.quantity ? m.quantity.toNumber() : null,
+      amountCents,
+    };
+    byPosition.set(m.positionId, [...(byPosition.get(m.positionId) ?? []), calc]);
+  }
+
+  const market = await loadMarketData(positions, asOf);
+  const inputs: PortfolioPositionInput[] = positions
+    .filter((p) => accountOf.has(p.accountId))
+    .map((p) => {
+      const own = byPosition.get(p.id) ?? [];
+      const valuation = valuePosition(p, own, market, asOf);
+      const figures = computePosition(p.kind as PositionKind, own);
+      return {
+        id: p.id,
+        accountId: p.accountId,
+        accountName: accountOf.get(p.accountId)!.name,
+        kind: p.kind,
+        assetClass: effectiveAssetClass(p.kind, p.assetClass),
+        ticker: p.ticker,
+        name: p.name,
+        indexer: p.indexer,
+        rate: p.rate ? p.rate.toNumber() : null,
+        maturityDate: p.maturityDate ? dayOf(p.maturityDate) : null,
+        closedAt: p.closedAt ? dayOf(p.closedAt) : null,
+        quantity: figures.quantity,
+        avgPrice: figures.avgPrice,
+        movements: own,
+        valuation,
+      };
+    });
+  return buildPortfolio({ asOf, cashCents, positions: inputs });
+}

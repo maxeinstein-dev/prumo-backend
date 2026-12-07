@@ -11,6 +11,9 @@ import { computePosition, divRound, sortMovements, toMicro, type CalcMovement } 
  * Fixed income (always an estimate, except on the day of a manual anchor):
  *  - Each application grows from its own date; a redemption is taken out of the estimate on its date (never below
  *    zero). Growth is multiplicative, so the value is carried from event to event.
+ *  - An INCOME (interest paid into the account, as a title with monthly interest does) is taken out of the estimate on
+ *    its date too: the money left the title. The amount applied (the cost) does not change. Without this the estimate
+ *    of such a title would keep compounding interest that was already paid, and the income would count twice.
  *  - A manual anchor (the value seen at the broker on a date) replaces everything up to its date: movements dated on or
  *    before it are inside it; later ones are applied on top. A date before the anchor ignores it.
  *  - A rate dated D accrues over day D, so the value on date D holds the rates of the days before D (on the day of the
@@ -220,7 +223,7 @@ export function valueFixedIncomePosition(input: FixedIncomeInput): FixedIncomeVa
   };
 
   const useAnchor = anchor !== null && anchor.date <= asOf;
-  const ordered = sortMovements(input.movements).filter((m) => m.type !== 'INCOME' && m.date <= asOf && (!useAnchor || m.date > anchor!.date));
+  const ordered = sortMovements(input.movements).filter((m) => m.date <= asOf && (!useAnchor || m.date > anchor!.date));
 
   let value = new D(0);
   let cursor = asOf;
@@ -233,7 +236,9 @@ export function valueFixedIncomePosition(input: FixedIncomeInput): FixedIncomeVa
   for (const m of ordered) {
     value = value.mul(growth(cursor, m.date));
     cursor = m.date;
-    value = m.type === 'SELL' ? D.max(new D(0), value.minus(m.amountCents)) : value.plus(m.amountCents);
+    // A redemption and an interest paid into the account both leave the title (never below zero); only the redemption
+    // lowers the amount applied, and that is computePosition's business, not this estimate's.
+    value = m.type === 'SELL' || m.type === 'INCOME' ? D.max(new D(0), value.minus(m.amountCents)) : value.plus(m.amountCents);
   }
   value = value.mul(growth(cursor, asOf));
 

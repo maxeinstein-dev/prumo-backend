@@ -216,12 +216,47 @@ describe('valueFixedIncomePosition: further applications, redemptions and the ma
     expect(v.valueCents).toBe(0);
   });
 
-  it('an income on a fixed income position does not change its value', () => {
+  // Carteira L2 (spec 4.11): a title that pays its interest into the account does not keep that interest inside it.
+  it('interest paid out leaves the estimate on its date: 1000 x 1,0005^3 - 1,50 = 1000,00075, then 2 more days = 1001,00', () => {
     const v = valueFixedIncomePosition({
       ...base, anchor: null, asOf: '2026-11-09',
-      movements: [mv('OPENING', '2026-11-02', 100000), mv('INCOME', '2026-11-05', 5000)],
+      movements: [mv('OPENING', '2026-11-02', 100000), mv('INCOME', '2026-11-05', 150)],
     });
-    expect(v.valueCents).toBe(100250);
+    // 1000,000750125 x 1,0005^2 (05 and 06 accrue) = 1001,00100088 -> 1001,00; without the payment it would be 1002,50
+    expect(v.valueCents).toBe(100100);
+  });
+
+  it('the interest paid out does not change the amount applied (the cost)', () => {
+    const v = valueFixedIncomePosition({
+      ...base, anchor: null, asOf: '2026-11-09',
+      movements: [mv('OPENING', '2026-11-02', 100000), mv('INCOME', '2026-11-05', 150)],
+    });
+    expect(v.costCents).toBe(100000);
+  });
+
+  it('an income larger than the estimate leaves zero, never a negative value', () => {
+    const v = valueFixedIncomePosition({
+      ...base, anchor: null, asOf: '2026-11-09',
+      movements: [mv('OPENING', '2026-11-02', 100000), mv('INCOME', '2026-11-05', 200000)],
+    });
+    expect(v.valueCents).toBe(0);
+  });
+
+  it('interest paid on or before the anchor is already inside it', () => {
+    const v = valueFixedIncomePosition({
+      ...base, anchor: { amountCents: 105000, date: '2026-11-06' }, asOf: '2026-11-06',
+      movements: [mv('OPENING', '2026-11-02', 100000), mv('INCOME', '2026-11-05', 150), mv('INCOME', '2026-11-06', 150)],
+    });
+    expect(v.valueCents).toBe(105000);
+  });
+
+  it('interest paid after the anchor leaves the estimate: 1050 x 1,0005^2 - 5,00 = 1046,05, one more day = 1046,57', () => {
+    const v = valueFixedIncomePosition({
+      ...base, anchor: { amountCents: 105000, date: '2026-11-06' }, asOf: '2026-11-11',
+      movements: [mv('OPENING', '2026-11-02', 100000), mv('INCOME', '2026-11-10', 500)],
+    });
+    // 06 and 09 accrue up to the 10th: 1051,0502625 - 5,00 = 1046,0502625; the 10th accrues: x 1,0005 = 1046,5733 -> 1046,57
+    expect(v.valueCents).toBe(104657);
   });
 
   it('on the day of the manual anchor the value is the anchor itself, and it is not an estimate', () => {
