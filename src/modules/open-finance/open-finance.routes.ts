@@ -12,6 +12,7 @@ import { recordInstallmentCheck, type InstallmentLogDb } from './installment-che
 import { calculateCreditCardInvoice } from '../transactions/credit-card-invoice.service.js';
 import { checkInvestments, type InvestmentsDb, type PrumoPortfolio } from './open-finance.investments.js';
 import { listPositions, loadAccount } from '../investments/investments.service.js';
+import { checkIncomes, createIncomeMovement, launchIncomes, type IncomeCheckDb } from '../investments/income-check.js';
 import { ForbiddenError } from '../../shared/errors/app-error.js';
 import { importOpenFinance, type ImportDb } from './open-finance.import.js';
 import { listSavings, replaceSavings, type SavingsDb } from './open-finance.savings.service.js';
@@ -48,6 +49,13 @@ const replaceLinksSchema = z.object({
 const addItemSchema = z.object({ itemId: z.string().uuid() });
 const itemParamsSchema = z.object({ itemId: z.string().uuid() });
 const replaceItemSchema = z.object({ newItemId: z.string().uuid() });
+
+const launchIncomeSchema = z.object({ transactionIds: z.array(z.string().trim().min(1).max(100)).min(1).max(50) });
+
+/** Today in Brazil (the day of a payment at the broker), 'YYYY-MM-DD'. */
+function todayString(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+}
 
 const objectResponse = {
   200: { type: 'object', properties: { success: { type: 'boolean' }, data: { type: 'object', additionalProperties: true } } },
@@ -334,6 +342,58 @@ export async function openFinanceRoutes(app: FastifyInstance) {
       checkInvestments({ householdId, db: prisma as unknown as InvestmentsDb, client: clientFromEnv(), loadPortfolio }),
     );
     return reply.send({ success: true, data: { accounts } });
+  });
+
+  /**
+   * GET /open-finance/investments/income : the income the broker paid in the last 90 days, as Pluggy shows it, against
+   * the INCOME movements of each linked investment account (carteira L11): paid and not launched, launched and not seen
+   * at the bank, and income texts naming no position. Reads only.
+   */
+  app.get('/investments/income', {
+    schema: {
+      description: 'Check the income paid by the broker in the last 90 days (Open Finance transactions) against the INCOME movements of each linked investment account: paid and not launched, launched and not seen at the bank, unrecognized texts. Reads only',
+      tags: ['Open Finance'],
+      security: [{ bearerAuth: [] }],
+      response: objectResponse,
+    },
+  }, async (request, reply) => {
+    const query = householdQuerySchema.parse(request.query);
+    const householdId = query.householdId ?? await ensurePersonalHousehold(request);
+    await requireHouseholdMember(request, householdId);
+    const data = await withPluggyErrors(() =>
+      checkIncomes({ householdId, db: prisma as unknown as IncomeCheckDb, client: clientFromEnv(), today: todayString() }),
+    );
+    return reply.send({ success: true, data });
+  });
+
+  /**
+   * POST /open-finance/investments/income/launch (EDITOR+): launches the chosen bank incomes as INCOME movements
+   * (`sourceRef = pluggy:<id>`), after reading Pluggy again. An income no longer paid and not launched is skipped and
+   * reported; the same income is never launched twice.
+   */
+  app.post('/investments/income/launch', {
+    schema: {
+      description: 'Launch the chosen Open Finance incomes as INCOME movements (reference pluggy:<transaction id>); Pluggy is read again and anything launched meanwhile is skipped and reported (EDITOR+)',
+      tags: ['Open Finance'],
+      security: [{ bearerAuth: [] }],
+      response: objectResponse,
+    },
+  }, async (request, reply) => {
+    const query = householdQuerySchema.parse(request.query);
+    const body = launchIncomeSchema.parse(request.body ?? {});
+    const householdId = query.householdId ?? await ensurePersonalHousehold(request);
+    await requireEditor(request, householdId);
+    const data = await withPluggyErrors(() =>
+      launchIncomes({
+        householdId,
+        db: prisma as unknown as IncomeCheckDb,
+        client: clientFromEnv(),
+        today: todayString(),
+        transactionIds: body.transactionIds,
+        createIncome: createIncomeMovement(householdId),
+      }),
+    );
+    return reply.send({ success: true, data });
   });
 
   /**
