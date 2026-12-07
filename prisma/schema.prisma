@@ -1272,6 +1272,15 @@ enum InvestmentKind {
   FIXED_INCOME
 }
 
+// What the portfolio groups a position by (carteira L1). Apart from the kind, which decides how the position is valued.
+enum InvestmentAssetClass {
+  STOCK
+  REAL_ESTATE_FUND
+  TREASURY
+  FIXED_INCOME
+  OTHER
+}
+
 enum InvestmentIndexer {
   CDI
   IPCA
@@ -1293,6 +1302,7 @@ model InvestmentPosition {
   householdId   String            @map("household_id") @db.Uuid
   accountId     String            @map("account_id") @db.Uuid
   kind          InvestmentKind
+  assetClass    InvestmentAssetClass? @map("asset_class") // null on positions created before the class existed
   ticker        String?           @db.VarChar(20) // STOCK_EXCHANGE only
   name          String            @db.VarChar(120)
   savingsGoalId String?           @map("savings_goal_id") @db.Uuid

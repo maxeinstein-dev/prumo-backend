@@ -254,6 +254,55 @@ describe('createPosition', () => {
   });
 });
 
+describe('asset class (carteira L1)', () => {
+  it('create stores the class sent; without one the column stays null', async () => {
+    await createPosition(account() as never, { kind: 'STOCK_EXCHANGE', ticker: 'TEST11', name: 'Fundo Exemplo', assetClass: 'REAL_ESTATE_FUND' });
+    expect(db.investmentPosition.create.mock.calls[0]![0].data).toMatchObject({ assetClass: 'REAL_ESTATE_FUND' });
+    await createPosition(account() as never, { kind: 'STOCK_EXCHANGE', ticker: 'TEST11', name: 'Fundo Exemplo' });
+    expect(db.investmentPosition.create.mock.calls[1]![0].data).toMatchObject({ assetClass: null });
+  });
+
+  it('create refuses a class that does not fit the kind, and writes nothing', async () => {
+    await expect(
+      createPosition(account() as never, { kind: 'STOCK_EXCHANGE', ticker: 'TEST11', name: 'Fundo Exemplo', assetClass: 'TREASURY' }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    await expect(
+      createPosition(account() as never, { kind: 'FIXED_INCOME', name: 'Titulo Exemplo', indexer: 'CDI', rate: 100, assetClass: 'STOCK' }),
+    ).rejects.toMatchObject({ statusCode: 400 });
+    expect(db.investmentPosition.create).not.toHaveBeenCalled();
+  });
+
+  it('update sets the class, clears it with null, and leaves it alone when not sent', async () => {
+    await updatePosition(position() as never, { assetClass: 'STOCK' });
+    expect(db.investmentPosition.update.mock.calls[0]![0].data).toEqual({ assetClass: 'STOCK' });
+    await updatePosition(position({ assetClass: 'STOCK' }) as never, { assetClass: null });
+    expect(db.investmentPosition.update.mock.calls[1]![0].data).toEqual({ assetClass: null });
+    await updatePosition(position({ assetClass: 'STOCK' }) as never, { name: 'Outro nome' });
+    expect(db.investmentPosition.update.mock.calls[2]![0].data).toEqual({ name: 'Outro nome' });
+  });
+
+  it('update refuses a class that does not fit the kind of the position', async () => {
+    await expect(updatePosition(position() as never, { assetClass: 'FIXED_INCOME' })).rejects.toMatchObject({ statusCode: 400 });
+    const fixed = position({ kind: 'FIXED_INCOME', ticker: null, indexer: 'CDI', rate: dec(100) });
+    await expect(updatePosition(fixed as never, { assetClass: 'REAL_ESTATE_FUND' })).rejects.toMatchObject({ statusCode: 400 });
+    expect(db.investmentPosition.update).not.toHaveBeenCalled();
+  });
+
+  it('every reading returns the stored class and the one the portfolio groups by', async () => {
+    db.investmentPosition.findMany.mockResolvedValue([
+      position({ assetClass: 'REAL_ESTATE_FUND' }),
+      position({ id: '00000000-0000-4000-8000-000000000011', ticker: 'TEST3', assetClass: null }),
+      position({ id: '00000000-0000-4000-8000-000000000012', kind: 'FIXED_INCOME', ticker: null, indexer: 'CDI', rate: dec(100), assetClass: null }),
+    ]);
+    const res = await listPositions(account() as never, {});
+    expect(res.positions.map((p) => [p.assetClass, p.effectiveAssetClass])).toEqual([
+      ['REAL_ESTATE_FUND', 'REAL_ESTATE_FUND'],
+      [null, 'OTHER'],
+      [null, 'FIXED_INCOME'],
+    ]);
+  });
+});
+
 describe('updatePosition', () => {
   it('closing a stock position that still holds quantity is refused (the user decided on 25/11/2026)', async () => {
     db.investmentMovement.findMany.mockResolvedValue([movement('OPENING', '2026-01-10', 10, 1000)]);

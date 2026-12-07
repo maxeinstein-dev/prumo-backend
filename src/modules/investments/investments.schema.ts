@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { ASSET_CLASSES } from './investments.asset-class.js';
+
 const todayUtcDay = (): string => new Date().toISOString().slice(0, 10);
 
 const isRealDay = (value: string): boolean => {
@@ -44,6 +46,7 @@ const rate = numeric('Expected a number')
   .refine((n) => decimalPlaces(n, 4), 'At most four decimal places');
 
 export const investmentKindSchema = z.enum(['STOCK_EXCHANGE', 'FIXED_INCOME']);
+export const assetClassSchema = z.enum(ASSET_CLASSES);
 export const indexerSchema = z.enum(['CDI', 'IPCA', 'SELIC', 'PREFIXED']);
 export const movementTypeSchema = z.enum(['OPENING', 'BUY', 'SELL', 'INCOME']);
 
@@ -84,6 +87,8 @@ const anchorSchema = z.object({ amount: z.preprocess((v) => (typeof v === 'strin
 export const createPositionSchema = z
   .object({
     kind: investmentKindSchema,
+    /** What the portfolio groups by; must fit the kind (investments.asset-class.ts). */
+    assetClass: assetClassSchema.optional(),
     ticker: ticker.optional(),
     name,
     savingsGoalId: z.string().uuid().nullable().optional(),
@@ -99,6 +104,8 @@ export type CreatePositionInput = z.infer<typeof createPositionSchema>;
 export const updatePositionSchema = z
   .object({
     name: name.optional(),
+    /** null clears the class. */
+    assetClass: assetClassSchema.nullable().optional(),
     savingsGoalId: z.string().uuid().nullable().optional(),
     indexer: indexerSchema.optional(),
     rate: rate.optional(),

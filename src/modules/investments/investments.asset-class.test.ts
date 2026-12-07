@@ -1,0 +1,80 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+
+import { ASSET_CLASSES, assertAssetClassFitsKind, effectiveAssetClass } from './investments.asset-class.js';
+import { createPositionSchema, updatePositionSchema } from './investments.schema.js';
+
+describe('asset class of a position (carteira L1)', () => {
+  it('the classes are the five the user chose: stock, real-estate fund, treasury, fixed income and other', () => {
+    expect([...ASSET_CLASSES].sort()).toEqual(['FIXED_INCOME', 'OTHER', 'REAL_ESTATE_FUND', 'STOCK', 'TREASURY']);
+  });
+
+  it('a stored class wins', () => {
+    expect(effectiveAssetClass('STOCK_EXCHANGE', 'REAL_ESTATE_FUND')).toBe('REAL_ESTATE_FUND');
+    expect(effectiveAssetClass('FIXED_INCOME', 'TREASURY')).toBe('TREASURY');
+  });
+
+  it('a position with no class yet: fixed income falls in fixed income, the exchange in "other"', () => {
+    expect(effectiveAssetClass('FIXED_INCOME', null)).toBe('FIXED_INCOME');
+    expect(effectiveAssetClass('STOCK_EXCHANGE', null)).toBe('OTHER');
+  });
+
+  it('the class must fit how the position is valued: exchange classes on the exchange, treasury and fixed income on fixed income', () => {
+    expect(() => assertAssetClassFitsKind('STOCK_EXCHANGE', 'STOCK')).not.toThrow();
+    expect(() => assertAssetClassFitsKind('STOCK_EXCHANGE', 'REAL_ESTATE_FUND')).not.toThrow();
+    expect(() => assertAssetClassFitsKind('FIXED_INCOME', 'TREASURY')).not.toThrow();
+    expect(() => assertAssetClassFitsKind('FIXED_INCOME', 'FIXED_INCOME')).not.toThrow();
+    expect(() => assertAssetClassFitsKind('STOCK_EXCHANGE', 'TREASURY')).toThrow(/asset class/i);
+    expect(() => assertAssetClassFitsKind('STOCK_EXCHANGE', 'FIXED_INCOME')).toThrow(/asset class/i);
+    expect(() => assertAssetClassFitsKind('FIXED_INCOME', 'STOCK')).toThrow(/asset class/i);
+    expect(() => assertAssetClassFitsKind('FIXED_INCOME', 'REAL_ESTATE_FUND')).toThrow(/asset class/i);
+  });
+
+  it('"other" and "no class" fit both kinds', () => {
+    for (const kind of ['STOCK_EXCHANGE', 'FIXED_INCOME'] as const) {
+      expect(() => assertAssetClassFitsKind(kind, 'OTHER')).not.toThrow();
+      expect(() => assertAssetClassFitsKind(kind, null)).not.toThrow();
+      expect(() => assertAssetClassFitsKind(kind, undefined)).not.toThrow();
+    }
+  });
+});
+
+describe('asset class in the request schemas', () => {
+  const base = { kind: 'STOCK_EXCHANGE', ticker: 'TEST11', name: 'Fundo Exemplo' };
+
+  it('create accepts a known class and leaves it out when not sent', () => {
+    expect(createPositionSchema.parse({ ...base, assetClass: 'REAL_ESTATE_FUND' }).assetClass).toBe('REAL_ESTATE_FUND');
+    expect(createPositionSchema.parse(base).assetClass).toBeUndefined();
+  });
+
+  it('create and update refuse an unknown class', () => {
+    expect(() => createPositionSchema.parse({ ...base, assetClass: 'CRYPTO' })).toThrow();
+    expect(() => updatePositionSchema.parse({ assetClass: 'fii' })).toThrow();
+  });
+
+  it('update accepts a class alone, and null to clear it', () => {
+    expect(updatePositionSchema.parse({ assetClass: 'STOCK' })).toEqual({ assetClass: 'STOCK' });
+    expect(updatePositionSchema.parse({ assetClass: null })).toEqual({ assetClass: null });
+  });
+});
+
+describe('the migration is additive', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'prisma');
+  const folder = readdirSync(join(root, 'migrations')).find((d) => d.endsWith('_add_investment_asset_class'));
+
+  it('exists and only creates the enum and adds a nullable column', () => {
+    expect(folder).toBeDefined();
+    const sql = readFileSync(join(root, 'migrations', folder!, 'migration.sql'), 'utf8');
+    expect(sql).toMatch(/CREATE TYPE "InvestmentAssetClass" AS ENUM \('STOCK', 'REAL_ESTATE_FUND', 'TREASURY', 'FIXED_INCOME', 'OTHER'\)/);
+    expect(sql).toMatch(/ALTER TABLE "investment_positions" ADD COLUMN\s+"asset_class" "InvestmentAssetClass";/);
+    const statements = sql.split('\n').filter((l) => l.trim() && !l.trim().startsWith('--')).join(' ');
+    expect(statements).not.toMatch(/DROP |NOT NULL|UPDATE |DELETE |ALTER COLUMN/i);
+  });
+
+  it('the Prisma model maps the same nullable column', () => {
+    const schema = readFileSync(join(root, 'schema.prisma'), 'utf8');
+    expect(schema).toMatch(/assetClass\s+InvestmentAssetClass\?\s+@map\("asset_class"\)/);
+  });
+});
