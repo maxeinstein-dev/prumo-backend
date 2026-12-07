@@ -143,15 +143,24 @@ export async function loadInvoiceAmounts(
   const currentNetExpenses = currentPeriodTransactions.reduce((sum: number, t) => sum + signedDebtAmount(t), 0);
 
   // Each invoice is paid on its own (P30): its amount is its own net purchases, what is left is that minus the payments
-  // tagged to it. What the card still owes from earlier invoices is `previousOpenCents`, apart. A payment above the
-  // invoice (and a net credit of its window) pays the earlier debt down, so nothing is paid twice and nothing is lost:
-  // previousOpen + remaining is exactly the running debt the statement always showed (`runningCents`).
+  // tagged to it. A payment above its invoice (and a net credit of a window) pays the earlier open invoices, oldest
+  // first, so nothing is paid twice and nothing is lost: the card debt is the sum of what is left of every invoice.
   const ownNetCents = toCents(currentNetExpenses);
   const invoiceAmountCents = Math.max(0, ownNetCents);
   const paidCents = toCents(payments.currentTotal);
-  const remainingCents = Math.max(0, invoiceAmountCents - paidCents);
-  const surplusCents = Math.max(0, paidCents - invoiceAmountCents) + Math.max(0, -ownNetCents);
-  const previousOpenRaw = Math.max(0, toCents(previousBalance) - surplusCents);
+  const viewedOrdinal = invoiceOrdinal(invoice.year, invoice.monthNum);
+  const allocation = await allocateInvoicePayments(client, {
+    householdId,
+    accountId,
+    closingDay: effectiveClosingDay(account),
+    today,
+    viewedOrdinal,
+    openingDebtCents: previousTransactions.length === 0 ? toCents(previousBalance) : 0,
+  });
+  const remainingCents = allocation.remaining.get(viewedOrdinal) ?? 0;
+  const allocatedCents = allocation.allocated.get(viewedOrdinal) ?? 0;
+  let previousOpenRaw = 0;
+  for (const [ordinal, left] of allocation.remaining) if (ordinal < viewedOrdinal) previousOpenRaw += left;
   // One-cent residues of summed decimals are not a debt
   const previousOpenCents = previousOpenRaw <= 1 ? 0 : previousOpenRaw;
   return {
@@ -162,11 +171,85 @@ export async function loadInvoiceAmounts(
     payments,
     invoiceAmountCents,
     paidCents,
+    /** What a payment of an LATER invoice above its amount already covered of this one. */
+    allocatedCents,
     remainingCents,
     previousOpenCents,
-    /** Running debt up to and including this invoice (previous open + what is left of it). */
+    /** Running debt up to and including this invoice, by the statement's own rule (previous balance + own - payments). */
     runningCents: Math.max(0, toCents(previousBalance) + ownNetCents - paidCents),
   };
+}
+
+/** Invoice ordinal (year * 12 + zero-based month) a card purchase dated `date` belongs to. */
+function purchaseInvoiceOrdinal(date: Date, closingDay: number | null): number {
+  const base = invoiceOrdinal(date.getUTCFullYear(), date.getUTCMonth() + 1);
+  for (const ordinal of [base, base + 1]) {
+    const w = creditCardInvoiceWindow(Math.floor(ordinal / 12), (ordinal % 12) + 1, closingDay);
+    if (date >= w.start && date <= w.end) return ordinal;
+  }
+  return base;
+}
+
+/**
+ * What is left of every invoice of a card once the payments above their own invoice are spread over the earlier open
+ * ones, oldest first (a net credit of a window is spread the same way). Keyed by invoice ordinal; the debt the card
+ * had before its first purchase (`openingDebtCents`) is the oldest "invoice". Pure arithmetic on whole cents, so the
+ * remainders add up to the card debt exactly.
+ */
+async function allocateInvoicePayments(
+  client: Pick<Prisma.TransactionClient, 'transaction'>,
+  params: { householdId: string; accountId: string; closingDay: number | null; today: Date; viewedOrdinal: number; openingDebtCents: number }
+) {
+  const { householdId, accountId, closingDay, today, viewedOrdinal } = params;
+  const purchases = await client.transaction.findMany({
+    where: { accountId, householdId, ...withoutPaymentMarkerWhere() },
+    select: { date: true, amount: true, type: true, categoryName: true },
+  });
+  const paymentRows = await client.transaction.findMany({
+    where: { householdId, ...invoicePaymentOfCardWhere(accountId), date: { lte: today } },
+    select: { amount: true, attachmentUrl: true, invoicePaymentAccountId: true, invoicePaymentMonth: true },
+  });
+  const own = new Map<number, number>([[viewedOrdinal, 0]]);
+  for (const t of purchases) {
+    const ordinal = purchaseInvoiceOrdinal(t.date, closingDay);
+    own.set(ordinal, (own.get(ordinal) ?? 0) + toCents(signedDebtAmount(t)));
+  }
+  const paid = new Map<number, number>();
+  for (const row of paymentRows) {
+    const ordinal = invoicePaymentOrdinal(row, accountId);
+    if (ordinal === null) continue;
+    paid.set(ordinal, (paid.get(ordinal) ?? 0) + toCents(row.amount.toNumber()));
+    if (!own.has(ordinal)) own.set(ordinal, 0);
+  }
+  const ordinals = [...own.keys()].sort((a, b) => a - b);
+  const opening = params.openingDebtCents > 0 ? (ordinals[0] ?? viewedOrdinal) - 1 : null;
+  if (opening !== null) {
+    own.set(opening, params.openingDebtCents);
+    ordinals.unshift(opening);
+  }
+
+  const remaining = new Map<number, number>();
+  const surplus = new Map<number, number>();
+  for (const o of ordinals) {
+    const amount = Math.max(0, own.get(o) ?? 0);
+    const p = paid.get(o) ?? 0;
+    remaining.set(o, Math.max(0, amount - p));
+    surplus.set(o, Math.max(0, p - amount) + Math.max(0, -(own.get(o) ?? 0)));
+  }
+  const allocated = new Map<number, number>();
+  for (const k of ordinals) {
+    let left = surplus.get(k)!;
+    for (const j of ordinals) {
+      if (j >= k || left <= 0) break;
+      const open = remaining.get(j)!;
+      if (open <= 0) continue;
+      const take = Math.min(left, open);
+      remaining.set(j, open - take);
+      allocated.set(j, (allocated.get(j) ?? 0) + take);
+      left -= take;
+    }
+  }
+  return { remaining, allocated };
 }
 
 /**
@@ -328,7 +411,7 @@ export async function calculateCreditCardInvoice(
   const totalCount = await prisma.transaction.count({ where: whereClause });
 
   // Paid by its own payments only: an earlier invoice still open does not keep this one unpaid
-  const isPaid = currentPaymentsTotal > 0 && amounts.remainingCents <= 1;
+  const isPaid = (currentPaymentsTotal > 0 || amounts.allocatedCents > 0) && amounts.remainingCents <= 1;
 
   // Statement view: dates, state and what the recurrences are still expected to add before closing.
   // `today` is the UTC date-only value (the recurrence cron uses the server's local date, which can differ by a day
@@ -773,7 +856,7 @@ export async function updateInvoicePayment(
       const [year, monthNum] = link.month.split('-').map(Number);
       const freshCard = (await tx.account.findUnique({ where: { id: cardId } }))!; // balance after the moves above
       const amounts = await loadInvoiceAmounts(tx, { householdId, account: freshCard, invoice: { year, monthNum }, today: utcToday() });
-      if (amounts.paidCents > 0 && amounts.remainingCents === 0) {
+      if ((amounts.paidCents > 0 || amounts.allocatedCents > 0) && amounts.remainingCents === 0) {
         await settlePendingPurchases(tx, cardId, householdId, amounts.currentPeriodTransactions);
       }
     }

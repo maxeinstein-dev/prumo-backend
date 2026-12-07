@@ -290,10 +290,10 @@ Rules applied:
 Each invoice is paid on its own. Three fields (reais, whole cents):
 
 - `invoiceAmount`: the net purchases of this invoice's window (refunds taken off), with no earlier balance, before any payment.
-- `remainingToPay`: `invoiceAmount` minus the payments tagged to this invoice, never negative. Paying without an `amount` pays exactly this.
-- `previousOpenAmount`: what the card still owes from earlier invoices (their purchases minus the payments tagged to them; a payment above its own invoice, or a net credit, pays this down). It also holds a debt the card had before its first purchase.
+- `remainingToPay`: `invoiceAmount` minus the payments tagged to this invoice, never negative. A payment tagged to a later invoice that is above that invoice's amount (and a net credit of a later window) pays the earlier open invoices first, oldest to newest, and counts here too. Paying without an `amount` pays exactly this.
+- `previousOpenAmount`: the sum of what is left (`remainingToPay` rule) of the earlier invoices. It also holds a debt the card had before its first purchase.
 
-`total` keeps its old meaning, the running debt: `previousOpenAmount + remainingToPay`. `isPaid` depends only on this invoice's own payments (an earlier open invoice does not keep it unpaid). The card debt is `previousOpenAmount + remainingToPay` of the invoice plus whatever later invoices hold.
+`isPaid` depends only on this invoice's payments, own or spread from a later one (an earlier open invoice does not keep it unpaid). The card debt is the sum of the `remainingToPay` of all its invoices (plus a debt from before the first purchase). `total` keeps the statement's old running-debt rule (previous balance + own - payments) and is not part of this sum.
 
 Payments of an invoice: undoing one (`DELETE /transactions/credit-cards/:accountId/undo-payment/:transactionId`), deleting its row (`DELETE /transactions/:id`, also in batch) and editing its amount, source account or date (`PATCH /transactions/:id`) all go through the same code: the money returns to (or is taken again from) the source account, the card balance and the limit, and no purchase is marked unpaid. An invoice is paid when the sum of its payments covers it; a partial payment changes no purchase. A payment that covers the invoice also settles the purchases of its window still pending (`paid = false`). A payment row cannot be created or marked through `POST /transactions` or `PATCH /transactions/:id` (400): use `POST /transactions/credit-cards/:accountId/pay-invoice`. Editing a payment into another type, category or attachment is refused with a message asking to undo the payment first.
 
