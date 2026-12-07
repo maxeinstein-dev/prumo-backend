@@ -469,9 +469,9 @@ export async function updateAccount(accountId: string, householdId: string, inpu
     throw new NotFoundError('Account');
   }
 
-  // Se for cartão de crédito e linkedAccountId for atualizado, buscar cor da conta vinculada
+  // Se for cartão de crédito sem cor e linkedAccountId for atualizado, herdar a cor da conta vinculada (um cartão que já tem cor a mantém)
   let accountColor = input.color;
-  if (currentAccount.type === 'CREDIT' && input.linkedAccountId !== undefined && !input.color) {
+  if (currentAccount.type === 'CREDIT' && input.linkedAccountId !== undefined && !input.color && !currentAccount.color) {
     if (input.linkedAccountId) {
       const linkedAccount = await prisma.account.findFirst({
         where: { 

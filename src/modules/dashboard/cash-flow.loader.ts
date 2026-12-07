@@ -3,6 +3,7 @@ import { BadRequestError, NotFoundError } from '../../shared/errors/index.js';
 import { addMonthKey } from '../transactions/credit-card-commitment.js';
 import { projectRecurrence, toCents, type ForecastRecurrence, type InvoiceState } from '../transactions/credit-card-invoice-forecast.js';
 import { calculateCreditCardInvoice, utcToday } from '../transactions/transactions.service.js';
+import type { InvoiceAllocation } from '../transactions/credit-card-invoice.service.js';
 import { invoicePaymentCardId, invoicePaymentOfCardWhere, isInvoicePayment } from '../transactions/invoice-payment-link.js';
 import { dayString, localDate } from '../recurring-transactions/recurring-dates.js';
 import { earlyDiscountQuoteOf, forecastBatch, referenceMonthOf } from '../recurring-transactions/recurring-forecast.js';
@@ -53,19 +54,45 @@ export function invoiceOwnCents(data: InvoiceSnapshot): number {
  * - invoice after invoice the carry grows by the invoice's own amount (`invoiceOwnCents`);
  * - a paid invoice (paid by its own payments only, P30) owes nothing itself and generates no payment, but the debt of an
  *   earlier open invoice stays in the carry; a payment above its amount reduces the carry (it paid earlier debt down);
- * - invoices due before today are summed together and give at most ONE overdue payment, today, when the net is above one
- *   cent; a net credit (or a one-cent residue) is not a payment and moves on to the next invoice, reducing its payment;
+ * - invoices due before today are one overdue payment each (their own month and due day; the loader moves it to today);
+ *   a credit among them cancels the debt of the others, oldest first, and a credit nobody needs (or a one-cent residue) is
+ *   not a payment and moves on to the next invoice, reducing its payment;
  * - any other invoice settles on its own due date when the carry is above one cent, and the carry returns to zero; a
  *   credit left at the end of the walk pays nothing (it is not income).
  */
 export function settleInvoices(walk: ReadonlyArray<{ month: string; data: InvoiceSnapshot }>, today: string): InvoiceSettlement[] {
   const out: InvoiceSettlement[] = [];
   let carry = walk.length > 0 ? toCents(walk[0]!.data.outstandingFromPrevious) : 0;
-  let overdueLast: { month: string; dueDate: string | null } | null = null;
+  // Consecutive invoices already due: each is its own payment, but a credit among them (a refund, an overpayment) cancels
+  // the debt of the others first, oldest first, so no phantom payment is left
+  let group: Array<{ month: string; dueDate: string | null; cents: number }> = [];
 
-  const settle = (month: string, dueDate: string | null, certainty: 'confirmed' | 'estimated', overdue: boolean): void => {
+  const flushGroup = (): void => {
+    const items = group;
+    group = [];
+    for (let j = 0; j < items.length; j++) {
+      let credit = -items[j]!.cents;
+      if (credit <= 0) continue;
+      items[j]!.cents = 0;
+      const order = [...items.keys()].filter((i) => i < j).concat([...items.keys()].filter((i) => i > j));
+      for (const i of order) {
+        if (credit <= 0) break;
+        const open = items[i]!.cents;
+        if (open <= 0) continue;
+        const take = Math.min(credit, open);
+        items[i]!.cents = open - take;
+        credit -= take;
+      }
+      carry -= credit; // what no invoice of the group needed is a credit for the next ones
+    }
+    for (const item of items) {
+      if (item.cents > 1) out.push({ month: item.month, dueDate: item.dueDate, amountCents: item.cents, certainty: 'confirmed', overdue: true });
+    }
+  };
+
+  const settle = (month: string, dueDate: string | null, certainty: 'confirmed' | 'estimated'): void => {
     if (carry > 1) {
-      out.push({ month, dueDate, amountCents: carry, certainty, overdue });
+      out.push({ month, dueDate, amountCents: carry, certainty, overdue: false });
       carry = 0;
     } else if (carry >= 0) {
       carry = 0; // a one-cent residue is not a debt; a credit (below zero) stays for the next invoice
@@ -74,22 +101,22 @@ export function settleInvoices(walk: ReadonlyArray<{ month: string; data: Invoic
 
   for (const { month, data } of walk) {
     if (data.state === 'paid') {
-      carry += invoiceOwnCents(data); // about zero; below zero when it was paid above its amount
+      // about zero; below zero when it was paid above its amount (that credit cancels the debt of an overdue one)
+      if (group.length > 0) group.push({ month, dueDate: data.dueDate, cents: invoiceOwnCents(data) });
+      else carry += invoiceOwnCents(data);
       continue;
     }
     const overdue = data.dueDate !== null && data.dueDate < today;
-    if (!overdue && overdueLast) {
-      settle(overdueLast.month, overdueLast.dueDate, 'confirmed', true);
-      overdueLast = null;
-    }
-    carry += invoiceOwnCents(data);
+    if (!overdue && group.length > 0) flushGroup();
     if (overdue) {
-      overdueLast = { month, dueDate: data.dueDate };
+      group.push({ month, dueDate: data.dueDate, cents: carry + invoiceOwnCents(data) });
+      carry = 0;
       continue;
     }
-    settle(month, data.dueDate, data.state === 'open' ? 'estimated' : 'confirmed', false);
+    carry += invoiceOwnCents(data);
+    settle(month, data.dueDate, data.state === 'open' ? 'estimated' : 'confirmed');
   }
-  if (overdueLast) settle(overdueLast.month, overdueLast.dueDate, 'confirmed', true);
+  if (group.length > 0) flushGroup();
   return out;
 }
 
@@ -361,8 +388,10 @@ async function invoiceEvents(
   const cashIds = new Set(accounts.filter((a) => (CASH_TYPES as readonly string[]).includes(a.type)).map((a) => a.id));
   const lastPayerOfCard = await lastPayers(householdId, cards.map((c) => c.id), today);
   const todayDate = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1, Number(today.slice(8, 10))));
+  // What each card still owes is allocated over its invoices once per request, not once per invoice
+  const allocationCache = new Map<string, Promise<InvoiceAllocation>>();
 
-  // The newest invoice is already closed in the month before today's; the walk ends in the month of the period end
+  // The newest invoice is already closed in the month before today's (the walk goes further back to the oldest one open); the walk ends in the month of the period end
   const firstMonth = addMonthKey(today.slice(0, 7), -1);
   const lastMonth = end.slice(0, 7);
 
@@ -373,11 +402,20 @@ async function invoiceEvents(
         : (lastPayerOfCard.get(card.id) && cashIds.has(lastPayerOfCard.get(card.id)!) ? lastPayerOfCard.get(card.id)! : null);
     if (payer && !scopeIds.has(payer)) continue;
 
-    const walk: Array<{ month: string; data: InvoiceSnapshot }> = [];
-    for (let month = firstMonth; month <= lastMonth; month = addMonthKey(month, 1)) {
-      const { data } = await calculateCreditCardInvoice(card.id, month, householdId, { limit: 1 }, { today: todayDate });
-      walk.push({ month, data });
-    }
+    const read = async (month: string) => ({
+      month,
+      data: (await calculateCreditCardInvoice(card.id, month, householdId, { limit: 1 }, { today: todayDate, allocationCache })).data as InvoiceSnapshot,
+    });
+    // The first invoice read says where the walk starts: the oldest invoice still open can be older than the window (what is
+    // before it is paid), so an invoice overdue for more than a month is its own payment and is not folded into the first one
+    const first = await read(firstMonth);
+    const oldest = (first.data as { oldestOpenMonth?: string | null }).oldestOpenMonth;
+    const months: string[] = [];
+    for (let m = oldest && oldest < firstMonth ? oldest : firstMonth; m < firstMonth; m = addMonthKey(m, 1)) months.push(m);
+    const earlierCount = months.length;
+    for (let m = addMonthKey(firstMonth, 1); m <= lastMonth; m = addMonthKey(m, 1)) months.push(m);
+    const others = await Promise.all(months.map(read)); // the card's allocation is shared, so these are cheap reads
+    const walk: Array<{ month: string; data: InvoiceSnapshot }> = [...others.slice(0, earlierCount), first, ...others.slice(earlierCount)];
     for (const result of settleInvoices(walk, today)) {
       if (result.dueDate === null) {
         unassigned.push({ accountId: card.id, accountName: card.name, month: result.month, dueDate: null, amountCents: result.amountCents, reason: 'no_due_date' });

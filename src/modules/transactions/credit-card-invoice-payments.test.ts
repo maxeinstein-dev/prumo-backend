@@ -57,6 +57,7 @@ const transactionApi = {
     return { count: 0 };
   }),
   delete: vi.fn(async (args: unknown) => updates.deleted(args)),
+  deleteMany: vi.fn(async (args: unknown) => { updates.deleted(args); return { count: 1 }; }),
 };
 const accountApi = {
   findFirst: vi.fn(async (args: { where: { id: string } }) => accounts.byId[args.where.id] ?? null),
@@ -72,7 +73,7 @@ vi.mock('../../shared/db/prisma.js', () => ({
     account: accountApi,
     transaction: transactionApi,
     recurringTransaction: { findMany: async () => [] },
-    $transaction: async (cb: (tx: unknown) => unknown) => cb({ account: accountApi, transaction: transactionApi }),
+    $transaction: async (cb: (tx: unknown) => unknown) => cb({ account: accountApi, transaction: transactionApi, $queryRaw: async () => [] }),
   },
 }));
 vi.mock('../../shared/services/balance.service.js', () => ({

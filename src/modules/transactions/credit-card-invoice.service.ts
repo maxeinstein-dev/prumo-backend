@@ -30,6 +30,27 @@ export function invoiceOrdinal(year: number, monthNum: number): number {
 }
 
 /**
+ * Locks the card row for the rest of the database transaction. Every writer of a card's invoice payments (pay, undo, edit,
+ * delete) takes this lock FIRST, then the payment row, then the source account: one order everywhere, so two of them on
+ * the same card wait for each other instead of reading the same remaining amount or deadlocking.
+ */
+export async function lockCard(tx: Prisma.TransactionClient, cardId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM accounts WHERE id = ${cardId}::uuid FOR UPDATE`;
+}
+
+export const PAYMENT_DATE_IN_FUTURE = 'A data do pagamento não pode ser futura.';
+
+/** A payment moves money when it is recorded, so it cannot be dated after today. */
+function assertNotFuture(date: Date | undefined): void {
+  if (date && dayString(date) > dayString(utcToday())) throw new BadRequestError(PAYMENT_DATE_IN_FUTURE);
+}
+
+/** 'YYYY-MM' of an invoice ordinal (the inverse of invoiceOrdinal). */
+function monthKeyOfOrdinal(ordinal: number): string {
+  return `${String(Math.floor(ordinal / 12)).padStart(4, '0')}-${String((ordinal % 12) + 1).padStart(2, '0')}`;
+}
+
+/**
  * Invoice ordinal (year * 12 + zero-based month) of the legacy payment text of this card; null when it is not a payment
  * of this card or the text cannot be read. Rows are read through invoicePaymentOrdinal, which also reads the columns.
  */
@@ -91,6 +112,8 @@ export async function loadInvoiceAmounts(
     account: { id: string; balance: { toNumber(): number }; closingDay?: number | null; dueDay?: number | null };
     invoice: { year: number; monthNum: number };
     today: Date;
+    /** One allocation per card for a whole request (the cash flow reads many invoices of the same card). */
+    allocationCache?: Map<string, Promise<InvoiceAllocation>>;
   }
 ) {
   const { householdId, account, invoice, today } = params;
@@ -99,17 +122,40 @@ export async function loadInvoiceAmounts(
   const invoiceStart = window.start;
   const invoiceEnd = window.end;
 
-  // Everything of the card before the invoice window (purchases only: payments are read by their tag)
-  const previousTransactions = await client.transaction.findMany({
-    where: { accountId, householdId, date: { lt: invoiceStart }, ...withoutPaymentMarkerWhere() },
-  });
-  const previousNetExpenses = previousTransactions.reduce((sum: number, t) => sum + signedDebtAmount(t), 0);
+  const viewedOrdinal = invoiceOrdinal(invoice.year, invoice.monthNum);
+  const allocationParams = {
+    householdId,
+    accountId,
+    closingDay: effectiveClosingDay(account),
+    today,
+    balanceCents: toCents(account.balance.toNumber()),
+  };
+  const cacheKey = `${accountId}:${dayString(today)}`;
+  let allocationPromise = params.allocationCache?.get(cacheKey);
+  if (!allocationPromise) {
+    allocationPromise = allocateInvoicePayments(client, allocationParams);
+    params.allocationCache?.set(cacheKey, allocationPromise);
+  }
+  const allocation = await allocationPromise;
+
+  // Everything of the card before the invoice window (purchases only: payments are read by their tag), from the one
+  // read of the card's purchases that the allocation already made (no query per invoice)
+  const invoiceStartMs = invoiceStart.getTime();
+  let previousCount = 0;
+  let previousNetCents = 0;
+  for (const p of allocation.purchases) {
+    if (p.time < invoiceStartMs) {
+      previousCount += 1;
+      previousNetCents += p.cents;
+    }
+  }
+  const previousNetExpenses = previousNetCents / 100;
 
   // Payments by the invoice they pay (tag), already paid as of today
   const payments = await loadInvoicePayments(client, householdId, accountId, invoice, today);
 
   let previousBalance = 0;
-  if (previousTransactions.length > 0) {
+  if (previousCount > 0) {
     previousBalance = Math.max(0, previousNetExpenses - payments.previousTotal);
   } else {
     // No purchase before this invoice: the opening debt is the card balance minus every movement from this invoice on
@@ -148,21 +194,17 @@ export async function loadInvoiceAmounts(
   const ownNetCents = toCents(currentNetExpenses);
   const invoiceAmountCents = Math.max(0, ownNetCents);
   const paidCents = toCents(payments.currentTotal);
-  const viewedOrdinal = invoiceOrdinal(invoice.year, invoice.monthNum);
-  const allocation = await allocateInvoicePayments(client, {
-    householdId,
-    accountId,
-    closingDay: effectiveClosingDay(account),
-    today,
-    viewedOrdinal,
-    openingDebtCents: previousTransactions.length === 0 ? toCents(previousBalance) : 0,
-  });
-  const remainingCents = allocation.remaining.get(viewedOrdinal) ?? 0;
+    const remainingCents = allocation.remaining.get(viewedOrdinal) ?? 0;
   const allocatedCents = allocation.allocated.get(viewedOrdinal) ?? 0;
   let previousOpenRaw = 0;
   for (const [ordinal, left] of allocation.remaining) if (ordinal < viewedOrdinal) previousOpenRaw += left;
   // One-cent residues of summed decimals are not a debt
   const previousOpenCents = previousOpenRaw <= 1 ? 0 : previousOpenRaw;
+  // The oldest invoice that still has something to pay (any month, the viewed one included), by the same remainders
+  let oldestOpenOrdinal: number | null = null;
+  for (const [ordinal, left] of allocation.remaining) {
+    if (left > 1 && (oldestOpenOrdinal === null || ordinal < oldestOpenOrdinal)) oldestOpenOrdinal = ordinal;
+  }
   return {
     window,
     previousBalance,
@@ -175,6 +217,9 @@ export async function loadInvoiceAmounts(
     allocatedCents,
     remainingCents,
     previousOpenCents,
+    oldestOpenOrdinal,
+    /** Months ('YYYY-MM') of the payments of OTHER invoices that covered this one (above their own amount). */
+    coveredByMonths: [...(allocation.coveredBy.get(viewedOrdinal) ?? [])].sort((x, y) => x - y).map(monthKeyOfOrdinal),
     /** Running debt up to and including this invoice, by the statement's own rule (previous balance + own - payments). */
     runningCents: Math.max(0, toCents(previousBalance) + ownNetCents - paidCents),
   };
@@ -190,41 +235,64 @@ function purchaseInvoiceOrdinal(date: Date, closingDay: number | null): number {
   return base;
 }
 
+export interface InvoiceAllocation {
+  /** What is left of each invoice (cents), keyed by invoice ordinal. */
+  remaining: Map<number, number>;
+  /** What payments of other invoices (and credits) already covered of each invoice. */
+  allocated: Map<number, number>;
+  /** Ordinals of the invoices whose payment (or credit) covered part of each invoice. */
+  coveredBy: Map<number, Set<number>>;
+  /** Every purchase of the card (day and signed cents): the invoices read what came before them from here. */
+  purchases: Array<{ time: number; cents: number }>;
+}
+
 /**
  * What is left of every invoice of a card once the payments above their own invoice are spread over the earlier open
- * ones, oldest first (a net credit of a window is spread the same way). Keyed by invoice ordinal; the debt the card
- * had before its first purchase (`openingDebtCents`) is the oldest "invoice". Pure arithmetic on whole cents, so the
- * remainders add up to the card debt exactly.
+ * ones, oldest first (a net credit of a window is spread the same way). Keyed by invoice ordinal. The debt the card had
+ * before its first purchase is the oldest "invoice": it is read ONCE from the card (its balance minus what its own
+ * purchases and payments moved), so the remainders of every invoice add up to the card debt whichever invoice is viewed.
+ * Pure arithmetic on whole cents. It does not depend on the invoice being viewed, so one request computes it once per card.
  */
 async function allocateInvoicePayments(
   client: Pick<Prisma.TransactionClient, 'transaction'>,
-  params: { householdId: string; accountId: string; closingDay: number | null; today: Date; viewedOrdinal: number; openingDebtCents: number }
-) {
-  const { householdId, accountId, closingDay, today, viewedOrdinal } = params;
+  params: { householdId: string; accountId: string; closingDay: number | null; today: Date; balanceCents: number }
+): Promise<InvoiceAllocation> {
+  const { householdId, accountId, closingDay, today } = params;
   const purchases = await client.transaction.findMany({
     where: { accountId, householdId, ...withoutPaymentMarkerWhere() },
-    select: { date: true, amount: true, type: true, categoryName: true },
+    select: { date: true, amount: true, type: true, categoryName: true, paid: true },
   });
   const paymentRows = await client.transaction.findMany({
-    where: { householdId, ...invoicePaymentOfCardWhere(accountId), date: { lte: today } },
-    select: { amount: true, attachmentUrl: true, invoicePaymentAccountId: true, invoicePaymentMonth: true },
+    where: { householdId, ...invoicePaymentOfCardWhere(accountId) },
+    select: { amount: true, date: true, paid: true, attachmentUrl: true, invoicePaymentAccountId: true, invoicePaymentMonth: true },
   });
-  const own = new Map<number, number>([[viewedOrdinal, 0]]);
+  const own = new Map<number, number>();
+  const purchaseList: Array<{ time: number; cents: number }> = [];
+  let purchasesMoved = 0;
   for (const t of purchases) {
     const ordinal = purchaseInvoiceOrdinal(t.date, closingDay);
-    own.set(ordinal, (own.get(ordinal) ?? 0) + toCents(signedDebtAmount(t)));
+    const signed = toCents(signedDebtAmount(t));
+    own.set(ordinal, (own.get(ordinal) ?? 0) + signed);
+    purchaseList.push({ time: t.date.getTime(), cents: signed });
+    if (t.paid !== false) purchasesMoved += signed;
   }
   const paid = new Map<number, number>();
+  let paymentsMoved = 0;
   for (const row of paymentRows) {
     const ordinal = invoicePaymentOrdinal(row, accountId);
-    if (ordinal === null) continue;
+    if (row.paid !== false) paymentsMoved += toCents(row.amount.toNumber());
+    // Payments dated after today are not paid yet (see loadInvoicePayments)
+    if (ordinal === null || row.date > today) continue;
     paid.set(ordinal, (paid.get(ordinal) ?? 0) + toCents(row.amount.toNumber()));
     if (!own.has(ordinal)) own.set(ordinal, 0);
   }
   const ordinals = [...own.keys()].sort((a, b) => a - b);
-  const opening = params.openingDebtCents > 0 ? (ordinals[0] ?? viewedOrdinal) - 1 : null;
-  if (opening !== null) {
-    own.set(opening, params.openingDebtCents);
+  // The debt before the first purchase: what the balance holds beyond the paid purchases, plus what the payments took off
+  const openingCents = params.balanceCents - purchasesMoved + paymentsMoved;
+  if (openingCents > 1) {
+    const first = ordinals[0] ?? invoiceOrdinal(today.getUTCFullYear(), today.getUTCMonth() + 1);
+    const opening = first - 1;
+    own.set(opening, openingCents);
     ordinals.unshift(opening);
   }
 
@@ -237,6 +305,13 @@ async function allocateInvoicePayments(
     surplus.set(o, Math.max(0, p - amount) + Math.max(0, -(own.get(o) ?? 0)));
   }
   const allocated = new Map<number, number>();
+  const coveredBy = new Map<number, Set<number>>();
+  const cover = (j: number, by: number, take: number) => {
+    allocated.set(j, (allocated.get(j) ?? 0) + take);
+    const set = coveredBy.get(j) ?? new Set<number>();
+    set.add(by);
+    coveredBy.set(j, set);
+  };
   // The surplus covers the earlier open invoices, oldest first; whatever no earlier invoice needs is a credit on the
   // card (centavos of rounding, an overpayment) and lowers the next open invoices, oldest first, as the bank does.
   const leftover = new Map<number, number>();
@@ -248,7 +323,7 @@ async function allocateInvoicePayments(
       if (open <= 0) continue;
       const take = Math.min(left, open);
       remaining.set(j, open - take);
-      allocated.set(j, (allocated.get(j) ?? 0) + take);
+      cover(j, k, take);
       left -= take;
     }
     leftover.set(k, left);
@@ -261,11 +336,11 @@ async function allocateInvoicePayments(
       if (open <= 0) continue;
       const take = Math.min(left, open);
       remaining.set(j, open - take);
-      allocated.set(j, (allocated.get(j) ?? 0) + take);
+      cover(j, k, take);
       left -= take;
     }
   }
-  return { remaining, allocated };
+  return { remaining, allocated, coveredBy, purchases: purchaseList };
 }
 
 /**
@@ -273,7 +348,7 @@ async function allocateInvoicePayments(
  * the card balance yet): they are marked paid and added to the balance, so each purchase is counted once (the payments
  * already took the whole invoice off it). Nothing else changes.
  */
-async function settlePendingPurchases(
+export async function settlePendingPurchases(
   tx: Prisma.TransactionClient,
   cardId: string,
   householdId: string,
@@ -281,17 +356,19 @@ async function settlePendingPurchases(
 ) {
   const pending = purchases.filter((t) => t.paid === false);
   if (pending.length === 0) return;
-  const pendingCents = pending.reduce((sum, t) => sum + toCents(signedDebtAmount(t)), 0);
-  await tx.transaction.updateMany({
-    where: { id: { in: pending.map((t) => t.id) }, householdId, paid: false },
-    data: { paid: true },
-  });
+  // Only what this update really marked paid is added: another writer may have paid a purchase since it was read
+  let settledCents = 0;
+  for (const t of pending) {
+    const { count } = await tx.transaction.updateMany({ where: { id: t.id, householdId, paid: false }, data: { paid: true } });
+    if (count > 0) settledCents += toCents(signedDebtAmount(t));
+  }
+  if (settledCents === 0) return;
   await tx.account.update({
     where: { id: cardId },
     data: {
-      balance: { increment: fromCents(pendingCents) }, // Legacy field
-      totalBalance: { increment: fromCents(pendingCents) },
-      availableBalance: { increment: fromCents(pendingCents) },
+      balance: { increment: fromCents(settledCents) }, // Legacy field
+      totalBalance: { increment: fromCents(settledCents) },
+      availableBalance: { increment: fromCents(settledCents) },
     },
   });
   await recalculateCreditCardLimit(tx, cardId);
@@ -353,7 +430,7 @@ export async function calculateCreditCardInvoice(
   month: string,
   householdId: string,
   pagination?: { limit?: number; cursor?: string },
-  options?: { today?: Date }
+  options?: { today?: Date; allocationCache?: Map<string, Promise<InvoiceAllocation>> }
 ) {
   // Verify account is a credit card
   const account = await prisma.account.findFirst({
@@ -377,6 +454,7 @@ export async function calculateCreditCardInvoice(
     account,
     invoice: { year, monthNum },
     today: options?.today ?? utcToday(),
+    allocationCache: options?.allocationCache,
   });
   const { window, previousBalance, currentPeriodTransactions, currentNetExpenses, payments } = amounts;
   const invoiceStart = window.start;
@@ -463,6 +541,10 @@ export async function calculateCreditCardInvoice(
       invoiceAmount: fromCents(amounts.invoiceAmountCents),
       remainingToPay: fromCents(amounts.remainingCents),
       previousOpenAmount: fromCents(amounts.previousOpenCents),
+      // 'YYYY-MM' of the oldest invoice of the card that still has something to pay; null when none has
+      // Months of other invoices whose payment covered part of this one (an invoice paid by a later payment has no own payment)
+      coveredByMonths: amounts.coveredByMonths,
+      oldestOpenMonth: amounts.oldestOpenOrdinal === null ? null : monthKeyOfOrdinal(amounts.oldestOpenOrdinal),
       // Sums of cents drift in binary (0.01000000000793): compare in whole cents.
       isPaid,
       // Additive statement fields: what the bank charges for this invoice, what is still owed from earlier invoices.
@@ -523,7 +605,10 @@ export async function payCreditCardInvoice(input: PayInvoiceInput, options: PayI
   const paymentLink = invoicePaymentWrite(accountId, `${String(year).padStart(4, '0')}-${String(monthNum).padStart(2, '0')}`);
   const technicalIdentifier = paymentLink.attachmentUrl;
 
+  assertNotFuture(paymentDate);
   return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    // Lock first (same order as undo, edit and delete): two payments of one card never read the same remaining amount
+    await lockCard(tx, accountId);
     // 1. Verify credit card account
     const creditCard = await tx.account.findFirst({
       where: { id: accountId, householdId, isActive: true },
@@ -688,7 +773,9 @@ export async function reverseInvoicePayment(
   cardId: string
 ) {
   const householdId = paymentTransaction.householdId;
-  const creditCard = await tx.account.findFirst({ where: { id: cardId, householdId, isActive: true } });
+  await lockCard(tx, cardId);
+  // A card that was deactivated still gets its payment taken back: the debt it holds is real
+  const creditCard = await tx.account.findFirst({ where: { id: cardId, householdId } });
   if (!creditCard) {
     throw new NotFoundError('Credit card account');
   }
@@ -722,7 +809,9 @@ export async function reverseInvoicePayment(
     });
   }
 
-  await tx.transaction.delete({ where: { id: paymentTransaction.id } });
+  // The row may have been deleted by another writer since the caller read it: then there is nothing to take back
+  const { count } = await tx.transaction.deleteMany({ where: { id: paymentTransaction.id } });
+  if (count === 0) throw new NotFoundError('Payment transaction');
   // The limit is read from the balance and the pending purchases: recalculated after the payment row is gone
   await recalculateCreditCardLimit(tx, cardId);
 
@@ -740,6 +829,7 @@ export async function undoCreditCardPayment(
   householdId: string
 ) {
   return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    await lockCard(tx, input.accountId);
     // 1. Find the payment transaction
     const paymentTransaction = await tx.transaction.findFirst({
       where: {
@@ -803,7 +893,9 @@ export async function updateInvoicePayment(
   },
   hooks: { beforeWrite?: (tx: Prisma.TransactionClient) => Promise<void>; inTransaction?: (tx: Prisma.TransactionClient) => Promise<void> } = {}
 ) {
+  assertNotFuture(input.date);
   return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    await lockCard(tx, cardId); // card first, then the payment row, then the accounts: the order of pay, undo and delete
     await tx.$queryRaw`SELECT id FROM transactions WHERE id = ${transactionId}::uuid FOR UPDATE`;
     const old = await tx.transaction.findFirst({ where: { id: transactionId, householdId } });
     if (!old) throw new NotFoundError('Transaction');
@@ -820,7 +912,7 @@ export async function updateInvoicePayment(
       throw new BadRequestError(NOT_A_PAYMENT_ANYMORE);
     }
 
-    const card = await tx.account.findFirst({ where: { id: cardId, householdId, isActive: true } });
+    const card = await tx.account.findFirst({ where: { id: cardId, householdId } });
     if (!card || card.type !== AccountType.CREDIT) throw new NotFoundError('Credit card account');
     if (input.accountId !== undefined && input.accountId !== old.accountId) {
       const source = await tx.account.findFirst({ where: { id: input.accountId, householdId, isActive: true } });

@@ -71,6 +71,8 @@ export interface CommitmentInput {
   state: InvoiceState;
   /** Whole statement of the invoice (posted). */
   postedCents: number;
+  /** What is left to pay of the invoice (its statement minus the payments that cover it); absent: the whole statement. */
+  remainingCents?: number;
   /** Part of postedCents from installments. */
   installmentCents: number;
   /** Part of postedCents from recurrences already generated. The purchases are postedCents minus both parts. */
@@ -292,6 +294,7 @@ function invoiceReader(accountId: string, householdId: string, today: Date): (mo
       dueDate: data.dueDate,
       state: data.state,
       postedCents: toCents(data.statementTotal),
+      remainingCents: toCents(data.remainingToPay ?? data.statementTotal),
       installmentCents: toCents(data.statementInstallments ?? 0),
       recurringCents: toCents(data.statementRecurrences ?? 0),
       forecastCents: toCents(data.forecast.total),
@@ -313,13 +316,13 @@ export interface CardDebt {
 }
 
 /** Pure: the statements of the invoices not paid yet, summed in whole cents; a paid invoice owes nothing. */
-export function buildCardDebt(invoices: ReadonlyArray<Pick<CommitmentInput, 'month' | 'state' | 'postedCents' | 'installmentCents'>>): CardDebt {
+export function buildCardDebt(invoices: ReadonlyArray<Pick<CommitmentInput, 'month' | 'state' | 'postedCents' | 'installmentCents' | 'remainingCents'>>): CardDebt {
   let cents = 0;
   let installmentInvoices = 0;
   let lastMonth: string | null = null;
   for (const invoice of invoices) {
     if (invoice.state === 'paid') continue;
-    cents += invoice.postedCents;
+    cents += invoice.remainingCents ?? invoice.postedCents;
     if (invoice.installmentCents > 0) {
       installmentInvoices += 1;
       if (lastMonth === null || invoice.month > lastMonth) lastMonth = invoice.month;

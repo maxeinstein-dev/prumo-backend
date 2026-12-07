@@ -72,7 +72,7 @@ vi.mock('../../shared/db/prisma.js', () => ({
     account: accountApi,
     transaction: transactionApi,
     recurringTransaction: { findMany: async () => [] },
-    $transaction: async (cb: (tx: unknown) => unknown) => cb({ account: accountApi, transaction: transactionApi }),
+    $transaction: async (cb: (tx: unknown) => unknown) => cb({ account: accountApi, transaction: transactionApi, $queryRaw: async () => [] }),
   },
 }));
 vi.mock('../../shared/services/balance.service.js', () => ({
