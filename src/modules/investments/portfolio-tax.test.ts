@@ -24,6 +24,18 @@ describe('fixedIncomeTax: IR regressivo sobre o rendimento, pelo prazo de cada a
     expect(tax).toEqual({ estimatedCents: 2_000, ratePct: 20, days: 200, exempt: false, nextRate: { date: daysBefore(200 - 361), ratePct: 17.5 } });
   });
 
+  it('a próxima alíquota só aparece se o título ainda não tiver vencido nessa data', () => {
+    const cdb = (maturityDate: string | null) =>
+      fixedIncomeTax({ name: 'CDB Exemplo', maturityDate, movements: [mv('OPENING', daysBefore(311), 100_000)], valueCents: 110_000, costCents: 100_000 }, RATES, ASOF);
+    // a faixa de 17,5% começaria 50 dias depois de hoje; o título vence em 28 dias: não há próxima alíquota
+    expect(cdb(daysBefore(-28))!.nextRate).toBeNull();
+    expect(cdb(daysBefore(-28))!.estimatedCents).toBe(2_000);
+    // vence depois da troca: a troca aparece
+    expect(cdb(daysBefore(-120))!.nextRate).toEqual({ date: daysBefore(-50), ratePct: 17.5 });
+    // sem vencimento cadastrado: como antes
+    expect(cdb(null)!.nextRate).toEqual({ date: daysBefore(-50), ratePct: 17.5 });
+  });
+
   it('LCA e LCI dão zero (isentas para pessoa física)', () => {
     const lca = fixedIncomeTax({ name: 'LCA Banco Verde', movements: [mv('OPENING', daysBefore(200), 100_000)], valueCents: 110_000, costCents: 100_000 }, RATES, ASOF);
     expect(lca).toEqual({ estimatedCents: 0, ratePct: 0, days: 200, exempt: true, nextRate: null });

@@ -272,6 +272,12 @@ describe('IR estimado e líquido (carteira L15)', () => {
     expect(byId.r!.netValueCents).toBe(50000);
   });
 
+  it('a title that matures before its rate drops shows no next rate', () => {
+    const short = { ...cdb, maturityDate: '2026-12-31' };
+    const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [short], taxRates: SEEDED_TAX_RATES });
+    expect(p.groups.flatMap((g) => g.classes).flatMap((c) => c.positions)[0]!.tax!.nextRate).toBeNull();
+  });
+
   it('the summary and the classes have the gross and, next to it, the net of the estimated tax', () => {
     const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [cdb, lca, fund], taxRates: SEEDED_TAX_RATES });
     expect(p.summary).toMatchObject({ valueCents: 270000, estimatedTaxCents: 2000, netValueCents: 268000 });
