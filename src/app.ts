@@ -288,8 +288,8 @@ export async function startServer(): Promise<void> {
         console.log('🔧 Connecting to database...');
         await connectDatabase();
         console.log('✅ Database connected');
-        // Carteira L17b: the weekly refresh of the sectors suggested from public data (and now, if the table is empty
-        // or old). Never blocks the server; SECTOR_SUGGESTIONS=off turns it off.
+        // Carteira L17b/L17c: a daily check of the sectors suggested from public data, downloading only what is missing
+        // or older than a week (also now, at boot). Never blocks the server; SECTOR_SUGGESTIONS=off turns it off.
         if (env.NODE_ENV !== 'test' && process.env.SECTOR_SUGGESTIONS !== 'off') {
           const [{ default: cron }, { startSectorSuggestions }] = await Promise.all([
             import('node-cron'),
