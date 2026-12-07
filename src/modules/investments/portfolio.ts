@@ -1,0 +1,217 @@
+import type { AssetClass } from './investments.asset-class.js';
+import { incomeLast12MonthsCents, type CalcMovement, type PositionKind } from './investments.calc.js';
+
+/**
+ * The figures of the portfolio (carteira L2, specs/investimentos-carteira.md section 4). Pure: no database, no clock.
+ * Money is integer cents everywhere; percentages have one decimal.
+ *
+ * For any set of positions (one, a class, the whole portfolio):
+ *   contributed = OPENING + BUY          withdrawn = SELL          income = INCOME
+ *   value and cost come from the valuation of the open positions (a closed one is worth and costs zero)
+ *   profit       = value + withdrawn + income - contributed
+ *   capital gain = profit - income       unrealized = value - cost       realized = capital gain - unrealized
+ *   variation    = value / cost - 1      (price only)
+ *   return       = profit / contributed  (price, sales and income)
+ * A closed position leaves the value and the lists but keeps counting in the profit of its class and of the portfolio.
+ * For fixed income a partial redemption lowers the cost by its whole amount, so its gain shows as unrealized until the
+ * title is fully redeemed; the profit does not depend on that split.
+ *
+ * The cash at the broker is not an asset: it is reported apart and is in no value or percentage here.
+ */
+
+export type PortfolioGroup = 'FIXED_INCOME' | 'VARIABLE_INCOME' | 'OTHER';
+
+/** The classes of each group, in the order the screen lists them. OTHER is its own group, shown only when used. */
+const GROUPS: ReadonlyArray<{ group: PortfolioGroup; classes: readonly AssetClass[] }> = [
+  { group: 'FIXED_INCOME', classes: ['TREASURY', 'FIXED_INCOME'] },
+  { group: 'VARIABLE_INCOME', classes: ['REAL_ESTATE_FUND', 'STOCK'] },
+  { group: 'OTHER', classes: ['OTHER'] },
+];
+
+export interface PortfolioPositionInput {
+  id: string;
+  accountId: string;
+  accountName: string;
+  kind: PositionKind;
+  /** The effective class (effectiveAssetClass): never null here. */
+  assetClass: AssetClass;
+  ticker: string | null;
+  name: string;
+  indexer: string | null;
+  rate: number | null;
+  /** 'YYYY-MM-DD' */
+  maturityDate: string | null;
+  closedAt: string | null;
+  quantity: number | null;
+  avgPrice: number | null;
+  /** Every movement of the position, closed or not. */
+  movements: CalcMovement[];
+  valuation: {
+    valueCents: number;
+    costCents: number;
+    valueMark: string;
+    valueDate: string | null;
+    estimated: boolean;
+    noQuote: boolean;
+    lastQuote: { price: number; date: string } | null;
+  };
+}
+
+export interface Figures {
+  valueCents: number;
+  costCents: number;
+  contributedCents: number;
+  withdrawnCents: number;
+  incomeCents: number;
+  income12mCents: number;
+  profitCents: number;
+  capitalGainCents: number;
+  unrealizedCents: number;
+  realizedCents: number;
+  variationPct: number | null;
+  returnPct: number | null;
+}
+
+const round1 = (n: number): number => Math.round(n * 10) / 10;
+
+/**
+ * Each value as a percentage of the total with one decimal, adding up to exactly 100,0 (largest remainder: the tenths
+ * left over go to the largest fractions, then to the largest value, then to the first). All zeros when the total is zero.
+ */
+export function sharesPct(values: readonly number[]): number[] {
+  const total = values.reduce((s, v) => s + v, 0);
+  if (total <= 0) return values.map(() => 0);
+  // Integer arithmetic in tenths of a percent: value x 1000 / total.
+  const exact = values.map((v) => {
+    const scaled = BigInt(v) * 1000n;
+    const t = BigInt(total);
+    return { floor: Number(scaled / t), rest: Number(scaled % t) };
+  });
+  let left = 1000 - exact.reduce((s, e) => s + e.floor, 0);
+  const order = values.map((v, i) => i).sort((a, b) => exact[b]!.rest - exact[a]!.rest || values[b]! - values[a]! || a - b);
+  const tenths = exact.map((e) => e.floor);
+  for (const i of order) {
+    if (left <= 0) break;
+    tenths[i]! += 1;
+    left -= 1;
+  }
+  return tenths.map((t) => t / 10);
+}
+
+function figuresOf(parts: ReadonlyArray<{ valueCents: number; costCents: number; movements: readonly CalcMovement[] }>, asOf: string): Figures {
+  let value = 0;
+  let cost = 0;
+  let contributed = 0;
+  let withdrawn = 0;
+  let income = 0;
+  let income12m = 0;
+  for (const p of parts) {
+    value += p.valueCents;
+    cost += p.costCents;
+    const upTo = p.movements.filter((m) => m.date <= asOf);
+    for (const m of upTo) {
+      if (m.type === 'INCOME') income += m.amountCents;
+      else if (m.type === 'SELL') withdrawn += m.amountCents;
+      else contributed += m.amountCents;
+    }
+    income12m += incomeLast12MonthsCents(upTo, asOf);
+  }
+  const profit = value + withdrawn + income - contributed;
+  const capitalGain = profit - income;
+  const unrealized = value - cost;
+  return {
+    valueCents: value,
+    costCents: cost,
+    contributedCents: contributed,
+    withdrawnCents: withdrawn,
+    incomeCents: income,
+    income12mCents: income12m,
+    profitCents: profit,
+    capitalGainCents: capitalGain,
+    unrealizedCents: unrealized,
+    realizedCents: capitalGain - unrealized,
+    variationPct: cost > 0 ? round1((value / cost - 1) * 100) : null,
+    returnPct: contributed > 0 ? round1((profit / contributed) * 100) : null,
+  };
+}
+
+const part = (p: PortfolioPositionInput) => ({
+  // A closed position is out of the value whatever its valuation says.
+  valueCents: p.closedAt === null ? p.valuation.valueCents : 0,
+  costCents: p.closedAt === null ? p.valuation.costCents : 0,
+  movements: p.movements,
+});
+
+export function buildPortfolio(input: { asOf: string; cashCents: number; positions: readonly PortfolioPositionInput[] }) {
+  const { asOf } = input;
+  const open = input.positions.filter((p) => p.closedAt === null);
+
+  const used = GROUPS.filter((g) => g.group !== 'OTHER' || input.positions.some((p) => p.assetClass === 'OTHER'));
+  const classOrder = used.flatMap((g) => g.classes);
+  const openOf = (c: AssetClass) => open.filter((p) => p.assetClass === c);
+  const classValues = classOrder.map((c) => openOf(c).reduce((s, p) => s + p.valuation.valueCents, 0));
+  const classShares = sharesPct(classValues);
+
+  // The share of each position in the portfolio, over every open position at once so the whole adds up to 100,0.
+  const listed = classOrder.flatMap((c) => openOf(c));
+  const positionShares = new Map(listed.map((p, i) => [p.id, sharesPct(listed.map((x) => x.valuation.valueCents))[i]!]));
+
+  const groups = used.map((g) => {
+    const classes = g.classes.map((assetClass) => {
+      const all = input.positions.filter((p) => p.assetClass === assetClass);
+      const mine = openOf(assetClass);
+      const inClass = sharesPct(mine.map((p) => p.valuation.valueCents));
+      return {
+        assetClass,
+        positionsCount: mine.length,
+        ...figuresOf(all.map(part), asOf),
+        sharePct: classShares[classOrder.indexOf(assetClass)]!,
+        positions: mine.map((p, i) => ({
+          id: p.id,
+          accountId: p.accountId,
+          accountName: p.accountName,
+          kind: p.kind,
+          assetClass: p.assetClass,
+          ticker: p.ticker,
+          name: p.name,
+          indexer: p.indexer,
+          rate: p.rate,
+          maturityDate: p.maturityDate,
+          quantity: p.quantity,
+          avgPrice: p.avgPrice,
+          lastQuote: p.valuation.lastQuote,
+          valueMark: p.valuation.valueMark,
+          valueDate: p.valuation.valueDate,
+          estimated: p.valuation.estimated,
+          noQuote: p.valuation.noQuote,
+          ...figuresOf([part(p)], asOf),
+          sharePct: positionShares.get(p.id)!,
+          shareInClassPct: inClass[i]!,
+        })),
+      };
+    });
+    return {
+      group: g.group,
+      valueCents: classes.reduce((s, c) => s + c.valueCents, 0),
+      sharePct: round1(classes.reduce((s, c) => s + c.sharePct, 0)),
+      classes,
+    };
+  });
+
+  const dates = input.positions.flatMap((p) => p.movements.map((m) => m.date)).sort();
+  return {
+    asOf,
+    /** Day of the first movement of the portfolio: the figures count from there. */
+    since: dates[0] ?? null,
+    summary: {
+      ...figuresOf(input.positions.map(part), asOf),
+      positionsCount: open.length,
+      cashCents: input.cashCents,
+      hasEstimates: open.some((p) => p.valuation.estimated),
+      hasNoQuote: open.some((p) => p.valuation.noQuote),
+    },
+    groups,
+  };
+}
+
+export type Portfolio = ReturnType<typeof buildPortfolio>;

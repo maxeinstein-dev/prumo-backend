@@ -3,9 +3,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { errorHandler } from '../../shared/errors/error-handler.js';
 import { ForbiddenError, NotFoundError } from '../../shared/errors/app-error.js';
-import { requireEditor, requireHouseholdMember } from '../../shared/middleware/authorization.middleware.js';
+import { ensurePersonalHousehold, requireEditor, requireHouseholdMember } from '../../shared/middleware/authorization.middleware.js';
 import { investmentRoutes } from './investments.routes.js';
 import * as service from './investments.service.js';
+import { loadPortfolio } from './portfolio.loader.js';
 
 vi.mock('../../shared/middleware/auth.middleware.js', () => ({
   authMiddleware: () => async () => undefined,
@@ -28,7 +29,10 @@ vi.mock('./investments.service.js', () => ({
   deleteMovement: vi.fn(),
 }));
 
+vi.mock('./portfolio.loader.js', () => ({ loadPortfolio: vi.fn() }));
+
 // Invented data only.
+const HH = '44444444-4444-4444-8444-444444444444';
 const ACC = '11111111-1111-4111-8111-111111111111';
 const POS = '22222222-2222-4222-8222-222222222222';
 const MOV = '33333333-3333-4333-8333-333333333333';
@@ -54,6 +58,47 @@ beforeEach(() => {
 });
 
 const stockBody = { kind: 'STOCK_EXCHANGE', ticker: 'test11', name: 'Fundo Exemplo', opening: { date: '2026-01-10', quantity: 10, amount: 1000 } };
+
+describe('GET /investments/portfolio (carteira L2)', () => {
+  beforeEach(() => {
+    vi.mocked(loadPortfolio).mockResolvedValue({ asOf: '2026-12-07', since: null, summary: { valueCents: 0 }, groups: [] } as never);
+    vi.mocked(ensurePersonalHousehold).mockResolvedValue('hh-personal');
+  });
+
+  it('answers the portfolio of the household asked, for any member', async () => {
+    const res = await app.inject({ method: 'GET', url: `/investments/portfolio?householdId=${HH}` });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ success: true, data: { asOf: '2026-12-07', summary: { valueCents: 0 }, groups: [] } });
+    expect(requireHouseholdMember).toHaveBeenCalledWith(expect.anything(), HH);
+    expect(requireEditor).not.toHaveBeenCalled();
+    expect(loadPortfolio).toHaveBeenCalledWith({ householdId: HH, accountId: undefined });
+  });
+  it('without a household it uses the personal one', async () => {
+    const res = await app.inject({ method: 'GET', url: '/investments/portfolio' });
+    expect(res.statusCode).toBe(200);
+    expect(requireHouseholdMember).toHaveBeenCalledWith(expect.anything(), 'hh-personal');
+    expect(loadPortfolio).toHaveBeenCalledWith({ householdId: 'hh-personal', accountId: undefined });
+  });
+  it('passes the account filter on', async () => {
+    await app.inject({ method: 'GET', url: `/investments/portfolio?householdId=${HH}&accountId=${ACC}` });
+    expect(loadPortfolio).toHaveBeenCalledWith({ householdId: HH, accountId: ACC });
+  });
+  it('a household the user is not a member of is refused before anything is read', async () => {
+    vi.mocked(requireHouseholdMember).mockRejectedValueOnce(new ForbiddenError('no'));
+    const res = await app.inject({ method: 'GET', url: `/investments/portfolio?householdId=${HH}` });
+    expect(res.statusCode).toBe(403);
+    expect(loadPortfolio).not.toHaveBeenCalled();
+  });
+  it('a malformed id is a 400', async () => {
+    const res = await app.inject({ method: 'GET', url: '/investments/portfolio?householdId=abc' });
+    expect(res.statusCode).toBe(400);
+    expect(loadPortfolio).not.toHaveBeenCalled();
+  });
+  it('the day of the figures cannot be chosen from outside: an unknown parameter is refused', async () => {
+    const res = await app.inject({ method: 'GET', url: `/investments/portfolio?householdId=${HH}&asOf=2020-01-01` });
+    expect(res.statusCode).toBe(400);
+  });
+});
 
 describe('reading', () => {
   it('lists the positions of an account for any member, in the household of the account', async () => {

@@ -1,0 +1,184 @@
+import { describe, expect, it } from 'vitest';
+
+import type { CalcMovement, MovementType } from './investments.calc.js';
+import { buildPortfolio, sharesPct, type PortfolioPositionInput } from './portfolio.js';
+
+// Invented data only.
+let seq = 0;
+const mv = (type: MovementType, date: string, amountCents: number, quantity: number | null = null): CalcMovement => ({
+  id: `m${++seq}`,
+  type,
+  date,
+  createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, seq)),
+  quantity,
+  amountCents,
+});
+
+const pos = (over: Partial<PortfolioPositionInput> & Pick<PortfolioPositionInput, 'id' | 'movements'>, valueCents: number, costCents: number): PortfolioPositionInput => ({
+  accountId: 'acc-1',
+  accountName: 'Corretora Exemplo',
+  kind: 'STOCK_EXCHANGE',
+  assetClass: 'REAL_ESTATE_FUND',
+  ticker: 'TEST11',
+  name: 'Fundo Exemplo',
+  indexer: null,
+  rate: null,
+  maturityDate: null,
+  closedAt: null,
+  quantity: null,
+  avgPrice: null,
+  valuation: { valueCents, costCents, valueMark: 'MARKET', valueDate: '2026-12-04', estimated: false, noQuote: false, lastQuote: null },
+  ...over,
+});
+
+const ASOF = '2026-12-07';
+
+/** The worked example of specs/investimentos-carteira.md, section 4. */
+const example = () =>
+  pos(
+    {
+      id: 'p1',
+      quantity: 50,
+      avgPrice: 98.5,
+      movements: [
+        mv('OPENING', '2026-01-10', 500000, 50),
+        mv('BUY', '2026-02-10', 91000, 10),
+        mv('SELL', '2026-03-10', 105000, 10),
+        mv('INCOME', '2026-04-10', 30000),
+      ],
+    },
+    471000, // 50 x 94,20
+    492500, // 50 x 98,50
+  );
+
+describe('sharesPct: one decimal, always adding up to 100,0', () => {
+  it('three equal parts: the remainder goes to the first of the largest', () => {
+    expect(sharesPct([1, 1, 1])).toEqual([33.4, 33.3, 33.3]);
+  });
+  it('the remainder goes to the largest value', () => {
+    const shares = sharesPct([3001660, 1115000, 740505]);
+    expect(shares.reduce((a, b) => a + b, 0)).toBeCloseTo(100, 9);
+    expect(shares).toEqual([61.8, 23, 15.2]);
+  });
+  it('a zero part stays zero; an empty or all-zero list is all zeros', () => {
+    expect(sharesPct([5, 0, 5])).toEqual([50, 0, 50]);
+    expect(sharesPct([0, 0])).toEqual([0, 0]);
+    expect(sharesPct([])).toEqual([]);
+  });
+});
+
+describe('figures of one position (the worked example of the spec)', () => {
+  const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [example()] });
+  const f = p.groups.find((g) => g.group === 'VARIABLE_INCOME')!.classes.find((c) => c.assetClass === 'REAL_ESTATE_FUND')!.positions[0]!;
+
+  it('contributed 5.910,00, withdrawn 1.050,00, income 300,00', () => {
+    expect(f).toMatchObject({ contributedCents: 591000, withdrawnCents: 105000, incomeCents: 30000 });
+  });
+  it('profit = value + withdrawn + income - contributed = 150,00', () => {
+    expect(f.profitCents).toBe(15000);
+  });
+  it('capital gain = profit - income = -150,00: unrealized -215,00 and realized +65,00', () => {
+    expect(f).toMatchObject({ capitalGainCents: -15000, unrealizedCents: -21500, realizedCents: 6500 });
+  });
+  it('variation is price only: 4.710 / 4.925 - 1 = -4,4%', () => {
+    expect(f.variationPct).toBe(-4.4);
+  });
+  it('return counts income and sales: 150 / 5.910 = 2,5%', () => {
+    expect(f.returnPct).toBe(2.5);
+  });
+  it('the income of the last 12 months counts up to the day asked', () => {
+    expect(f.income12mCents).toBe(30000);
+    const later = buildPortfolio({ asOf: '2027-04-10', cashCents: 0, positions: [example()] });
+    expect(later.summary.income12mCents).toBe(0); // 2026-04-10 is exactly one year before: outside
+    expect(later.summary.incomeCents).toBe(30000);
+  });
+});
+
+describe('the portfolio', () => {
+  const cdb = pos(
+    { id: 'p2', kind: 'FIXED_INCOME', assetClass: 'FIXED_INCOME', ticker: null, name: 'CDB Exemplo', indexer: 'CDI', rate: 110, movements: [mv('OPENING', '2026-02-01', 600000)] },
+    684000,
+    600000,
+  );
+  cdb.valuation = { ...cdb.valuation, valueMark: 'ESTIMATED', estimated: true };
+  const closed = pos(
+    { id: 'p3', ticker: 'VELH11', closedAt: '2026-06-30', movements: [mv('OPENING', '2025-11-03', 150000, 15), mv('INCOME', '2026-01-15', 7200), mv('SELL', '2026-06-30', 162000, 15)] },
+    0,
+    0,
+  );
+  const p = buildPortfolio({ asOf: ASOF, cashCents: 3820, positions: [example(), cdb, closed] });
+
+  it('value and cost are of the open positions; the cash is apart', () => {
+    expect(p.summary).toMatchObject({ valueCents: 1155000, costCents: 1092500, cashCents: 3820, positionsCount: 2 });
+    expect(p.summary.variationPct).toBe(5.7); // 1.155.000 / 1.092.500 - 1
+  });
+
+  it('a closed position leaves the value but keeps its profit: 1.620 + 72 - 1.500 = 192', () => {
+    // example 150,00 + CDB 840,00 + closed 192,00
+    expect(p.summary.profitCents).toBe(15000 + 84000 + 19200);
+    expect(p.summary.incomeCents).toBe(30000 + 7200);
+    expect(p.summary.capitalGainCents).toBe(p.summary.profitCents - p.summary.incomeCents);
+    expect(p.summary.capitalGainCents).toBe(p.summary.unrealizedCents + p.summary.realizedCents);
+  });
+
+  it('closed positions are not listed nor counted, but count in the figures of their class', () => {
+    const fii = p.groups.find((g) => g.group === 'VARIABLE_INCOME')!.classes.find((c) => c.assetClass === 'REAL_ESTATE_FUND')!;
+    expect(fii.positions.map((x) => x.id)).toEqual(['p1']);
+    expect(fii.positionsCount).toBe(1);
+    expect(fii.profitCents).toBe(15000 + 19200);
+  });
+
+  it('groups: fixed income (treasury, fixed income) and variable income (real-estate funds, stocks), empty classes included', () => {
+    expect(p.groups.map((g) => [g.group, g.classes.map((c) => c.assetClass)])).toEqual([
+      ['FIXED_INCOME', ['TREASURY', 'FIXED_INCOME']],
+      ['VARIABLE_INCOME', ['REAL_ESTATE_FUND', 'STOCK']],
+    ]);
+    const stock = p.groups[1]!.classes[1]!;
+    expect(stock).toMatchObject({ positionsCount: 0, valueCents: 0, sharePct: 0, variationPct: null, returnPct: null, positions: [] });
+  });
+
+  it('"other" shows up as a group of its own only when a position is there', () => {
+    const withOther = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [example(), pos({ id: 'p9', assetClass: 'OTHER', ticker: 'TEST3', movements: [mv('OPENING', '2026-05-05', 10000, 10)] }, 10000, 10000)] });
+    expect(withOther.groups.map((g) => g.group)).toEqual(['FIXED_INCOME', 'VARIABLE_INCOME', 'OTHER']);
+  });
+
+  it('shares: of the class and of the position in the portfolio, and of the position inside its class, each adding up to 100,0', () => {
+    const classes = p.groups.flatMap((g) => g.classes);
+    expect(classes.map((c) => [c.assetClass, c.sharePct])).toEqual([
+      ['TREASURY', 0],
+      ['FIXED_INCOME', 59.2], // 684.000 / 1.155.000
+      ['REAL_ESTATE_FUND', 40.8],
+      ['STOCK', 0],
+    ]);
+    expect(p.groups.map((g) => g.sharePct)).toEqual([59.2, 40.8]);
+    const positions = classes.flatMap((c) => c.positions);
+    expect(positions.map((x) => [x.id, x.sharePct, x.shareInClassPct])).toEqual([
+      ['p2', 59.2, 100],
+      ['p1', 40.8, 100],
+    ]);
+  });
+
+  it('says when something is estimated or has no quote, and since when the history goes', () => {
+    expect(p.summary.hasEstimates).toBe(true);
+    expect(p.summary.hasNoQuote).toBe(false);
+    expect(p.since).toBe('2025-11-03');
+    expect(p.asOf).toBe(ASOF);
+  });
+
+  it('an empty portfolio has zeros and no percentages', () => {
+    const empty = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [] });
+    expect(empty.summary).toMatchObject({ valueCents: 0, costCents: 0, profitCents: 0, variationPct: null, returnPct: null, positionsCount: 0 });
+    expect(empty.since).toBeNull();
+    expect(empty.groups.flatMap((g) => g.classes).every((c) => c.sharePct === 0)).toBe(true);
+  });
+
+  it('sums cents, never floats: 0,10 + 0,20 of income is 0,30', () => {
+    const tiny = buildPortfolio({
+      asOf: ASOF,
+      cashCents: 0,
+      positions: [pos({ id: 'a', movements: [mv('OPENING', '2026-01-01', 1000, 1), mv('INCOME', '2026-02-01', 10), mv('INCOME', '2026-03-01', 20)] }, 1000, 1000)],
+    });
+    expect(tiny.summary.incomeCents).toBe(30);
+    expect(tiny.summary.profitCents).toBe(30);
+  });
+});
