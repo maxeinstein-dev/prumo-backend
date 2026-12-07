@@ -167,4 +167,23 @@ describe.skipIf(!adminUrl)('series of installments deleted in one transaction, o
     expect(await prisma.transaction.count({ where: { installmentId: result.installmentId } })).toBe(4);
     expect(await cardState(cardId)).toEqual(before);
   });
+
+  it('two households with the same installmentId (an import id): deleting one series never touches the other', async () => {
+    const cardA = await newCard('Cartao Casa A');
+    const houseB = await prisma.household.create({ data: { name: 'House B' } });
+    const cardB = (await prisma.account.create({ data: { householdId: houseB.id, name: 'Cartao Casa B', type: 'CREDIT', closingDay: 3, dueDay: 10, creditLimit: 5000, totalLimit: 5000, availableLimit: 5000 } })).id;
+    const shared = 'ofx:mesmo-id';
+    const mk = (hh: string, account: string, n: number) =>
+      prisma.transaction.create({ data: { householdId: hh, accountId: account, type: 'EXPENSE', categoryName: 'GROCERIES', amount: 10, description: 'Loja Teste', date: utc(2026, 12 + n, 7), paid: false, installmentId: shared, installmentNumber: n, totalInstallments: 2 } });
+    await mk(householdId, cardA, 1); await mk(householdId, cardA, 2);
+    await mk(houseB.id, cardB, 1); await mk(houseB.id, cardB, 2);
+
+    const deleted = await tx.deleteInstallmentSeries(shared, householdId);
+
+    expect(deleted.deletedIds).toHaveLength(2);
+    expect(await prisma.transaction.count({ where: { householdId, installmentId: shared } })).toBe(0);
+    expect(await prisma.transaction.count({ where: { householdId: houseB.id, installmentId: shared } })).toBe(2);
+    await expect(tx.deleteInstallmentSeries(shared, householdId)).rejects.toMatchObject({ statusCode: 404 });
+    expect(await prisma.transaction.count({ where: { householdId: houseB.id, installmentId: shared } })).toBe(2);
+  });
 });

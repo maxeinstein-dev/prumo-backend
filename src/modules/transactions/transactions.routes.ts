@@ -604,7 +604,7 @@ export async function transactionRoutes(app: FastifyInstance) {
    * DELETE /transactions/installments/:installmentId?fromNumber=N
    * Delete a whole series of installments (or from installment N on) in one database transaction (P31 L4b, EDITOR+)
    */
-  app.delete<{ Params: { installmentId: string }; Querystring: { fromNumber?: string } }>(
+  app.delete<{ Params: { installmentId: string }; Querystring: { fromNumber?: string; householdId?: string } }>(
     '/installments/:installmentId',
     {
       schema: {
@@ -612,7 +612,7 @@ export async function transactionRoutes(app: FastifyInstance) {
         tags: ['Transactions'],
         security: [{ bearerAuth: [] }],
         params: { type: 'object', required: ['installmentId'], properties: { installmentId: { type: 'string' } } },
-        querystring: { type: 'object', properties: { fromNumber: { type: 'string' } } },
+        querystring: { type: 'object', properties: { fromNumber: { type: 'string' }, householdId: { type: 'string' } } },
         response: {
           200: {
             type: 'object',
@@ -626,9 +626,10 @@ export async function transactionRoutes(app: FastifyInstance) {
     },
     async (request, reply) => {
       const { installmentId } = installmentSeriesParamSchema.parse(request.params);
-      const { fromNumber } = deleteInstallmentSeriesQuerySchema.parse(request.query);
+      const { fromNumber, householdId: requested } = deleteInstallmentSeriesQuerySchema.parse(request.query);
 
-      const householdId = await transactionsService.findInstallmentSeriesHousehold(installmentId);
+      // The household comes from the caller (like the other routes); only rows of that household are ever deleted
+      const householdId = requested || await ensurePersonalHousehold(request);
       await requireEditor(request, householdId);
 
       const result = await transactionsService.deleteInstallmentSeries(installmentId, householdId, { fromNumber });

@@ -1503,13 +1503,6 @@ export async function deleteTransaction(transactionId: string, householdId: stri
   }
 }
 
-/** The household that owns a series of installments (to authorize the caller before deleting it); 404 when none. */
-export async function findInstallmentSeriesHousehold(installmentId: string): Promise<string> {
-  const row = await prisma.transaction.findFirst({ where: { installmentId }, select: { householdId: true } });
-  if (!row) throw new NotFoundError('Installments');
-  return row.householdId;
-}
-
 /**
  * Delete a whole series of installments, or from installment number N on, in ONE database transaction (P31 L4b):
  * each row goes through the same code as the single delete (balance, limit, divisions between people, invoice
