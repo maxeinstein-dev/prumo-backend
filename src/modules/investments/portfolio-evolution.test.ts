@@ -86,32 +86,63 @@ describe('buildEvolution: the returns of the screen', () => {
     expect(e.returns.since).toBe('2026-01-01');
   });
 
-  it('12 months stays empty without 12 whole closed months, and says from when it shows', () => {
+  // 12 months ends today (decided by the user on 07/12/2026): the same day a year ago to today, current month included.
+  it('12 months stays empty until the portfolio is a year old, and says the day it shows', () => {
     const recent = pos('a', [mv('OPENING', '2026-11-25', 100000)]);
     const e = buildEvolution({ positions: [recent], valueAt, today: '2026-12-07', period: '12m' });
     expect(e.returns.last12mPct).toBeNull();
-    expect(e.returns.last12mAvailableFrom).toBe('2027-12');
+    expect(e.returns.last12mAvailableFrom).toBe('2027-11-25');
     // November is closed, so the total exists
     expect(e.returns.totalPct).toBe(0);
   });
 
-  it('a portfolio started on the first day of a month has that month whole', () => {
-    const p = pos('a', [mv('OPENING', '2025-12-01', 100000)], { '2026-11': 1.1, '2026-12': 1.1 });
+  it('a portfolio that existed on the same day a year ago has its 12 months; one day younger does not', () => {
+    const p = pos('a', [mv('OPENING', '2025-12-07', 100000)], { '2026-11': 1.1, '2026-12': 1.1 });
     const e = buildEvolution({ positions: [p], valueAt, today: '2026-12-07', period: '12m' });
     expect(e.returns.last12mPct).toBe(10);
     expect(e.returns.last12mAvailableFrom).toBeNull();
-    const dayLater = pos('b', [mv('OPENING', '2025-12-02', 100000)]);
+    const dayLater = pos('b', [mv('OPENING', '2025-12-08', 100000)]);
     const e2 = buildEvolution({ positions: [dayLater], valueAt, today: '2026-12-07', period: '12m' });
     expect(e2.returns.last12mPct).toBeNull();
-    expect(e2.returns.last12mAvailableFrom).toBe('2027-01');
+    expect(e2.returns.last12mAvailableFrom).toBe('2026-12-08');
   });
 
-  it('12 months leaves out the current month and what is older than the window', () => {
+  it('12 months counts the current month up to today and leaves out what is older than a year', () => {
+    // November 2025 doubles: before the window (2025-12-07..2026-12-07). The value on 2025-12-07 is the start, and the
+    // tripling of the days of December 2026 already run is in: 1 -> 3 = +200%.
     const p = pos('a', [mv('OPENING', '2025-06-01', 100000)], { '2025-11': 2, '2026-12': 3 });
-    // November 2025 doubles and December 2025 halves back: outside the window (Dec/2025..Nov/2026) only the halving is
-    // in, and the current month is out. The window: 2 -> 1 in December 2025 = -50%.
     const e = buildEvolution({ positions: [p], valueAt, today: '2026-12-07', period: '12m' });
-    expect(e.returns.last12mPct).toBe(-50);
+    expect(e.returns.last12mPct).toBe(200);
+  });
+
+  it('12 months weighs a contribution made inside the window by its days, like any month', () => {
+    // 1.000 held all year with no change; 1.000 more on the last day of the window adds nothing to the return.
+    const p = pos('a', [mv('OPENING', '2025-06-01', 100000), mv('BUY', '2026-12-07', 100000)]);
+    const e = buildEvolution({ positions: [p], valueAt, today: '2026-12-07', period: '12m' });
+    expect(e.returns.last12mPct).toBe(0);
+  });
+
+  it('12 months starts from what the portfolio was worth on the first day of the window', () => {
+    // 1.000 held, 1.000 more bought inside the first days of the window, nothing changed in value: 0%.
+    const p = pos('a', [mv('OPENING', '2025-06-01', 100000), mv('BUY', '2025-12-20', 100000)]);
+    const e = buildEvolution({ positions: [p], valueAt, today: '2026-12-07', period: '12m' });
+    expect(e.returns.last12mPct).toBe(0);
+  });
+
+  it('29 February: a year before is 28 February', () => {
+    const p = pos('a', [mv('OPENING', '2027-02-28', 100000)], { '2028-02': 1.05 });
+    const days: string[] = [];
+    const spy: ValueAt = (q, day) => (days.push(day), valueAt(q, day));
+    const e = buildEvolution({ positions: [p], valueAt: spy, today: '2028-02-29', period: '12m' });
+    expect(e.returns.last12mPct).toBe(5);
+    // no day that does not exist is ever valued
+    expect(days.filter((d) => new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) !== d)).toEqual([]);
+  });
+
+  it('a portfolio opened on 29 February has its 12 months from 1 March of the next year', () => {
+    const p = pos('a', [mv('OPENING', '2028-02-29', 100000)]);
+    const e = buildEvolution({ positions: [p], valueAt, today: '2028-12-07', period: '12m' });
+    expect(e.returns.last12mAvailableFrom).toBe('2029-03-01');
   });
 
   it('no movement at all: no return, no history', () => {

@@ -14,8 +14,9 @@ import type { CalcMovement } from './investments.calc.js';
  * end / days of the period: money stays in the period from the day after it arrives, as the valuation counts it. The
  * first period starts the day before the first movement. Periods are chained: (1 + r1)(1 + r2)... - 1.
  *   - total: every period, today's included; only once one month is closed.
- *   - 12 months: the 12 last closed calendar months; only when the portfolio already existed on the first day of the
- *     first of them. Otherwise null, with the month it becomes available.
+ *   - 12 months: from the same day a year ago up to today, the current month included (decided by the user on
+ *     07/12/2026), split at the month ends in between. Only when the portfolio already existed on that day; otherwise
+ *     null, with the day it becomes available.
  */
 
 export interface EvolutionPosition {
@@ -48,13 +49,6 @@ const monthEnd = (day: string): string => {
   return toDay(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0));
 };
 const firstOfMonth = (day: string): string => `${day.slice(0, 7)}-01`;
-/** 'YYYY-MM' plus n months. */
-const addMonths = (month: string, n: number): string => {
-  const [y, m] = month.split('-').map(Number) as [number, number];
-  const d = new Date(Date.UTC(y, m - 1 + n, 1));
-  return toDay(d.getTime()).slice(0, 7);
-};
-
 /** Month ends from the month of `from` up to the month before `today`'s, then `today`. */
 function monthBoundaries(from: string, today: string): string[] {
   const out: string[] = [];
@@ -62,6 +56,17 @@ function monthBoundaries(from: string, today: string): string[] {
   out.push(today);
   return out;
 }
+
+/** Same month and day one year before; 29 February falls on 28 February. */
+const oneYearBefore = (day: string): string => {
+  const [y, m, d] = day.split('-').map(Number) as [number, number, number];
+  return m === 2 && d === 29 ? `${y - 1}-02-28` : `${y - 1}${day.slice(4)}`;
+};
+/** The first day whose year-before is on or after `day`: a year later; 29 February gives 1 March. */
+const oneYearAfter = (day: string): string => {
+  const [y, m, d] = day.split('-').map(Number) as [number, number, number];
+  return m === 2 && d === 29 ? `${y + 1}-03-01` : `${y + 1}${day.slice(4)}`;
+};
 
 const round1 = (n: number): number => {
   const r = Math.round(n * 1000) / 10;
@@ -112,11 +117,24 @@ export function periodReturns(
 ): PeriodReturn[] {
   const first = firstDate(positions);
   if (first === null || first > today) return [];
+  return periodsBetween(positions, valueAt, addDays(first, -1), 0, monthBoundaries(first, today), today, cache);
+}
+
+/** Modified Dietz of each period from `start` (worth `startValue`) through each of `ends`, in order. */
+function periodsBetween(
+  positions: readonly EvolutionPosition[],
+  valueAt: ValueAt,
+  from: string,
+  fromValue: number,
+  ends: readonly string[],
+  today: string,
+  cache: Map<string, DayValue>,
+): PeriodReturn[] {
   const movements = positions.flatMap((p) => p.movements);
   const out: PeriodReturn[] = [];
-  let start = addDays(first, -1);
-  let startValue = 0;
-  for (const end of monthBoundaries(first, today)) {
+  let start = from;
+  let startValue = fromValue;
+  for (const end of ends) {
     const endValue = totalsOn(positions, valueAt, end, cache).valueCents;
     const length = daysBetween(start, end);
     let net = 0;
@@ -190,12 +208,13 @@ export function buildEvolution(input: { positions: readonly EvolutionPosition[];
   let last12mPct: number | null = null;
   let last12mAvailableFrom: string | null = null;
   if (first !== null && first <= today) {
-    const windowStart = `${addMonths(today.slice(0, 7), -12)}-01`;
+    const windowStart = oneYearBefore(today);
     if (first <= windowStart) {
-      last12mPct = round1(chain(closed.filter((r) => r.end >= windowStart)));
+      const startValue = totalsOn(positions, valueAt, windowStart, cache).valueCents;
+      const window = periodsBetween(positions, valueAt, windowStart, startValue, monthBoundaries(addDays(windowStart, 1), today), today, cache);
+      last12mPct = round1(chain(window));
     } else {
-      const firstWholeMonth = first === firstOfMonth(first) ? first.slice(0, 7) : addMonths(first.slice(0, 7), 1);
-      last12mAvailableFrom = addMonths(firstWholeMonth, 12);
+      last12mAvailableFrom = oneYearAfter(first);
     }
   }
   return {
