@@ -184,6 +184,13 @@ describe('loadPortfolio', () => {
     expect(classes.find((c) => c.assetClass === 'OTHER')).toMatchObject({ positionsCount: 0, profitCents: 12000 });
   });
 
+  it('history marked outside the cash: in the profit and income, not in the cash (carteira L10)', async () => {
+    db.investmentMovement.findMany.mockResolvedValue([...movements(), { ...movement(FII, 'INCOME', '2026-05-10', null, 77), outsideCash: true }]);
+    const p = await loadPortfolio({ householdId: HH, asOf: ASOF });
+    expect(p.summary.incomeCents).toBe(30000 + 7700);
+    expect(p.summary.cashCents).toBe(50000 - 91000 + 105000 + 30000 + 162000);
+  });
+
   it('cash at the broker = balance - buys + sells + income, apart from the value', async () => {
     const p = await loadPortfolio({ householdId: HH, asOf: ASOF });
     // 500,00 - 910,00 + 1.050,00 + 300,00 + 1.620,00

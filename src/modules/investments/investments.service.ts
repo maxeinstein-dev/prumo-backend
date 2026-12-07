@@ -3,7 +3,7 @@ import { prisma } from '../../shared/db/prisma.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
 import { AccountType } from '../../shared/enums/index.js';
 import {
-  cashEffectCents,
+  movementCashCents,
   computePosition,
   deriveAmounts,
   incomeLast12MonthsCents,
@@ -66,6 +66,7 @@ interface MovementRow {
   amount: DecimalLike;
   notes: string | null;
   sourceRef: string | null;
+  outsideCash?: boolean;
   createdAt: Date;
 }
 
@@ -145,6 +146,7 @@ function movementView(m: MovementRow) {
     amount: m.amount.toNumber(),
     notes: m.notes,
     sourceRef: m.sourceRef,
+    outsideCash: m.outsideCash ?? false,
     createdAt: m.createdAt.toISOString(),
   };
 }
@@ -203,7 +205,7 @@ export async function listPositions(account: AccountRow, opts: { includeClosed?:
   const byPosition = new Map<string, MovementRow[]>();
   let cashEffect = 0;
   for (const m of all) {
-    cashEffect += cashEffectCents(m.type, cents(m.amount));
+    cashEffect += movementCashCents({ type: m.type, amountCents: cents(m.amount), outsideCash: m.outsideCash });
     byPosition.set(m.positionId, [...(byPosition.get(m.positionId) ?? []), m]);
   }
 
@@ -251,6 +253,7 @@ interface MovementData {
   amount: Prisma.Decimal;
   notes: string | null;
   sourceRef: string | null;
+  outsideCash: boolean;
   calc: CalcMovement;
 }
 
@@ -291,6 +294,7 @@ function buildMovement(kind: PositionKind, input: CreateMovementInput): Movement
     amount: fromCents(amountCents),
     notes: input.notes ?? null,
     sourceRef: input.sourceRef ?? null,
+    outsideCash: input.outsideCash ?? false,
     calc: { type: input.type, date: input.date, createdAt: new Date(), quantity, amountCents },
   };
 }

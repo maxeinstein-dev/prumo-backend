@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { ASSET_CLASSES, assertAssetClassFitsKind, effectiveAssetClass } from './investments.asset-class.js';
-import { createPositionSchema, updatePositionSchema } from './investments.schema.js';
+import { createMovementSchema, createPositionSchema, updatePositionSchema } from './investments.schema.js';
 
 describe('asset class of a position (carteira L1)', () => {
   it('the classes are the five the user chose: stock, real-estate fund, treasury, fixed income and other', () => {
@@ -57,6 +57,22 @@ describe('asset class in the request schemas', () => {
   it('update accepts a class alone, and null to clear it', () => {
     expect(updatePositionSchema.parse({ assetClass: 'STOCK' })).toEqual({ assetClass: 'STOCK' });
     expect(updatePositionSchema.parse({ assetClass: null })).toEqual({ assetClass: null });
+  });
+});
+
+describe('the outside-cash mark (carteira L10)', () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'prisma');
+  const folder = readdirSync(join(root, 'migrations')).find((d) => d.endsWith('_add_movement_outside_cash'));
+  it('is one column, false for every movement that already exists', () => {
+    expect(folder).toBeDefined();
+    const sql = readFileSync(join(root, 'migrations', folder!, 'migration.sql'), 'utf8');
+    expect(sql).toMatch(/ALTER TABLE "investment_movements" ADD COLUMN\s+"outside_cash" BOOLEAN NOT NULL DEFAULT false;/);
+    const statements = sql.split('\n').filter((l) => l.trim() && !l.trim().startsWith('--')).join(' ');
+    expect(statements).not.toMatch(/DROP |UPDATE "|DELETE FROM|ALTER COLUMN/i);
+  });
+  it('the create schema takes it as a boolean, nothing else', () => {
+    expect(createMovementSchema.parse({ type: 'INCOME', date: '2026-01-10', amount: 1, outsideCash: true }).outsideCash).toBe(true);
+    expect(() => createMovementSchema.parse({ type: 'INCOME', date: '2026-01-10', amount: 1, outsideCash: 'sim' })).toThrow();
   });
 });
 

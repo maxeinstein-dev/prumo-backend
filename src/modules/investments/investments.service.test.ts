@@ -141,6 +141,19 @@ describe('listPositions: figures and the account summary', () => {
     expect(res.positions[0]!.closedAt).toBe('2026-06-01');
   });
 
+  it('history marked outside the cash counts in the figures and not in the cash (carteira L10)', async () => {
+    db.investmentMovement.findMany.mockResolvedValue([
+      movement('OPENING', '2026-01-10', 10, 1000),
+      movement('BUY', '2026-02-10', 1, 120, { outsideCash: true }),
+      movement('INCOME', '2026-03-10', null, 9.5, { outsideCash: true }),
+      movement('INCOME', '2026-04-10', null, 2, { outsideCash: false }),
+    ]);
+    const res = await listPositions(account({ balance: dec(1000) }) as never, {});
+    expect(res.positions[0]).toMatchObject({ quantity: 11, costAmount: 1120 });
+    // 1000,00 + only the unmarked income of 2,00
+    expect(res.summary.cashBalance).toBe(1002);
+  });
+
   it('sums cents, not floats (0.1 + 0.2)', async () => {
     db.investmentMovement.findMany.mockResolvedValue([movement('INCOME', '2026-02-10', null, 0.1), movement('INCOME', '2026-02-11', null, 0.2)]);
     const res = await listPositions(account({ balance: dec(0) }) as never, {});
@@ -150,6 +163,14 @@ describe('listPositions: figures and the account summary', () => {
 
 describe('createMovement', () => {
   const pos = () => position() as never;
+
+  it('a movement of the history can be marked outside the cash (carteira L10); by default it is not', async () => {
+    db.investmentMovement.findMany.mockResolvedValue([movement('OPENING', '2026-01-10', 10, 1000)]);
+    await createMovement(pos(), { type: 'INCOME', date: '2026-02-10', amount: 9.5, outsideCash: true });
+    expect(db.investmentMovement.create.mock.calls[0]![0].data).toMatchObject({ outsideCash: true });
+    await createMovement(pos(), { type: 'BUY', date: '2026-02-11', quantity: 1, amount: 100 });
+    expect(db.investmentMovement.create.mock.calls[1]![0].data).toMatchObject({ outsideCash: false });
+  });
 
   it('BUY with quantity and total creates the movement and derives the unit price', async () => {
     db.investmentMovement.findMany.mockResolvedValue([movement('OPENING', '2026-01-10', 10, 1000)]);

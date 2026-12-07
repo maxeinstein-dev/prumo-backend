@@ -67,6 +67,8 @@ const movementFields = {
   amount: money.optional(),
   notes: z.string().trim().max(255).optional(),
   sourceRef: z.string().trim().min(1).max(120).optional(),
+  /** History settled outside the cash at the broker (carteira L10): counts in the figures, never in the cash. */
+  outsideCash: z.boolean().optional(),
 };
 
 export const createMovementSchema = z.object(movementFields).strict();
