@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { installmentAmountsCents, installmentDates } from './installment-rule.js';
 
+// The card issuer does the same on real statements: 188,36 in 3x came as 62,80 + 62,78 + 62,78 and 306,40 in 6x as
+// 51,10 + 5 x 51,06 (invented equivalents below): the cents that are left sit on the FIRST installment, the others are
+// equal, so installments can differ by more than 1 cent. Hence the check is the exact sum + equal 2..n + first = rest.
 // P31 L1: the one rule that splits a purchase in installments (form, capture and OFX use it). Integer cents, the cents
 // that are left go to the FIRST installment, the others are equal. Invented data.
 describe('installment rule: amounts in cents', () => {
@@ -9,6 +12,8 @@ describe('installment rule: amounts in cents', () => {
     [25005, 10, [2505, 2500, 2500, 2500, 2500, 2500, 2500, 2500, 2500, 2500]],
     [50000, 6, [8335, 8333, 8333, 8333, 8333, 8333]],
     [5, 3, [3, 1, 1]],
+    [18836, 3, [6280, 6278, 6278]],
+    [30640, 6, [5110, 5106, 5106, 5106, 5106, 5106]],
   ])('%i cents in %i installments adds up to the total, the rest in the first one', (total, count, expected) => {
     const amounts = installmentAmountsCents(total, count);
     expect(amounts).toEqual(expected);
