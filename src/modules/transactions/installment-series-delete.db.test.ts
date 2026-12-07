@@ -186,4 +186,34 @@ describe.skipIf(!adminUrl)('series of installments deleted in one transaction, o
     await expect(tx.deleteInstallmentSeries(shared, householdId)).rejects.toMatchObject({ statusCode: 404 });
     expect(await prisma.transaction.count({ where: { householdId: houseB.id, installmentId: shared } })).toBe(2);
   });
+
+  // P31 review: a single delete racing the series delete found its row gone at tx.transaction.delete() and Prisma's P2025
+  // came out as a 500. The row is gone: that is a 404 ("Transaction not found"), and nothing else changes.
+  it('a single delete whose row vanished under it answers 404, not the Prisma P2025, and changes nothing', async () => {
+    const cardId = await newCard('Cartao Sumiu');
+    const result = await buy(cardId, 100, 3, utc(2026, 12, 7));
+    const before = await cardState(cardId);
+    const victim = result.transactionIds[1]!;
+    // the guard runs inside the delete's transaction, before the delete: the row is removed by someone else right there
+    const run = tx.deleteTransaction(victim, householdId, { guard: async () => { await prisma.transaction.delete({ where: { id: victim } }); } });
+    await expect(run).rejects.toMatchObject({ statusCode: 404 });
+    await expect(run).rejects.not.toThrow(/Invalid `tx\.transaction\.delete\(\)`|P2025/);
+    expect(await cardState(cardId)).toEqual(before);
+    expect(await prisma.transaction.count({ where: { installmentId: result.installmentId } })).toBe(2);
+  });
+
+  it('a series delete racing a single delete of one of its installments: no 500, and the card ends consistent', async () => {
+    for (let round = 0; round < 5; round++) {
+      const cardId = await newCard(`Cartao Corrida ${round}`);
+      const before = await cardState(cardId);
+      const result = await buy(cardId, 100, 3, utc(2026, 12, 7));
+      const out = await Promise.allSettled([tx.deleteInstallmentSeries(result.installmentId, householdId), tx.deleteTransaction(result.transactionIds[1]!, householdId)]);
+      for (const o of out) if (o.status === 'rejected') expect(o.reason, String(o.reason?.message).slice(0, 120)).toMatchObject({ statusCode: 404 });
+      const left = await prisma.transaction.count({ where: { installmentId: result.installmentId } });
+      const state = await cardState(cardId);
+      // either the series went (nothing left) or only the single one did (two left, limit not fully back)
+      if (left === 0) expect(state).toEqual(before);
+      else expect(left).toBe(2);
+    }
+  });
 });

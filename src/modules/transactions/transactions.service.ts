@@ -1347,6 +1347,17 @@ export interface DeleteTransactionOptions {
 }
 
 export async function deleteTransaction(transactionId: string, householdId: string, options: DeleteTransactionOptions = {}) {
+  try {
+    return await deleteTransactionRow(transactionId, householdId, options);
+  } catch (error) {
+    // The row was read, then deleted by someone else (a series delete, another tab) before this delete ran: Prisma's P2025
+    // ("record to delete does not exist"). It is the same "not there" as the read finding nothing: 404, not a 500.
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') throw new NotFoundError('Transaction');
+    throw error;
+  }
+}
+
+async function deleteTransactionRow(transactionId: string, householdId: string, options: DeleteTransactionOptions) {
   const db = options.tx ?? prisma;
   // One database transaction: the caller's when it passed one, otherwise a new one
   const inTransaction = <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> => (options.tx ? fn(options.tx) : prisma.$transaction(fn));
