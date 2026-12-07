@@ -1,6 +1,7 @@
 import { planStatus, type PlanStatus } from './allocation.js';
 import type { AssetClass } from './investments.asset-class.js';
 import { incomeLast12MonthsCents, type CalcMovement, type PositionKind } from './investments.calc.js';
+import { titleRates, type MarketLevels, type TitleRates } from './fixed-income-rates.js';
 import { darfEstimates, fixedIncomeTax, type PositionTax, type TaxRate } from './portfolio-tax.js';
 
 /**
@@ -173,12 +174,19 @@ export function buildPortfolio(input: {
   plan?: Partial<Record<AssetClass, number>> | null;
   /** The dated rows of investment_tax_rates (carteira L15). Absent or empty: no tax is estimated. */
   taxRates?: readonly TaxRate[];
+  /** Today's CDI, Selic and IPCA (carteira L18). Absent: no rates of fixed income are shown. */
+  marketLevels?: MarketLevels | null;
 }) {
   const { asOf } = input;
   const plan = input.plan ?? null;
   const taxRates = input.taxRates ?? [];
   const taxes = new Map(input.positions.map((p) => [p.id, taxOf(p, taxRates, asOf)]));
   const partOf = (p: PortfolioPositionInput) => part(p, taxes.get(p.id) ?? null);
+  const market = input.marketLevels ?? null;
+  const ratesOf = (p: PortfolioPositionInput): TitleRates | null =>
+    market === null || p.kind !== 'FIXED_INCOME' || p.closedAt !== null
+      ? null
+      : titleRates({ name: p.name, indexer: p.indexer, rate: p.rate, maturityDate: p.maturityDate, valueCents: p.valuation.valueCents, costCents: p.valuation.costCents, movements: p.movements }, market, taxRates, asOf);
   const open = input.positions.filter((p) => p.closedAt === null);
 
   const used = GROUPS.filter((g) => g.group !== 'OTHER' || input.positions.some((p) => p.assetClass === 'OTHER'));
@@ -229,6 +237,7 @@ export function buildPortfolio(input: {
           noQuote: p.valuation.noQuote,
           ...figuresOf([partOf(p)], asOf),
           tax: taxes.get(p.id) ?? null,
+          rates: ratesOf(p),
           sharePct: positionShares.get(p.id)!,
           shareInClassPct: inClass[i]!,
         })),

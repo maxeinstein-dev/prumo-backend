@@ -299,3 +299,28 @@ describe('IR estimado e líquido (carteira L15)', () => {
     expect(p.hasTaxTable).toBe(false);
   });
 });
+
+describe('taxas da renda fixa (carteira L18)', () => {
+  const MARKET = { cdiDailyPct: 0.05, selicDailyPct: 0.049, ipca12mPct: 4 };
+  const lca = pos(
+    { id: 'lca', kind: 'FIXED_INCOME', assetClass: 'FIXED_INCOME', ticker: null, name: 'LCA Banco Verde', indexer: 'CDI', rate: 92, maturityDate: '2027-10-03', movements: [mv('OPENING', '2026-05-21', 100000)] },
+    110000,
+    100000,
+  );
+  const fund = pos({ id: 'r', movements: [mv('OPENING', '2026-01-01', 100000, 10)] }, 100000, 100000);
+
+  it('each open fixed-income position carries its equivalent CDB and the value at the maturity; the stock exchange has none', () => {
+    const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [lca, fund], taxRates: SEEDED_TAX_RATES, marketLevels: MARKET });
+    const all = p.groups.flatMap((g) => g.classes).flatMap((c) => c.positions);
+    const byId = Object.fromEntries(all.map((x) => [x.id, x]));
+    // 300 days to the maturity: IR of a CDB 20%, 92 / 0,8 = 115
+    expect(byId.lca!.rates).toMatchObject({ equivalentCdiPct: 115, exempt: true, remainingDays: 300, irRatePct: 20 });
+    expect(byId.lca!.rates!.maturity!.netCents).toBe(byId.lca!.rates!.maturity!.grossCents);
+    expect(byId.r!.rates).toBeNull();
+  });
+
+  it('without the levels nothing is shown', () => {
+    const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [lca], taxRates: SEEDED_TAX_RATES });
+    expect(p.groups.flatMap((g) => g.classes).flatMap((c) => c.positions)[0]!.rates).toBeNull();
+  });
+});

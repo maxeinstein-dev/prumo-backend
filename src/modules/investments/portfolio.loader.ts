@@ -7,6 +7,7 @@ import { planOf } from './allocation.js';
 import { ownersOf, resolveOwner, type OwnerMember } from './portfolio-owner.js';
 import { buildPortfolio, type Portfolio, type PortfolioPositionInput } from './portfolio.js';
 import type { TaxRate } from './portfolio-tax.js';
+import { ipca12mPct, type MarketLevels } from './fixed-income-rates.js';
 
 /**
  * Database side of the portfolio (carteira L2): every active INVESTMENT account of a household together, or one of
@@ -155,6 +156,25 @@ export async function readPortfolioRows(opts: PortfolioScope) {
   return { accounts, owners, ownerUserId, positions: positions.filter((p) => accountOf.has(p.accountId)), byPosition, cashCents };
 }
 
+/** Today's levels for the rates of fixed income (carteira L18): the CDI and the Selic of the last stored day up to
+ * `asOf`, the IPCA of the last 12 stored months. Rows of a little over a year: enough for 12 months of IPCA and the last CDI and Selic. */
+export async function readMarketLevels(asOf: string): Promise<MarketLevels & { cdiDate: string | null }> {
+  const from = new Date(Date.parse(`${asOf}T00:00:00.000Z`) - 420 * 86_400_000);
+  const rows = (await prisma.indexRate.findMany({
+    where: { date: { gte: from, lte: new Date(`${asOf}T00:00:00.000Z`) } },
+    orderBy: { date: 'asc' },
+  })) as unknown as Array<{ index: string; date: Date; value: DecimalLike }>;
+  const of = (index: string) => rows.filter((r) => r.index === index).map((r) => ({ date: dayOf(r.date), value: r.value.toNumber() }));
+  const cdi = of('CDI');
+  const selic = of('SELIC');
+  return {
+    cdiDailyPct: cdi.at(-1)?.value ?? null,
+    selicDailyPct: selic.at(-1)?.value ?? null,
+    ipca12mPct: ipca12mPct(of('IPCA')),
+    cdiDate: cdi.at(-1)?.date ?? null,
+  };
+}
+
 export async function loadPortfolio(opts: PortfolioScope & { asOf?: string }): Promise<PortfolioOfOwner> {
   const asOf = opts.asOf ?? todayDay();
   const { accounts, owners, ownerUserId, positions, byPosition, cashCents } = await readPortfolioRows(opts);
@@ -164,6 +184,7 @@ export async function loadPortfolio(opts: PortfolioScope & { asOf?: string }): P
   const accountOf = new Map(accounts.map((a) => [a.id, a]));
   const market = await loadMarketData(positions, asOf);
   const taxRates = await readTaxRates();
+  const marketLevels = await readMarketLevels(asOf);
   const inputs: PortfolioPositionInput[] = positions.map((p) => {
       const own = byPosition.get(p.id) ?? [];
       const valuation = valuePosition(p, own, market, asOf);
@@ -187,5 +208,5 @@ export async function loadPortfolio(opts: PortfolioScope & { asOf?: string }): P
         valuation,
       };
     });
-  return { ...buildPortfolio({ asOf, cashCents, positions: inputs, plan, taxRates }), owners, ownerUserId };
+  return { ...buildPortfolio({ asOf, cashCents, positions: inputs, plan, taxRates, marketLevels }), owners, ownerUserId };
 }

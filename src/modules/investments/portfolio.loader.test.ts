@@ -279,3 +279,23 @@ describe('loadPortfolio reads the dated tax table (carteira L15)', () => {
     expect(p.hasTaxTable).toBe(false);
   });
 });
+
+describe('loadPortfolio reads today\'s CDI for the rates of fixed income (carteira L18)', () => {
+  it('the prefixed CDB gets its % of the CDI from the last stored CDI, marked as an estimate', async () => {
+    db.indexRate.findMany.mockResolvedValue([
+      { index: 'CDI', date: day('2026-12-03'), value: dec(0.04) },
+      { index: 'CDI', date: day('2026-12-04'), value: dec(0.05) },
+    ]);
+    const p = await loadPortfolio({ householdId: HH, asOf: ASOF });
+    const cdb = p.groups.flatMap((g) => g.classes).flatMap((c) => c.positions).find((x) => x.id === CDB)!;
+    // 12% a.a. at 0,05% a day of CDI: ((1,12)^(1/252) - 1) / 0,0005
+    expect(cdb.rates!.equivalentCdiPct).toBeCloseTo(((1.12 ** (1 / 252) - 1) / 0.0005) * 100, 0);
+    expect(cdb.rates!.estimated).toBe(true);
+  });
+
+  it('with no CDI stored the position still loads, with no equivalent', async () => {
+    const p = await loadPortfolio({ householdId: HH, asOf: ASOF });
+    const cdb = p.groups.flatMap((g) => g.classes).flatMap((c) => c.positions).find((x) => x.id === CDB)!;
+    expect(cdb.rates!.equivalentCdiPct).toBeNull();
+  });
+});

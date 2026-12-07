@@ -16,6 +16,7 @@ import {
   ratingQuestionsBodySchema,
   registerContributionSchema,
   portfolioBenchmarksQuerySchema,
+  compareOffersBodySchema,
   portfolioEvolutionQuerySchema,
   portfolioIncomeQuerySchema,
   portfolioQuerySchema,
@@ -29,6 +30,7 @@ import { loadPortfolio } from './portfolio.loader.js';
 import { loadPortfolioEvolution } from './portfolio-evolution.loader.js';
 import { loadPortfolioIncome } from './portfolio-income.loader.js';
 import { loadPortfolioBenchmarks } from './portfolio-benchmarks.loader.js';
+import { loadOfferComparison } from './fixed-income-rates.loader.js';
 import { saveManualQuote } from './manual-quote.js';
 import { loadContribution } from './contribution.loader.js';
 import * as ratings from './ratings.service.js';
@@ -107,6 +109,18 @@ export async function investmentRoutes(app: FastifyInstance) {
     const membership = await requireHouseholdMember(request, householdId);
     const ownerUserId = query.owner === 'all' ? undefined : (query.owner ?? membership.userId);
     return reply.send({ success: true, data: await loadPortfolioBenchmarks({ householdId, accountId: query.accountId, ownerUserId }) });
+  });
+
+  /**
+   * POST /investments/fixed-income/compare (carteira L18): two or three fixed-income offers applied today and held to the
+   * maturity, at today's CDI and IPCA: gross, estimated tax and net of each, and the one that yields the most. Reads
+   * only (the levels and the tax table, nothing of the household). Arithmetic, not advice.
+   */
+  app.post('/fixed-income/compare', {
+    schema: { description: 'Compare two or three fixed-income offers: net at the maturity with the CDI and the IPCA of today (an estimate, not advice)', tags, security, response: { 200: dataObject } },
+  }, async (request, reply) => {
+    const offers = compareOffersBodySchema.parse(request.body ?? {});
+    return reply.send({ success: true, data: await loadOfferComparison(offers) });
   });
 
   /** GET /investments/allocation?householdId=&owner= : the allocation plan of a person (who asks, by default). */
