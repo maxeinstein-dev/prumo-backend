@@ -15,7 +15,7 @@ import { lockCustomCategory } from '../../shared/utils/categoryLock.js';
 import { monthOrRangeWhere, effectiveMonthWhere, addMonths, competenceWithinRange } from '../../shared/utils/competence.js';
 import { executeRecurringTransaction } from '../recurring-transactions/recurring-transactions.service.js';
 import { invoicePaymentCardId, invoicePaymentColumnsFromTag, isInvoicePayment } from './invoice-payment-link.js';
-import { reverseInvoicePayment } from './credit-card-invoice.service.js';
+import { reverseInvoicePayment, updateInvoicePayment, PAYMENT_ONLY_BY_PAY_ROUTE } from './credit-card-invoice.service.js';
 import { isInvestmentContribution } from '../budgets/budget-spending.js';
 import { applyTransfer, applyAllocation, applyDeallocation, recalculateCreditCardLimit, updateBalanceForNormalTransaction } from '../../shared/services/balance.service.js';
 import type {
@@ -225,6 +225,11 @@ export async function createTransaction(
     transactionType = isInc ? TransactionType.INCOME : TransactionType.EXPENSE;
   }
   const isIncomeForBalance = (t: TransactionType) => t === TransactionType.INCOME;
+
+  // A payment of a card invoice is created by the pay route only: a row with the mark made here would move no money on the card
+  if (isInvoicePayment({ attachmentUrl: input.attachmentUrl })) {
+    throw new BadRequestError(PAYMENT_ONLY_BY_PAY_ROUTE);
+  }
 
   // Create transaction and update balance in a single transaction
   const isPaid = input.paid !== undefined ? input.paid : true;
@@ -908,6 +913,19 @@ async function updateTransactionOnce(
 
   if (!existingTransaction) {
     throw new NotFoundError('Transaction');
+  }
+
+  // The payment of a card invoice is edited through the payment code (P30), never as a plain expense
+  const editedPaymentCardId = isInvoicePayment(existingTransaction) ? invoicePaymentCardId(existingTransaction) : null;
+  if (editedPaymentCardId && existingTransaction.accountId && existingTransaction.type !== TransactionType.TRANSFER) {
+    const card = await prisma.account.findFirst({ where: { id: editedPaymentCardId, householdId, type: AccountType.CREDIT, isActive: true }, select: { id: true } });
+    if (card) {
+      return await updateInvoicePayment(transactionId, householdId, editedPaymentCardId, input, options);
+    }
+  }
+  // Nor can a plain row become a payment here: that would move no money on the card
+  if (input.attachmentUrl && isInvoicePayment({ attachmentUrl: input.attachmentUrl }) && input.attachmentUrl !== existingTransaction.attachmentUrl) {
+    throw new BadRequestError(PAYMENT_ONLY_BY_PAY_ROUTE);
   }
 
   // Validate new account if provided (and different from current)

@@ -318,14 +318,13 @@ describe.skipIf(!adminUrl)('invoice payment, undo and delete on a real database'
 
     it('refuses to create a payment row through the common create, and to turn a plain row into one', async () => {
       const { cardId } = await newCard('Cartao Cria Recusa', PURCHASES);
-      const before = await snapshot(cardId);
       const marker = `invoice_pay:${cardId}:2026-9`;
+      const plain = await tx.createTransaction({ householdId, accountId: sourceId, type: 'EXPENSE', categoryName: 'GROCERIES', amount: 10, description: 'plain', date: utc(2026, 10, 10), paid: true, isSplit: false } as never);
+      const before = await snapshot(cardId);
 
       await expect(
         tx.createTransaction({ householdId, accountId: sourceId, type: 'EXPENSE', categoryName: 'OTHER_EXPENSES', amount: 10, description: 'x', date: utc(2026, 10, 10), paid: true, isSplit: false, attachmentUrl: marker } as never),
       ).rejects.toThrow(/rota de pagar fatura/i);
-
-      const plain = await tx.createTransaction({ householdId, accountId: sourceId, type: 'EXPENSE', categoryName: 'GROCERIES', amount: 10, description: 'plain', date: utc(2026, 10, 10), paid: true, isSplit: false } as never);
       await expect(edit(plain.id, { attachmentUrl: marker })).rejects.toThrow(/rota de pagar fatura/i);
       expect(await snapshot(cardId)).toEqual(before);
     });
