@@ -158,13 +158,14 @@ describe('settleInvoices', () => {
     expect(out.map((o) => o.amountCents)).toEqual([50000, 40000]);
   });
 
-  it('invoices due before today are summed into ONE overdue payment, today', () => {
+  it('invoices due before today are NOT summed: each one is its own overdue payment (each invoice is paid on its own, P30)', () => {
     const out = settleInvoices(
       walkOf(['2026-09', snap({ statementTotal: 300, dueDate: '2026-09-28' })], ['2026-10', snap({ statementTotal: 200, dueDate: '2026-10-28' })], ['2026-11', snap({ statementTotal: 50 })]),
       T,
     );
     expect(out).toEqual([
-      { month: '2026-10', dueDate: '2026-10-28', amountCents: 50000, certainty: 'confirmed', overdue: true },
+      { month: '2026-09', dueDate: '2026-09-28', amountCents: 30000, certainty: 'confirmed', overdue: true },
+      { month: '2026-10', dueDate: '2026-10-28', amountCents: 20000, certainty: 'confirmed', overdue: true },
       { month: '2026-11', dueDate: '2026-11-18', amountCents: 5000, certainty: 'confirmed', overdue: false },
     ]);
   });
@@ -600,7 +601,7 @@ describe('loadCashFlow: invoices', () => {
     expect(out.summary.endingBalance).toBe(1000);
   });
 
-  it('the overdue invoices become one payment today and a later credit is not income', async () => {
+  it('the overdue invoices are one payment each (their own month and due day) and a later credit is not income', async () => {
     setup({
       accounts: cards,
       invoices: {
@@ -610,7 +611,10 @@ describe('loadCashFlow: invoices', () => {
       },
     });
     const out = await run({ days: 60 });
-    expect(flat(out).map((e) => [e.date, e.amount, e.overdue])).toEqual([['2026-11-10', -500, true]]);
+    expect(flat(out).map((e) => [e.date, e.amount, e.overdue, e.invoiceMonth])).toEqual([
+      ['2026-11-10', -300, true, '2026-10'],
+      ['2026-11-10', -200, true, '2026-11'],
+    ]);
     expect(out.summary.totalInflow).toBe(0);
   });
 

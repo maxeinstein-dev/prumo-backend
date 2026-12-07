@@ -138,6 +138,39 @@ describe.skipIf(!adminUrl)('card paying account, invoice in the cash flow and li
     });
   });
 
+  describe('two open invoices are two payments, never one', () => {
+    // 20/11/2026: October (due 12/10) and November (due 12/11) are both overdue
+    const LATER = utc(2026, 11, 20);
+    async function flowLater(cardId: string) {
+      await prisma.account.updateMany({ where: { householdId, type: 'CREDIT', id: { not: cardId } }, data: { isActive: false } });
+      await prisma.account.updateMany({ where: { id: cardId }, data: { isActive: true } });
+      const { loadCashFlow } = await import('../dashboard/cash-flow.loader.js');
+      return loadCashFlow({ householdId, days: 30, today: LATER });
+    }
+    const purchases = [
+      { key: 'out', amount: 484.9, date: utc(2026, 9, 20) },
+      { key: 'nov', amount: 729.9, date: utc(2026, 10, 20) },
+    ];
+
+    it('with a paying account: one event per invoice, each with its own month and amount, same total', async () => {
+      const card = await newCard('Cartao Duas Faturas', checkingId, purchases);
+      const events = (await flowLater(card)).days.flatMap((d) => d.events).filter((e) => e.source === 'invoice');
+      expect(events.map((e) => [e.invoiceMonth, e.amount, e.originalDate])).toEqual([
+        ['2026-10', -484.9, '2026-10-12'],
+        ['2026-11', -729.9, '2026-11-12'],
+      ]);
+    });
+
+    it('without a paying account: two entries apart, one per invoice', async () => {
+      const card = await newCard('Cartao Duas Sem Pagadora', null, purchases);
+      const flow = await flowLater(card);
+      expect(flow.unassignedInvoices.map((u) => [u.month, u.amount, u.dueDate])).toEqual([
+        ['2026-10', 484.9, '2026-10-12'],
+        ['2026-11', 729.9, '2026-11-12'],
+      ]);
+    });
+  });
+
   describe('oldestOpenMonth of the invoice route', () => {
     it('with October and November open, it is October (also when November is the one being looked at)', async () => {
       const card = await newCard('Cartao Duas Abertas', checkingId, [
