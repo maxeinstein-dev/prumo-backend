@@ -1378,6 +1378,25 @@ model SectorSuggestion {
   @@map("sector_suggestions")
 }
 
+// Carteira L17c: one row per kind on every refresh of sector_suggestions, to know where each kind came from and how
+// much to trust it: the source that answered (null when none did), whether it was the backup, whether the source has
+// an official documented API (the CVM does; the B3 has none for this), the date of the data, the rows and the warnings.
+model SectorSuggestionRun {
+  id       String    @id @default(uuid()) @db.Uuid
+  ranAt    DateTime  @default(now()) @map("ran_at")
+  kind     String    @db.VarChar(8) // FII or STOCK
+  ok       Boolean
+  source   String?   @db.VarChar(40)
+  fallback Boolean   @default(false)
+  official Boolean   @default(false)
+  rows     Int       @default(0)
+  dataDate DateTime? @map("data_date") @db.Date
+  warnings String    @default("")
+
+  @@index([kind, ranAt])
+  @@map("sector_suggestion_runs")
+}
+
 // The allocation plan of one person of a household (carteira L4): the share of the portfolio wanted in each asset class,
 // adding up to 100 (checked by the service). OTHER is never planned. A plan, not a recommendation.
 model AllocationTarget {

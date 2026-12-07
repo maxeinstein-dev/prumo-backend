@@ -6,6 +6,7 @@ import { readWorkbookSheets } from '../../shared/xlsx/workbook.js';
 import { fiiSuggestionsFromCvm, stockSuggestionsFromB3, suggestSector } from './sector-suggestions.js';
 import {
   lookupSectorSuggestion,
+  sectorSuggestionsStatus,
   refreshSectorSuggestions,
   startSectorSuggestions,
   SECTOR_SUGGESTIONS_CRON,
@@ -101,88 +102,131 @@ describe('suggestSector', () => {
   });
 });
 
-const fakeFetch = (opts: { cvmMissingYear?: number; failB3?: boolean } = {}) => {
+// The live sheet of the B3 (the "Classificação setorial" page builds it on request) has a company the old file lacks.
+const B3_LIVE_ROWS = [...B3_ROWS, [null, '', '', '', 'NOVA LISTADA', 'QRST', 'Novo Mercado']];
+
+type FailMode = 'http' | 'throw' | 'garbage';
+const fakeFetch = (opts: { cvmMissingYear?: number; cvm?: FailMode; b3Live?: FailMode; b3Backup?: FailMode } = {}) => {
   const cvmZip = buildZip([
     { name: 'inf_mensal_fii_geral_2026.csv', data: Buffer.from(GERAL, 'latin1') },
     { name: 'inf_mensal_fii_ativo_passivo_2026.csv', data: Buffer.from(ATIVO, 'latin1') },
   ]);
-  const b3Zip = buildZip([{ name: 'Relatorio_Geral.xlsx', data: buildXlsx({ sheets: [{ name: 'Plan1', rows: B3_ROWS }] }) }]);
+  const liveXlsx = buildXlsx({ sheets: [{ name: 'Plan1', rows: B3_LIVE_ROWS }] });
+  const backupZip = buildZip([{ name: 'Relatório_Geral_05_09_2025 (português).xlsx', data: buildXlsx({ sheets: [{ name: 'Plan1', rows: B3_ROWS }] }) }]);
   const calls: string[] = [];
   const body = (b: Buffer) => ({ ok: true, status: 200, arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) });
+  const answer = (mode: FailMode | undefined, good: Buffer) => {
+    if (mode === 'throw') throw new Error('network');
+    if (mode === 'http') return { ok: false, status: 503, arrayBuffer: async () => new ArrayBuffer(0) };
+    if (mode === 'garbage') return body(Buffer.from('<html>manutenção</html>'));
+    return body(good);
+  };
   const fetch = vi.fn(async (url: string) => {
     calls.push(url);
     if (url.includes('inf_mensal_fii_')) {
       if (opts.cvmMissingYear && url.includes(String(opts.cvmMissingYear))) return { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) };
-      return body(cvmZip);
+      return answer(opts.cvm, cvmZip);
     }
-    if (opts.failB3) throw new Error('network');
-    return body(b3Zip);
+    if (url.includes('GetDownloadIndustryClassification')) return answer(opts.b3Live, liveXlsx);
+    if (url.includes('ClassifSetorial.zip')) return answer(opts.b3Backup, backupZip);
+    throw new Error(`unexpected ${url}`);
   });
   return { fetch: fetch as unknown as typeof globalThis.fetch, calls };
 };
 
 type Row = { code: string; kind: string; sector: string; updatedAt: Date };
 
-/** A stand-in for the sector_suggestions table: replace-all inside a transaction, count, newest update, find one. */
+/** A stand-in for the sector_suggestions table: replace one kind inside a transaction, stats of one kind, find one. */
 const fakeDb = (rows: Row[] = []) => {
   const state = { rows: [...rows] };
+  const ofKind = (where?: { kind?: string }) => state.rows.filter((r) => !where?.kind || r.kind === where.kind);
   const table = {
-    deleteMany: vi.fn(async () => {
-      const count = state.rows.length;
-      state.rows = [];
-      return { count };
+    deleteMany: vi.fn(async ({ where }: { where?: { kind?: string } } = {}) => {
+      const gone = ofKind(where);
+      state.rows = state.rows.filter((r) => !gone.includes(r));
+      return { count: gone.length };
     }),
     createMany: vi.fn(async ({ data }: { data: Array<{ code: string; kind: string; sector: string }> }) => {
       state.rows.push(...data.map((d) => ({ ...d, updatedAt: new Date('2026-12-07T05:00:00Z') })));
       return { count: data.length };
     }),
-    aggregate: vi.fn(async () => ({
-      _count: { _all: state.rows.length },
-      _max: { updatedAt: state.rows.length ? new Date(Math.max(...state.rows.map((r) => r.updatedAt.getTime()))) : null },
-    })),
+    aggregate: vi.fn(async ({ where }: { where?: { kind?: string } } = {}) => {
+      const mine = ofKind(where);
+      return { _count: { _all: mine.length }, _max: { updatedAt: mine.length ? new Date(Math.max(...mine.map((r) => r.updatedAt.getTime()))) : null } };
+    }),
     findUnique: vi.fn(async ({ where }: { where: { kind_code: { kind: string; code: string } } }) =>
       state.rows.find((r) => r.kind === where.kind_code.kind && r.code === where.kind_code.code) ?? null),
   };
-  const db = { sectorSuggestion: table, $transaction: vi.fn(async (ops: Array<Promise<unknown>>) => Promise.all(ops)) };
-  return { db: db as never, state, table };
+  const runs: Array<Record<string, unknown>> = [];
+  const runTable = {
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      runs.push({ ...data, ranAt: new Date(Date.parse('2026-12-07T06:00:00Z') + runs.length) });
+      return data;
+    }),
+    findFirst: vi.fn(async ({ where }: { where: { kind: string; ok?: boolean } }) =>
+      [...runs].reverse().find((r) => r.kind === where.kind && (where.ok === undefined || r.ok === where.ok)) ?? null),
+  };
+  const db = { sectorSuggestion: table, sectorSuggestionRun: runTable, $transaction: vi.fn(async (ops: Array<Promise<unknown>>) => Promise.all(ops)) };
+  return { db: db as never, state, table, runs };
 };
 
-describe('refreshSectorSuggestions: the table in the database', () => {
-  it('downloads both sources and replaces the whole table in one transaction', async () => {
-    const { db, state } = fakeDb([{ code: 'OLD011', kind: 'FII', sector: 'Shoppings', updatedAt: new Date('2026-11-01') }]);
-    const result = await refreshSectorSuggestions({ fetch: fakeFetch().fetch, db, today: () => '2026-12-07' });
-    expect(result).toMatchObject({ ok: true, fii: 5, stocks: 4 });
-    expect(state.rows.map((r) => `${r.kind}:${r.code}:${r.sector}`).sort()).toEqual([
-      'FII:TSTA11:Recebíveis',
-      'FII:TSTB11:Logística',
-      'FII:TSTC11:Lajes corporativas',
-      'FII:TSTE11:Híbrido',
-      'FII:TSTF11:Outros',
-      'STOCK:ABCD:Consumo cíclico',
-      'STOCK:EFGH:Consumo cíclico',
-      'STOCK:IJKL:Utilidade pública',
-      'STOCK:MNOP:Setor Novo da B3',
-    ]);
+const OLD: Row[] = [
+  { code: 'OLD011', kind: 'FII', sector: 'Shoppings', updatedAt: new Date('2026-11-01') },
+  { code: 'OLDS', kind: 'STOCK', sector: 'Financeiro', updatedAt: new Date('2026-11-01') },
+];
+const kinds = (rows: Row[], kind: string) => rows.filter((r) => r.kind === kind).map((r) => `${r.code}:${r.sector}`).sort();
+
+describe('refreshSectorSuggestions: a trusted source, a backup one, and each kind on its own', () => {
+  it('stocks come from the live sheet of the B3; the backup file is not even asked for', async () => {
+    const { db, state } = fakeDb(OLD);
+    const { fetch, calls } = fakeFetch();
+    const result = await refreshSectorSuggestions({ fetch, db, today: () => '2026-12-07' });
+    expect(result).toMatchObject({ ok: true, fii: 5, stocks: 5, sources: { fii: 'CVM 2026', stocks: 'B3 (ao vivo)' } });
+    expect(kinds(state.rows, 'FII')).toEqual(['TSTA11:Recebíveis', 'TSTB11:Logística', 'TSTC11:Lajes corporativas', 'TSTE11:Híbrido', 'TSTF11:Outros']);
+    expect(kinds(state.rows, 'STOCK')).toEqual(['ABCD:Consumo cíclico', 'EFGH:Consumo cíclico', 'IJKL:Utilidade pública', 'MNOP:Setor Novo da B3', 'QRST:Setor Novo da B3']);
+    expect(calls.some((u) => u.includes('ClassifSetorial.zip'))).toBe(false);
+  });
+
+  it.each(['http', 'throw', 'garbage'] as const)('the live sheet failing (%s) falls back to the backup file, and says so', async (mode) => {
+    const { db, state } = fakeDb(OLD);
+    const result = await refreshSectorSuggestions({ fetch: fakeFetch({ b3Live: mode }).fetch, db, today: () => '2026-12-07' });
+    expect(result).toMatchObject({ ok: true, stocks: 4, sources: { stocks: 'B3 (arquivo de reserva)' } });
+    expect(result.warnings.some((w) => /ao vivo/.test(w))).toBe(true);
+    expect(kinds(state.rows, 'STOCK')).not.toContain('QRST:Setor Novo da B3');
+  });
+
+  it('the CVM failing still updates the stocks, and keeps the FIIs it had', async () => {
+    const { db, state } = fakeDb(OLD);
+    const result = await refreshSectorSuggestions({ fetch: fakeFetch({ cvm: 'http' }).fetch, db, today: () => '2026-12-07' });
+    expect(result).toMatchObject({ ok: true, fii: 0, stocks: 5, sources: { fii: null, stocks: 'B3 (ao vivo)' } });
+    expect(kinds(state.rows, 'FII')).toEqual(['OLD011:Shoppings']);
+  });
+
+  it('both B3 sources failing still updates the FIIs, and keeps the stocks it had', async () => {
+    const { db, state } = fakeDb(OLD);
+    const result = await refreshSectorSuggestions({ fetch: fakeFetch({ b3Live: 'throw', b3Backup: 'http' }).fetch, db, today: () => '2026-12-07' });
+    expect(result).toMatchObject({ ok: true, fii: 5, stocks: 0, sources: { fii: 'CVM 2026', stocks: null } });
+    expect(kinds(state.rows, 'STOCK')).toEqual(['OLDS:Financeiro']);
+  });
+
+  it('everything failing leaves the table as it was and never throws', async () => {
+    const { db, state, table } = fakeDb(OLD);
+    const result = await refreshSectorSuggestions({ fetch: fakeFetch({ cvm: 'throw', b3Live: 'http', b3Backup: 'garbage' }).fetch, db, today: () => '2026-12-07' });
+    expect(result.ok).toBe(false);
+    expect(result.warnings.length).toBeGreaterThanOrEqual(3);
+    expect(table.deleteMany).not.toHaveBeenCalled();
+    expect(state.rows).toEqual(OLD);
   });
 
   it('in January, without the file of the year yet, takes the one of the year before', async () => {
     const { db } = fakeDb();
     const { fetch, calls } = fakeFetch({ cvmMissingYear: 2027 });
-    expect((await refreshSectorSuggestions({ fetch, db, today: () => '2027-01-05' })).ok).toBe(true);
+    const result = await refreshSectorSuggestions({ fetch, db, today: () => '2027-01-05' });
+    expect(result.sources.fii).toBe('CVM 2026');
     expect(calls.filter((u) => u.includes('inf_mensal_fii_'))).toEqual([
       expect.stringContaining('inf_mensal_fii_2027.zip'),
       expect.stringContaining('inf_mensal_fii_2026.zip'),
     ]);
-  });
-
-  it('a failing source leaves the table as it was and never throws', async () => {
-    const before: Row[] = [{ code: 'OLD011', kind: 'FII', sector: 'Shoppings', updatedAt: new Date('2026-11-01') }];
-    const { db, state, table } = fakeDb(before);
-    const result = await refreshSectorSuggestions({ fetch: fakeFetch({ failB3: true }).fetch, db, today: () => '2026-12-07' });
-    expect(result.ok).toBe(false);
-    expect(result.warnings.length).toBeGreaterThan(0);
-    expect(table.deleteMany).not.toHaveBeenCalled();
-    expect(state.rows).toEqual(before);
   });
 });
 
@@ -199,27 +243,49 @@ describe('lookupSectorSuggestion', () => {
   });
 });
 
-describe('startSectorSuggestions: the weekly job of the server', () => {
+describe('startSectorSuggestions: a daily check that downloads only what is stale', () => {
   const NOW = Date.parse('2026-12-07T12:00:00Z');
-  const ok = () => vi.fn().mockResolvedValue({ ok: true, fii: 0, stocks: 0, warnings: [] });
+  const DAY = 86_400_000;
+  const ok = () => vi.fn().mockResolvedValue({ ok: true, fii: 0, stocks: 0, sources: { fii: null, stocks: null }, warnings: [] });
+  const both = (ageDays: { fii?: number; stock?: number }) =>
+    fakeDb([
+      ...(ageDays.fii === undefined ? [] : [{ code: 'TSTA11', kind: 'FII', sector: 'Recebíveis', updatedAt: new Date(NOW - ageDays.fii * DAY) }]),
+      ...(ageDays.stock === undefined ? [] : [{ code: 'ABCD', kind: 'STOCK', sector: 'Financeiro', updatedAt: new Date(NOW - ageDays.stock * DAY) }]),
+    ]);
 
-  it('schedules the weekly refresh, and refreshes at boot when the table is empty (first time, or emptied)', async () => {
-    const { db } = fakeDb();
+  it('checks every day; at boot an empty table (first time, or emptied) is filled at once', async () => {
     const schedule = vi.fn();
     const refresh = ok();
-    await startSectorSuggestions({ schedule, refresh, db, now: () => NOW });
+    await startSectorSuggestions({ schedule, refresh, db: both({}).db, now: () => NOW });
+    expect(SECTOR_SUGGESTIONS_CRON).toBe('0 6 * * *');
     expect(schedule).toHaveBeenCalledWith(SECTOR_SUGGESTIONS_CRON, expect.any(Function));
     expect(refresh).toHaveBeenCalledTimes(1);
   });
 
-  it('a table updated less than a week ago is kept; an older one is refreshed', async () => {
-    const fresh = fakeDb([{ code: 'TSTA11', kind: 'FII', sector: 'Recebíveis', updatedAt: new Date(NOW - 2 * 86_400_000) }]);
+  it('one kind missing or older than a week is enough to download again; both fresh, nothing is downloaded', async () => {
     const refresh = ok();
-    await startSectorSuggestions({ schedule: vi.fn(), refresh, db: fresh.db, now: () => NOW });
+    await startSectorSuggestions({ schedule: vi.fn(), refresh, db: both({ fii: 2, stock: 3 }).db, now: () => NOW });
     expect(refresh).not.toHaveBeenCalled();
-    const old = fakeDb([{ code: 'TSTA11', kind: 'FII', sector: 'Recebíveis', updatedAt: new Date(NOW - 9 * 86_400_000) }]);
-    await startSectorSuggestions({ schedule: vi.fn(), refresh, db: old.db, now: () => NOW });
+    await startSectorSuggestions({ schedule: vi.fn(), refresh, db: both({ fii: 2 }).db, now: () => NOW });
     expect(refresh).toHaveBeenCalledTimes(1);
+    await startSectorSuggestions({ schedule: vi.fn(), refresh, db: both({ fii: 2, stock: 9 }).db, now: () => NOW });
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('the daily task downloads only when stale, so a failed day is tried again the next one', async () => {
+    const schedule = vi.fn();
+    const refresh = ok();
+    const fresh = both({ fii: 1, stock: 1 });
+    await startSectorSuggestions({ schedule, refresh, db: fresh.db, now: () => NOW });
+    const task = schedule.mock.calls[0]![1] as () => Promise<void>;
+    await task();
+    expect(refresh).not.toHaveBeenCalled();
+    const stale = both({ fii: 8, stock: 1 });
+    const schedule2 = vi.fn();
+    await startSectorSuggestions({ schedule: schedule2, refresh, db: stale.db, now: () => NOW });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await (schedule2.mock.calls[0]![1] as () => Promise<void>)();
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -280,5 +346,64 @@ describe('the detail of a position carries the suggestion while it has no sector
     expect((await updatePosition(row(null) as never, { name: 'Fundo Exemplo' })).sectorSuggestion).toEqual({ sector: 'Recebíveis', source: 'CVM' });
     findUnique.mockResolvedValueOnce(row('Shoppings'));
     expect((await updatePosition(row('Shoppings') as never, { name: 'Fundo Exemplo' })).sectorSuggestion).toBeNull();
+  });
+});
+
+describe('the history of each refresh: where every kind came from, and how much to trust it', () => {
+  it('each kind writes one run: its source, whether it was the backup, the date of the data and the rows', async () => {
+    const { db, runs } = fakeDb(OLD);
+    await refreshSectorSuggestions({ fetch: fakeFetch().fetch, db, today: () => '2026-12-07' });
+    expect(runs).toEqual([
+      expect.objectContaining({ kind: 'FII', ok: true, source: 'CVM 2026', fallback: false, official: true, rows: 5, dataDate: new Date('2026-10-01T00:00:00Z') }),
+      expect.objectContaining({ kind: 'STOCK', ok: true, source: 'B3 (ao vivo)', fallback: false, official: false, rows: 5, dataDate: new Date('2026-12-07T00:00:00Z') }),
+    ]);
+  });
+
+  it('the backup file is marked as such, dated by the name of the sheet inside it, and warned about', async () => {
+    const { db, runs } = fakeDb(OLD);
+    const result = await refreshSectorSuggestions({ fetch: fakeFetch({ b3Live: 'http' }).fetch, db, today: () => '2026-12-07' });
+    expect(runs.find((r) => r.kind === 'STOCK')).toEqual(
+      expect.objectContaining({ ok: true, source: 'B3 (arquivo de reserva)', fallback: true, official: false, dataDate: new Date('2025-09-05T00:00:00Z') }),
+    );
+    expect(String(runs.find((r) => r.kind === 'STOCK')!.warnings)).toMatch(/ao vivo/);
+    expect(result.fallback).toBe(true);
+  });
+
+  it('a kind whose sources all failed writes a failed run, with the reasons, and its rows stay', async () => {
+    const { db, runs, state } = fakeDb(OLD);
+    await refreshSectorSuggestions({ fetch: fakeFetch({ cvm: 'http' }).fetch, db, today: () => '2026-12-07' });
+    expect(runs.find((r) => r.kind === 'FII')).toEqual(expect.objectContaining({ ok: false, source: null, rows: 0, fallback: false }));
+    expect(String(runs.find((r) => r.kind === 'FII')!.warnings)).toMatch(/CVM/);
+    expect(kinds(state.rows, 'FII')).toEqual(['OLD011:Shoppings']);
+  });
+
+  it('the server log says loudly when the stocks came from the backup', async () => {
+    const log = vi.fn();
+    const refresh = vi.fn().mockResolvedValue({ ok: true, fii: 5, stocks: 4, fallback: true, sources: { fii: 'CVM 2026', stocks: 'B3 (arquivo de reserva)' }, warnings: ['B3 ao vivo: HTTP 503'] });
+    await startSectorSuggestions({ schedule: vi.fn(), refresh, log, db: fakeDb().db, now: () => Date.parse('2026-12-07T12:00:00Z') });
+    expect(log.mock.calls.flat().join('\n')).toMatch(/ATENÇÃO.*arquivo de reserva/);
+  });
+
+  it('the status tells, per kind, the rows, the last update and the last run (to check from outside)', async () => {
+    const { db } = fakeDb(OLD);
+    await refreshSectorSuggestions({ fetch: fakeFetch({ b3Live: 'throw' }).fetch, db, today: () => '2026-12-07' });
+    const status = await sectorSuggestionsStatus(db);
+    expect(status.FII).toEqual(expect.objectContaining({ rows: 5, lastRun: expect.objectContaining({ ok: true, source: 'CVM 2026', fallback: false }) }));
+    expect(status.STOCK).toEqual(expect.objectContaining({ rows: 4, lastRun: expect.objectContaining({ source: 'B3 (arquivo de reserva)', fallback: true }) }));
+    expect(status.STOCK.lastOk).toEqual(expect.objectContaining({ source: 'B3 (arquivo de reserva)' }));
+  });
+});
+
+describe('add_sector_suggestion_runs migration', () => {
+  const dir = new URL('../../../prisma/migrations/', import.meta.url);
+  const folders = readdirSync(dir).filter((d) => /^\d{14}_/.test(d)).sort();
+  const folder = folders.find((d) => d.endsWith('_add_sector_suggestion_runs'));
+
+  it('is additive, creates sector_suggestion_runs, and runs after sector_suggestions', () => {
+    expect(folder).toBeDefined();
+    const sql = readFileSync(new URL(`${folder}/migration.sql`, dir), 'utf8');
+    expect(sql).toMatch(/CREATE TABLE "sector_suggestion_runs"/);
+    expect(sql).not.toMatch(/\b(DROP|UPDATE|DELETE|RENAME)\b/i);
+    expect(folder! > folders.find((d) => d.endsWith('_add_sector_suggestions'))!).toBe(true);
   });
 });
