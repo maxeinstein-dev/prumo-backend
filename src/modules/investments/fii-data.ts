@@ -1,0 +1,336 @@
+import { BadRequestError } from '../../shared/errors/index.js';
+
+/**
+ * Carteira L19 (specs/investimentos-carteira-fase2.md, section 8d): the yes/no questions of the rating (L16) answered
+ * from public data. Pure: no network, no database.
+ *
+ * Sources (no login): the informe mensal of the CVM (geral: ISIN and start date; complemento: net worth, holders, book
+ * value of the quota, yield and equity return of the month), the informe trimestral (imóvel: the share of the revenue
+ * of each property) and the monthly quotes file of the B3 (COTAHIST: the traded volume, for the daily liquidity).
+ *
+ * Rule of the user (07/12/2026): an automatic answer follows EXACTLY what the question asks. The user links a question
+ * to one indicator of a fixed list, a comparison and a limit; a value the fund left blank (or zeroed in every month), a
+ * missing month or a missing quote leaves the question pending, never "no". Rates, a stable income and the vacancy of
+ * a fund of properties have no indicator: they stay manual.
+ */
+
+export const INDICATORS = [
+  'NET_WORTH', // patrimônio líquido, R$ (latest informe mensal)
+  'AVG_DAILY_LIQUIDITY', // volume financeiro médio por pregão no último mês, R$ (COTAHIST)
+  'MONTHS_WITH_INCOME_12M', // meses com rendimento (DY > 0) nos 12 últimos informes
+  'PRICE_TO_BOOK', // cotação do app ÷ valor patrimonial da cota do último informe
+  'FUND_AGE_YEARS', // anos desde o início do funcionamento
+  'HOLDERS', // número de cotistas (latest informe)
+  'EQUITY_RETURN_12M', // rentabilidade patrimonial acumulada nos 12 últimos informes, %
+  'TOP_PROPERTY_REVENUE', // maior imóvel, em % da receita do fundo (último informe trimestral)
+] as const;
+export type Indicator = (typeof INDICATORS)[number];
+export const OPS = ['>=', '<=', '>', '<'] as const;
+export type Op = (typeof OPS)[number];
+
+export interface QuestionRule {
+  indicator: Indicator;
+  op: Op;
+  limit: number;
+}
+
+/** A fund traded on the exchange: what does not change month by month. */
+export interface FiiFund {
+  ticker: string;
+  cnpj: string;
+  isin: string;
+  /** 'YYYY-MM-DD' (Data_Funcionamento), null when blank. */
+  startDate: string | null;
+  /** The latest informe trimestral with properties, 'YYYY-MM-DD'; null with none. */
+  quarterEnd: string | null;
+  /** The largest share of the revenue of one property in that quarter, in %; null when not (fully) filled. */
+  topPropertyRevenuePct: number | null;
+  /** 'YYYY-MM' of the exchange file the liquidity comes from; null when the fund did not trade in it. */
+  liquidityMonth: string | null;
+  /** Traded volume over the trading days of that month, in reais. */
+  avgDailyLiquidity: number | null;
+}
+
+/** One informe mensal of a fund. Fractions as the CVM files them (0.008 = 0.8%). Blank = null. */
+export interface FiiMonth {
+  ticker: string;
+  /** 'YYYY-MM' */
+  month: string;
+  netWorth: number | null;
+  holders: number | null;
+  navPerShare: number | null;
+  dividendYield: number | null;
+  equityReturn: number | null;
+}
+
+export type Missing = 'no_data' | 'not_filled' | 'missing_months' | 'no_quote';
+export interface AutoAnswer {
+  yes: boolean | null;
+  value: number | null;
+  /** The informe (or file) the value comes from: 'YYYY-MM', or the end of the quarter 'YYYY-MM-DD'. */
+  ref: string | null;
+  missing: Missing | null;
+}
+
+// ----------------------------------------------------------------------------------------------------- reading files
+
+type Row = Record<string, string>;
+
+/** Rows of a CVM csv (';', no quotes), keeping the highest Versao of each fund and Data_Referencia. */
+function cvmRows(csv: string): Row[] {
+  const lines = csv.split(/\r?\n/).filter((l) => l.trim() !== '');
+  const head = (lines.shift() ?? '').split(';');
+  const best = new Map<string, Row>();
+  for (const line of lines) {
+    const cells = line.split(';');
+    const row = Object.fromEntries(head.map((h, i) => [h, (cells[i] ?? '').trim()]));
+    const key = `${row.CNPJ_Fundo_Classe}|${row.Data_Referencia}`;
+    const prev = best.get(key);
+    if (!prev || Number(row.Versao ?? 0) >= Number(prev.Versao ?? 0)) best.set(key, row);
+  }
+  return [...best.values()];
+}
+
+/** Rows of a CVM csv with many lines per fund and date (one per property): only the highest version is kept. */
+function cvmRowsMany(csv: string): Row[] {
+  const lines = csv.split(/\r?\n/).filter((l) => l.trim() !== '');
+  const head = (lines.shift() ?? '').split(';');
+  const rows = lines.map((line) => {
+    const cells = line.split(';');
+    return Object.fromEntries(head.map((h, i) => [h, (cells[i] ?? '').trim()])) as Row;
+  });
+  const topVersion = new Map<string, number>();
+  for (const r of rows) {
+    const key = `${r.CNPJ_Fundo_Classe}|${r.Data_Referencia}`;
+    topVersion.set(key, Math.max(topVersion.get(key) ?? 0, Number(r.Versao ?? 0)));
+  }
+  return rows.filter((r) => Number(r.Versao ?? 0) === topVersion.get(`${r.CNPJ_Fundo_Classe}|${r.Data_Referencia}`));
+}
+
+const num = (s: string | undefined): number | null => {
+  if (s === undefined || s.trim() === '') return null;
+  const n = Number(s.replace(',', '.'));
+  return Number.isFinite(n) ? n : null;
+};
+
+const ISIN_FII = /^BR([A-Z0-9]{4})CTF/;
+
+export interface CotahistLiquidity {
+  /** 'YYYY-MM' */
+  month: string;
+  tradingDays: number;
+  /** ISIN -> ticker and the volume of the month, in reais. */
+  byIsin: Map<string, { ticker: string; volume: number }>;
+}
+
+/**
+ * The monthly quotes file of the B3 (fixed width, layout of the COTAHIST): the volume of the cash market (TPMERC 010)
+ * of each FII (ISIN BR....CTF...), and the trading days (the dates of the file). Reads the bytes line by line, without
+ * turning ~70 MB into one string.
+ */
+export function liquidityFromCotahist(file: Buffer): CotahistLiquidity {
+  const days = new Set<string>();
+  const byIsin = new Map<string, { ticker: string; volume: number }>();
+  let start = 0;
+  while (start < file.length) {
+    let end = file.indexOf(10, start);
+    if (end === -1) end = file.length;
+    if (end - start >= 242 && file[start] === 0x30 && file[start + 1] === 0x31) {
+      const line = file.toString('latin1', start, Math.min(end, start + 245));
+      days.add(line.slice(2, 10));
+      const isin = line.slice(230, 242);
+      if (line.slice(24, 27) === '010' && ISIN_FII.test(isin)) {
+        const volume = Number(line.slice(170, 188)) / 100;
+        const prev = byIsin.get(isin);
+        byIsin.set(isin, { ticker: prev?.ticker ?? line.slice(12, 24).trim(), volume: (prev?.volume ?? 0) + volume });
+      }
+    }
+    start = end + 1;
+  }
+  const first = [...days].sort()[0] ?? '';
+  return { month: first ? `${first.slice(0, 4)}-${first.slice(4, 6)}` : '', tradingDays: days.size, byIsin };
+}
+
+/**
+ * The funds traded on the exchange and their informes mensais, from the csv files of the CVM (one complemento per
+ * year read), and, when given, the largest property of the latest informe trimestral and the liquidity of the B3.
+ */
+export function fiiDataFromCvm(input: { geral: string[]; complemento: string[]; imovel?: string; cotahist?: CotahistLiquidity }): { funds: FiiFund[]; months: FiiMonth[] } {
+  // The latest informe geral of each fund.
+  const general = new Map<string, Row>();
+  for (const csv of input.geral) {
+    for (const row of cvmRows(csv)) {
+      const prev = general.get(row.CNPJ_Fundo_Classe!);
+      if (!prev || (row.Data_Referencia ?? '') > (prev.Data_Referencia ?? '')) general.set(row.CNPJ_Fundo_Classe!, row);
+    }
+  }
+  const properties = new Map<string, Row[]>();
+  for (const row of input.imovel ? cvmRowsMany(input.imovel) : []) {
+    const list = properties.get(row.CNPJ_Fundo_Classe!) ?? [];
+    list.push(row);
+    properties.set(row.CNPJ_Fundo_Classe!, list);
+  }
+
+  const funds: FiiFund[] = [];
+  const tickerOf = new Map<string, string>();
+  for (const [cnpj, g] of general) {
+    if (g.Mercado_Negociacao_Bolsa !== 'S') continue;
+    const isin = (g.Codigo_ISIN ?? '').trim();
+    const root = ISIN_FII.exec(isin)?.[1];
+    if (!root) continue;
+    const traded = input.cotahist?.byIsin.get(isin);
+    const ticker = traded?.ticker ?? `${root}11`;
+    tickerOf.set(cnpj, ticker);
+
+    // The latest quarter with properties; its largest share only when every property has one and one is above zero.
+    const rows = properties.get(cnpj) ?? [];
+    const quarterEnd = rows.reduce<string | null>((max, r) => (!max || r.Data_Referencia! > max ? r.Data_Referencia! : max), null);
+    let top: number | null = null;
+    if (quarterEnd) {
+      const shares = rows.filter((r) => r.Data_Referencia === quarterEnd).map((r) => num(r.Percentual_Receitas_FII));
+      if (shares.every((s) => s !== null) && shares.some((s) => s! > 0)) top = Math.max(...(shares as number[])) * 100;
+    }
+    const tradingDays = input.cotahist?.tradingDays ?? 0;
+    funds.push({
+      ticker,
+      cnpj,
+      isin,
+      startDate: /^\d{4}-\d{2}-\d{2}$/.test(g.Data_Funcionamento ?? '') ? g.Data_Funcionamento! : null,
+      quarterEnd,
+      topPropertyRevenuePct: top,
+      liquidityMonth: traded && tradingDays > 0 ? input.cotahist!.month : null,
+      avgDailyLiquidity: traded && tradingDays > 0 ? Math.round((traded.volume / tradingDays) * 100) / 100 : null,
+    });
+  }
+
+  const months: FiiMonth[] = [];
+  for (const csv of input.complemento) {
+    for (const r of cvmRows(csv)) {
+      const ticker = tickerOf.get(r.CNPJ_Fundo_Classe!);
+      if (!ticker || !/^\d{4}-\d{2}/.test(r.Data_Referencia ?? '')) continue;
+      months.push({
+        ticker,
+        month: r.Data_Referencia!.slice(0, 7),
+        netWorth: num(r.Patrimonio_Liquido),
+        holders: num(r.Total_Numero_Cotistas),
+        navPerShare: num(r.Valor_Patrimonial_Cotas),
+        dividendYield: num(r.Percentual_Dividend_Yield_Mes),
+        equityReturn: num(r.Percentual_Rentabilidade_Patrimonial_Mes),
+      });
+    }
+  }
+  months.sort((a, b) => (a.ticker === b.ticker ? a.month.localeCompare(b.month) : a.ticker.localeCompare(b.ticker)));
+  return { funds, months };
+}
+
+// ------------------------------------------------------------------------------------------------------------ rules
+
+export function validateRule(rule: unknown): QuestionRule {
+  const r = rule as Partial<QuestionRule> | null;
+  if (!r || !INDICATORS.includes(r.indicator as Indicator)) throw new BadRequestError('Unknown indicator');
+  if (!OPS.includes(r.op as Op)) throw new BadRequestError('The comparison is one of >=, <=, >, <');
+  if (typeof r.limit !== 'number' || !Number.isFinite(r.limit)) throw new BadRequestError('The limit must be a number');
+  return { indicator: r.indicator as Indicator, op: r.op as Op, limit: r.limit };
+}
+
+const compare = (value: number, op: Op, limit: number): boolean =>
+  op === '>=' ? value >= limit : op === '<=' ? value <= limit : op === '>' ? value > limit : value < limit;
+
+const pending = (missing: Missing, ref: string | null = null): AutoAnswer => ({ yes: null, value: null, ref, missing });
+
+const monthIndex = (m: string): number => Number(m.slice(0, 4)) * 12 + Number(m.slice(5, 7)) - 1;
+
+/** Years from start to today, counting the fraction of the year under way. */
+function yearsSince(start: string, today: string): number {
+  const [sy, sm, sd] = start.split('-').map(Number) as [number, number, number];
+  const [ty, tm, td] = today.split('-').map(Number) as [number, number, number];
+  let years = ty - sy;
+  if (tm < sm || (tm === sm && td < sd)) years -= 1;
+  const last = Date.UTC(sy + years, sm - 1, sd);
+  const next = Date.UTC(sy + years + 1, sm - 1, sd);
+  return years + (Date.UTC(ty, tm - 1, td) - last) / (next - last);
+}
+
+export interface RuleData {
+  fund: FiiFund | null;
+  /** Its informes mensais, any order. */
+  months: readonly FiiMonth[];
+  /** The latest quote the app has for the ticker. */
+  quote: { close: number; date: string } | null;
+  /** 'YYYY-MM-DD' */
+  today: string;
+}
+
+/** The answer of a rule for one fund, or why it stays pending. */
+export function evaluateRule(rule: QuestionRule, data: RuleData): AutoAnswer {
+  const sorted = [...data.months].sort((a, b) => a.month.localeCompare(b.month));
+  const latest = sorted[sorted.length - 1];
+  const answer = (value: number, ref: string): AutoAnswer => ({ yes: compare(value, rule.op, rule.limit), value, ref, missing: null });
+
+  /** The twelve informes up to the latest one, or null when one of them is missing. */
+  const twelve = (): FiiMonth[] | null => {
+    if (!latest) return null;
+    const end = monthIndex(latest.month);
+    const window = sorted.filter((m) => monthIndex(m.month) > end - 12);
+    return window.length === 12 ? window : null;
+  };
+
+  switch (rule.indicator) {
+    case 'NET_WORTH':
+    case 'HOLDERS': {
+      if (!latest) return pending('no_data');
+      const v = rule.indicator === 'NET_WORTH' ? latest.netWorth : latest.holders;
+      return v === null || v <= 0 ? pending('not_filled', latest.month) : answer(v, latest.month);
+    }
+    case 'PRICE_TO_BOOK': {
+      if (!latest) return pending('no_data');
+      if (latest.navPerShare === null || latest.navPerShare <= 0) return pending('not_filled', latest.month);
+      if (!data.quote || !(data.quote.close > 0)) return pending('no_quote', latest.month);
+      return answer(Math.round((data.quote.close / latest.navPerShare) * 10000) / 10000, latest.month);
+    }
+    case 'FUND_AGE_YEARS': {
+      if (!data.fund) return pending('no_data');
+      const ref = latest?.month ?? null;
+      if (!data.fund.startDate) return pending('not_filled', ref);
+      return answer(Math.round(yearsSince(data.fund.startDate, data.today) * 100) / 100, ref ?? data.fund.startDate);
+    }
+    case 'MONTHS_WITH_INCOME_12M': {
+      if (!latest) return pending('no_data');
+      const window = twelve();
+      if (!window) return pending('missing_months', latest.month);
+      if (window.every((m) => !m.dividendYield)) return pending('not_filled', latest.month);
+      return answer(window.filter((m) => (m.dividendYield ?? 0) > 0).length, latest.month);
+    }
+    case 'EQUITY_RETURN_12M': {
+      if (!latest) return pending('no_data');
+      const window = twelve();
+      if (!window) return pending('missing_months', latest.month);
+      if (window.some((m) => m.equityReturn === null) || window.every((m) => m.equityReturn === 0)) return pending('not_filled', latest.month);
+      const total = window.reduce((acc, m) => acc * (1 + m.equityReturn!), 1) - 1;
+      return answer(Math.round(total * 100 * 1e8) / 1e8, latest.month);
+    }
+    case 'AVG_DAILY_LIQUIDITY': {
+      if (!data.fund?.liquidityMonth || data.fund.avgDailyLiquidity === null) return pending(data.fund ? 'not_filled' : 'no_data');
+      return answer(data.fund.avgDailyLiquidity, data.fund.liquidityMonth);
+    }
+    case 'TOP_PROPERTY_REVENUE': {
+      if (!data.fund?.quarterEnd) return pending('no_data');
+      if (data.fund.topPropertyRevenuePct === null) return pending('not_filled', data.fund.quarterEnd);
+      return answer(data.fund.topPropertyRevenuePct, data.fund.quarterEnd);
+    }
+  }
+}
+
+/**
+ * The answer used for a question of one asset. Without a rule: the user's answer, as in L16. With a rule: the data
+ * answers; a change by the user wins until the next informe (it remembers the ref the data had when it was made). With
+ * no data, the user's answer stays: the data never replaces an answer with something less exact.
+ */
+export function resolveAnswer(input: { auto: AutoAnswer | null; manual: { yes: boolean; autoRef: string | null } | null }): { yes: boolean | null; origin: 'AUTO' | 'MANUAL' | null } {
+  const { auto, manual } = input;
+  if (auto && auto.yes !== null) {
+    if (manual && manual.autoRef !== null && manual.autoRef === auto.ref) return { yes: manual.yes, origin: 'MANUAL' };
+    return { yes: auto.yes, origin: 'AUTO' };
+  }
+  return manual ? { yes: manual.yes, origin: 'MANUAL' } : { yes: null, origin: null };
+}
