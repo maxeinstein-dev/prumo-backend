@@ -2,10 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./portfolio.loader.js', () => ({ loadPortfolio: vi.fn() }));
 vi.mock('../dashboard/home-summary.loader.js', () => ({ loadInvestmentsBudgetCents: vi.fn() }));
+vi.mock('./ratings.service.js', () => ({ ratingsOf: vi.fn() }));
 
 import { loadPortfolio } from './portfolio.loader.js';
 import { loadInvestmentsBudgetCents } from '../dashboard/home-summary.loader.js';
 import { loadContribution } from './contribution.loader.js';
+import { ratingsOf } from './ratings.service.js';
 
 // Carteira L16a: the contribution of the month is read from the portfolio of the person and their plan; it starts from
 // the Investimentos budget of the month. Invented values only.
@@ -27,6 +29,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(loadPortfolio).mockResolvedValue(portfolio(true) as never);
   vi.mocked(loadInvestmentsBudgetCents).mockResolvedValue(100_000);
+  vi.mocked(ratingsOf).mockResolvedValue(new Map());
 });
 
 describe('loadContribution', () => {
@@ -59,5 +62,19 @@ describe('loadContribution', () => {
     const r = await loadContribution({ householdId: HH, ownerUserId: ANA, amountCents: 100_000, today: '2026-12-07' });
     expect(r.hasPlan).toBe(false);
     expect(r.classes).toEqual([]);
+  });
+
+  it('splits the funds by the rating of each one (carteira L16b), read for the person whose portfolio it is', async () => {
+    vi.mocked(ratingsOf).mockResolvedValue(new Map([['f1', 8]]));
+    const r = await loadContribution({ householdId: HH, ownerUserId: ANA, amountCents: 100_000, today: '2026-12-07' });
+    expect(ratingsOf).toHaveBeenCalledWith(HH, ANA, [
+      { id: 'cdb', assetClass: 'FIXED_INCOME' },
+      { id: 'f1', assetClass: 'REAL_ESTATE_FUND' },
+    ]);
+    const funds = r.classes.find((c) => c.assetClass === 'REAL_ESTATE_FUND')!;
+    expect(funds.byRating).toBe(true);
+    // R$ 667 at R$ 98,77 a quota (the quote rounded to cents): 6 quotas = R$ 592,62; R$ 74,38 goes to fixed income.
+    expect(funds.assets[0]).toMatchObject({ ticker: 'TEST11', rating: 8, priceCents: 9_877, quotas: 6, buyCents: 59_262 });
+    expect(r.classes.find((c) => c.assetClass === 'FIXED_INCOME')!.buyCents).toBe(33_300 + 7_438);
   });
 });

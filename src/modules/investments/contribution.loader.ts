@@ -2,6 +2,7 @@ import { loadInvestmentsBudgetCents } from '../dashboard/home-summary.loader.js'
 import { PLANNABLE_CLASSES, type PlannableClass } from './allocation.js';
 import { planContribution, type ContributionClass } from './contribution.js';
 import { loadPortfolio } from './portfolio.loader.js';
+import { ratingsOf } from './ratings.service.js';
 
 /** The local day of the server, which runs in the household's zone (America/Sao_Paulo). */
 function localToday(): string {
@@ -23,6 +24,9 @@ export async function loadContribution(opts: { householdId: string; ownerUserId:
   if (!portfolio.hasPlan) return { hasPlan: false, budgetCents, amountCents, unplacedCents: 0, classes: [] as ContributionClass[] };
 
   const all = portfolio.groups.flatMap((g) => g.classes);
+  // The rating of each open asset of the person (typed, or from their own questions; carteira L16b).
+  const planned = all.filter((c) => (PLANNABLE_CLASSES as readonly string[]).includes(c.assetClass));
+  const ratings = await ratingsOf(opts.householdId, opts.ownerUserId, planned.flatMap((c) => c.positions.map((p) => ({ id: p.id, assetClass: c.assetClass }))));
   const classes = PLANNABLE_CLASSES.map((assetClass: PlannableClass) => {
     const c = all.find((x) => x.assetClass === assetClass);
     return {
@@ -33,8 +37,7 @@ export async function loadContribution(opts: { householdId: string; ownerUserId:
         positionId: p.id,
         ticker: p.ticker,
         name: p.name,
-        // The rating of the asset comes with L16b; until then no type is split by rating.
-        rating: null,
+        rating: ratings.get(p.id) ?? null,
         priceCents: p.lastQuote ? Math.round(p.lastQuote.price * 100) : null,
       })),
     };

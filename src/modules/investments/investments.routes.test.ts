@@ -13,6 +13,7 @@ import { loadPortfolioBenchmarks } from './portfolio-benchmarks.loader.js';
 import { getAllocation, replaceAllocation } from './allocation.js';
 import { saveManualQuote } from './manual-quote.js';
 import { loadContribution } from './contribution.loader.js';
+import * as ratings from './ratings.service.js';
 
 vi.mock('../../shared/middleware/auth.middleware.js', () => ({
   authMiddleware: () => async () => undefined,
@@ -42,6 +43,14 @@ vi.mock('./portfolio-benchmarks.loader.js', () => ({ loadPortfolioBenchmarks: vi
 vi.mock('./allocation.js', () => ({ getAllocation: vi.fn(), replaceAllocation: vi.fn() }));
 vi.mock('./manual-quote.js', () => ({ saveManualQuote: vi.fn() }));
 vi.mock('./contribution.loader.js', () => ({ loadContribution: vi.fn() }));
+vi.mock('./ratings.service.js', () => ({
+  getRatingQuestions: vi.fn(),
+  replaceRatingQuestions: vi.fn(),
+  getPositionRating: vi.fn(),
+  savePositionRating: vi.fn(),
+  registerContribution: vi.fn(),
+  listContributions: vi.fn(),
+}));
 
 // Invented data only.
 const HH = '44444444-4444-4444-8444-444444444444';
@@ -291,6 +300,79 @@ describe('how much to buy (carteira L16)', () => {
     vi.mocked(requireHouseholdMember).mockRejectedValueOnce(new ForbiddenError('no'));
     expect((await app.inject({ method: 'GET', url: `/investments/allocation/contribution?householdId=${HH}` })).statusCode).toBe(403);
     expect(loadContribution).not.toHaveBeenCalled();
+  });
+});
+
+describe('ratings, questions and registered contributions (carteira L16b)', () => {
+  const OTHER_USER = '55555555-5555-4555-8555-555555555555';
+  const Q = '66666666-6666-4666-8666-666666666666';
+  beforeEach(() => {
+    vi.mocked(requireHouseholdMember).mockResolvedValue({ memberId: 'm-1', householdId: HH, userId: 'user-1', role: 'VIEWER' } as never);
+    vi.mocked(requireEditor).mockResolvedValue({ memberId: 'm-1', householdId: HH, userId: 'user-1', role: 'EDITOR' } as never);
+    vi.mocked(service.loadPosition).mockResolvedValue({ id: POS, householdId: HH } as never);
+    for (const fn of Object.values(ratings)) vi.mocked(fn as () => unknown).mockResolvedValue({} as never);
+    vi.mocked(ratings.listContributions).mockResolvedValue([]);
+  });
+
+  it('GET and PUT the questions of who asks; PUT needs an editor and a type that can be planned', async () => {
+    expect((await app.inject({ method: 'GET', url: `/investments/rating-questions?householdId=${HH}` })).statusCode).toBe(200);
+    expect(ratings.getRatingQuestions).toHaveBeenCalledWith(HH, 'user-1');
+    const payload = { assetClass: 'REAL_ESTATE_FUND', questions: [{ text: 'Tem mais de 10 imóveis?' }, { id: Q, text: 'Vacância baixa?' }] };
+    expect((await app.inject({ method: 'PUT', url: `/investments/rating-questions?householdId=${HH}`, payload })).statusCode).toBe(200);
+    expect(requireEditor).toHaveBeenCalledWith(expect.anything(), HH);
+    expect(ratings.replaceRatingQuestions).toHaveBeenCalledWith(HH, 'user-1', 'REAL_ESTATE_FUND', payload.questions);
+    const bad = await app.inject({ method: 'PUT', url: `/investments/rating-questions?householdId=${HH}`, payload: { assetClass: 'OTHER', questions: [] } });
+    expect(bad.statusCode).toBe(400);
+  });
+
+  it("an editor cannot change another member's questions or contributions; the owner of the household can", async () => {
+    const payload = { assetClass: 'STOCK', questions: [] };
+    expect((await app.inject({ method: 'PUT', url: `/investments/rating-questions?householdId=${HH}&owner=${OTHER_USER}`, payload })).statusCode).toBe(403);
+    expect(ratings.replaceRatingQuestions).not.toHaveBeenCalled();
+    vi.mocked(requireEditor).mockResolvedValue({ memberId: 'm-1', householdId: HH, userId: 'user-1', role: 'OWNER' } as never);
+    expect((await app.inject({ method: 'PUT', url: `/investments/rating-questions?householdId=${HH}&owner=${OTHER_USER}`, payload })).statusCode).toBe(200);
+    expect(ratings.replaceRatingQuestions).toHaveBeenCalledWith(HH, OTHER_USER, 'STOCK', []);
+  });
+
+  it('GET and PUT the rating of an asset, in the household of the asset; a rating out of 0..10 or not whole is a 400', async () => {
+    expect((await app.inject({ method: 'GET', url: `/investments/positions/${POS}/rating` })).statusCode).toBe(200);
+    expect(requireHouseholdMember).toHaveBeenCalledWith(expect.anything(), HH);
+    expect(ratings.getPositionRating).toHaveBeenCalledWith({ id: POS, householdId: HH }, 'user-1');
+    const payload = { rating: 7, answers: [{ questionId: Q, yes: true }] };
+    expect((await app.inject({ method: 'PUT', url: `/investments/positions/${POS}/rating`, payload })).statusCode).toBe(200);
+    expect(ratings.savePositionRating).toHaveBeenCalledWith({ id: POS, householdId: HH }, 'user-1', payload);
+    for (const body of [{ rating: 11 }, { rating: 2.5 }, { rating: -1 }, {}, { answers: [{ questionId: 'x', yes: true }] }]) {
+      expect((await app.inject({ method: 'PUT', url: `/investments/positions/${POS}/rating`, payload: body })).statusCode).toBe(400);
+    }
+    expect((await app.inject({ method: 'PUT', url: `/investments/positions/${POS}/rating`, payload: { rating: null } })).statusCode).toBe(200);
+  });
+
+  it('POST registers the purchases and the contribution of who asks (editor); GET lists the history', async () => {
+    const payload = {
+      date: '2026-12-07',
+      amountCents: 100000,
+      split: [{ assetClass: 'REAL_ESTATE_FUND', amountCents: 100000 }],
+      purchases: [{ positionId: POS, quantity: 2, amountCents: 18200 }],
+    };
+    const res = await app.inject({ method: 'POST', url: `/investments/allocation/contributions?householdId=${HH}`, payload });
+    expect(res.statusCode).toBe(201);
+    expect(ratings.registerContribution).toHaveBeenCalledWith(HH, 'user-1', payload);
+    expect((await app.inject({ method: 'GET', url: `/investments/allocation/contributions?householdId=${HH}` })).statusCode).toBe(200);
+    expect(ratings.listContributions).toHaveBeenCalledWith(HH, 'user-1');
+    for (const bad of [{ ...payload, date: '07/12/2026' }, { ...payload, amountCents: 0 }, { ...payload, purchases: [{ positionId: POS, quantity: 2, amountCents: 1.5 }] }]) {
+      expect((await app.inject({ method: 'POST', url: `/investments/allocation/contributions?householdId=${HH}`, payload: bad })).statusCode).toBe(400);
+    }
+  });
+
+  it('a household the user is not in is refused before anything is read or written', async () => {
+    vi.mocked(requireHouseholdMember).mockRejectedValueOnce(new ForbiddenError('no')).mockRejectedValueOnce(new ForbiddenError('no'));
+    vi.mocked(requireEditor).mockRejectedValueOnce(new ForbiddenError('no'));
+    expect((await app.inject({ method: 'GET', url: `/investments/rating-questions?householdId=${HH}` })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'PUT', url: `/investments/positions/${POS}/rating`, payload: { rating: 3 } })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'GET', url: `/investments/allocation/contributions?householdId=${HH}` })).statusCode).toBe(403);
+    expect(ratings.getRatingQuestions).not.toHaveBeenCalled();
+    expect(ratings.savePositionRating).not.toHaveBeenCalled();
+    expect(ratings.listContributions).not.toHaveBeenCalled();
   });
 });
 

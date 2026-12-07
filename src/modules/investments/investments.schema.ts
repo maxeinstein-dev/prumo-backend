@@ -182,6 +182,41 @@ export const contributionQuerySchema = z
       .optional(),
   })
   .strict();
+const plannableClass = z.enum(['TREASURY', 'FIXED_INCOME', 'REAL_ESTATE_FUND', 'STOCK']);
+const cents = z.number().int().positive().lt(1e11);
+
+/** PUT /investments/rating-questions (carteira L16b): the questions of one type, as the user wrote them (checked in ratings.ts). */
+export const ratingQuestionsBodySchema = z
+  .object({
+    assetClass: plannableClass,
+    questions: z.array(z.object({ id: z.string().uuid().optional(), text: z.string().max(400) }).strict()).max(20),
+  })
+  .strict();
+
+/** PUT /investments/positions/:positionId/rating: the typed rating (0 to 10, null clears) and/or answers (null removes). */
+export const positionRatingBodySchema = z
+  .object({
+    rating: z.number().int().min(0).max(10).nullable().optional(),
+    answers: z.array(z.object({ questionId: z.string().uuid(), yes: z.boolean().nullable() }).strict()).max(20).optional(),
+  })
+  .strict()
+  .refine((v) => v.rating !== undefined || v.answers !== undefined, 'Nothing to update');
+
+/** GET and PUT /investments/positions/:positionId/rating: whose questions (left out, who asks). */
+export const positionRatingQuerySchema = z.object({ owner: z.string().uuid().optional() }).strict();
+
+/** POST /investments/allocation/contributions: "Registrar compras" (purchases checked in ratings.ts). */
+export const registerContributionSchema = z
+  .object({
+    date: pastOrToday,
+    amountCents: cents,
+    split: z.array(z.object({ assetClass: plannableClass, amountCents: z.number().int().min(0).lt(1e11) }).strict()).max(4),
+    purchases: z
+      .array(z.object({ positionId: z.string().uuid(), quantity: z.number().int().positive().lt(1e9).nullable(), amountCents: cents }).strict())
+      .max(100),
+  })
+  .strict();
+
 /** The whole plan; an empty list clears it. The sum and the classes are checked by the service (allocation.ts). */
 export const allocationBodySchema = z
   .object({

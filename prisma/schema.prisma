@@ -42,6 +42,8 @@ model User {
   householdMembers         HouseholdMember[]
   investmentAccounts       Account[]         @relation("AccountInvestmentOwner")
   allocationTargets        AllocationTarget[]
+  ratingQuestions          RatingQuestion[]
+  investmentContributions  InvestmentContribution[]
   householdInvitesSent     HouseholdInvite[] @relation("Inviter")
   householdInvitesReceived HouseholdInvite[] @relation("Invitee")
   referralsAsReferrer      Referral[]        @relation("Referrer")
@@ -80,6 +82,8 @@ model Household {
   budgets               Budget[]
   incomeBases           HouseholdIncomeBase[]
   allocationTargets     AllocationTarget[]
+  ratingQuestions       RatingQuestion[]
+  investmentContributions InvestmentContribution[]
   savingsGoals          SavingsGoal[]
   savingsGoalContributions SavingsGoalContribution[]
   investmentPositions   InvestmentPosition[]
@@ -1317,13 +1321,15 @@ model InvestmentPosition {
   anchorAmount  Decimal?          @map("anchor_amount") @db.Decimal(15, 2) // value the user saw at the broker...
   anchorDate    DateTime?         @map("anchor_date") @db.Date // ...on this day
   closedAt      DateTime?         @map("closed_at") @db.Date
+  rating        Int?              @db.SmallInt // 0 to 10, given by the user (carteira L16); null = not rated
   createdAt     DateTime          @default(now()) @map("created_at")
   updatedAt     DateTime          @updatedAt @map("updated_at")
 
-  household   Household            @relation(fields: [householdId], references: [id], onDelete: Cascade)
-  account     Account              @relation(fields: [accountId], references: [id], onDelete: Cascade)
-  savingsGoal SavingsGoal?         @relation(fields: [savingsGoalId], references: [id], onDelete: SetNull)
-  movements   InvestmentMovement[]
+  household     Household            @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  account       Account              @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  savingsGoal   SavingsGoal?         @relation(fields: [savingsGoalId], references: [id], onDelete: SetNull)
+  movements     InvestmentMovement[]
+  ratingAnswers RatingAnswer[]
 
   @@index([householdId])
   @@index([accountId])
@@ -1374,6 +1380,60 @@ model AllocationTarget {
 
   @@unique([householdId, ownerUserId, assetClass])
   @@map("allocation_targets")
+}
+
+// The yes/no questions a person wrote for one asset class (carteira L16b). The rating of an asset that has answers is the
+// share of "yes" x 10 over every question of its class. The app brings no question of its own.
+model RatingQuestion {
+  id          String               @id @default(uuid()) @db.Uuid
+  householdId String               @map("household_id") @db.Uuid
+  ownerUserId String               @map("owner_user_id") @db.Uuid
+  assetClass  InvestmentAssetClass @map("asset_class")
+  text        String               @db.VarChar(200)
+  sortOrder   Int                  @map("sort_order")
+  createdAt   DateTime             @default(now()) @map("created_at")
+  updatedAt   DateTime             @updatedAt @map("updated_at")
+
+  household Household      @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  owner     User           @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+  answers   RatingAnswer[]
+
+  @@index([householdId, ownerUserId, assetClass])
+  @@map("rating_questions")
+}
+
+// The answer of one asset to one question; it goes away with the question or the asset.
+model RatingAnswer {
+  id         String   @id @default(uuid()) @db.Uuid
+  questionId String   @map("question_id") @db.Uuid
+  positionId String   @map("position_id") @db.Uuid
+  yes        Boolean
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  question RatingQuestion     @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  position InvestmentPosition @relation(fields: [positionId], references: [id], onDelete: Cascade)
+
+  @@unique([questionId, positionId])
+  @@index([positionId])
+  @@map("rating_answers")
+}
+
+// A contribution registered from "Quanto comprar" (carteira L16b): the day, the amount and how it was split by type
+// ([{ assetClass, amountCents }]). The purchases themselves are BUY movements.
+model InvestmentContribution {
+  id          String   @id @default(uuid()) @db.Uuid
+  householdId String   @map("household_id") @db.Uuid
+  ownerUserId String   @map("owner_user_id") @db.Uuid
+  date        DateTime @db.Date
+  amountCents Int      @map("amount_cents")
+  split       Json
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  owner     User      @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+
+  @@index([householdId, ownerUserId, date])
+  @@map("investment_contributions")
 }
 
 // OPENING = what the position already held before the load (no cash). BUY spends, SELL and INCOME bring cash in the broker.
