@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { lockAccountsInOrder } from '../../shared/db/lock-accounts.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
@@ -25,8 +26,10 @@ import type {
   TransactionSummaryQuery,
   BatchCreateTransactionsInput,
   BatchDeleteTransactionsInput,
+  CreateInstallmentPurchaseInput,
 } from './transactions.schema.js';
 import { PAGINATED_TRANSACTION_ORDER } from './transaction-order.js';
+import { installmentAmountsCents, installmentDates } from './installment-rule.js';
 
 export { PAGINATED_TRANSACTION_ORDER };
 export { utcToday } from '../../shared/utils/utc-today.js';
@@ -639,6 +642,70 @@ export async function createInstallmentRowsInTx(
     if (input.account.type === AccountType.CREDIT) await recalculateCreditCardLimit(tx, input.account.id);
   }
   return ids;
+}
+
+/**
+ * P31 L1: a purchase in installments, created by the server from the TOTAL, the number of installments and the purchase
+ * date (the one rule in installment-rule.ts: integer cents, the cents that are left in the first installment, the first
+ * dated on the purchase day and one per month after it). The invoice of each installment comes from the card's invoice
+ * window over its date, the same as for a single purchase: the date is never pushed a month ahead here.
+ * Every row, the balance and the credit limit are written in ONE database transaction: the card is charged once, by the
+ * sum of the rows in cents. On a credit card the rows are born paid (they take the limit); on another account they follow
+ * `paid` (default: not paid).
+ * @returns the plan id and the rows created, in order
+ */
+export async function createInstallmentPurchase(input: CreateInstallmentPurchaseInput) {
+  if (!input.householdId) throw new BadRequestError('householdId is required');
+  const householdId = input.householdId;
+  const { accountId, categoryName, installments } = input;
+
+  const amounts = installmentAmountsCents(Math.round(input.amount * 100), installments);
+  if (amounts.some((cents) => cents < 1)) throw new BadRequestError('The amount is too small to be divided in that many installments');
+  const dates = installmentDates(input.date, installments);
+  const installmentId = `inst:${randomUUID()}`;
+
+  return prisma.$transaction(
+    async (tx: Prisma.TransactionClient) => {
+      const account = await tx.account.findFirst({ where: { id: accountId, householdId, isActive: true }, select: { id: true, type: true } });
+      if (!account) throw new NotFoundError('Account');
+      await lockAccountsInOrder(tx, [account.id]);
+
+      const customType = await lockCustomCategory(tx, householdId, categoryName);
+      const isIncome = customType ? customType === CategoryType.INCOME : getCategoriesByType(CategoryType.INCOME).includes(categoryName as never);
+      const paid = account.type === AccountType.CREDIT ? true : input.paid ?? false;
+
+      const ids: string[] = [];
+      for (let i = 0; i < installments; i++) {
+        const created = await tx.transaction.create({
+          data: {
+            householdId,
+            type: isIncome ? TransactionType.INCOME : TransactionType.EXPENSE,
+            accountId: account.id,
+            categoryName,
+            amount: new Prisma.Decimal(amounts[i]!).div(100),
+            description: input.description,
+            date: dates[i]!,
+            notes: input.notes,
+            paid,
+            installmentId,
+            installmentNumber: i + 1,
+            totalInstallments: installments,
+          },
+          select: { id: true },
+        });
+        ids.push(created.id);
+      }
+
+      if (paid) {
+        const totalCents = amounts.reduce((sum, cents) => sum + cents, 0);
+        await updateBalanceForNormalTransaction(tx, account.id, calculateBalanceChange(totalCents / 100, isIncome, account.type));
+        if (account.type === AccountType.CREDIT) await recalculateCreditCardLimit(tx, account.id);
+      }
+
+      return { installmentId, transactionIds: ids, amounts: amounts.map((cents) => cents / 100), dates: dates.map((d) => utcDayString(d)) };
+    },
+    { maxWait: 10_000, timeout: 60_000 },
+  );
 }
 
 /**

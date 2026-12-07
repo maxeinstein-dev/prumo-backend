@@ -25,32 +25,4 @@ export function isCaptureFutureRef(sourceRef: string | null | undefined): boolea
   return !!sourceRef && /^notif:[^:]+:f\d+$/.test(sourceRef);
 }
 
-/**
- * Amounts of the installments, in integer cents. Without `eachCents` the total is divided by `count` and the cents that
- * are left go to the FIRST installment (10000 in 3 -> 3334, 3333, 3333). With `eachCents` (the user corrected the
- * installment amount) every installment has that value.
- */
-export function installmentAmountsCents(totalCents: number, count: number, eachCents?: number): number[] {
-  if (eachCents !== undefined) return Array.from({ length: count }, () => eachCents);
-  const base = Math.floor(totalCents / count);
-  const rest = totalCents - base * count;
-  return Array.from({ length: count }, (_, i) => (i === 0 ? base + rest : base));
-}
-
-/**
- * Dates of the installments: the first on the purchase day, installment i on the same day i months later, a day past the
- * end of that month cut to its last day (31/01 -> 28/02 -> 31/03). Every date is computed from the purchase date, never
- * from the previous installment, so the day does not drift down.
- * Source of the rule: prumo-frontend/src/context/TransactionsContext.tsx `createInstallments`, which
- * dates installment i with date-fns `addMonths(anchor, i)` (same clamping). The form also moves the anchor one month
- * ahead when the purchase day is on or after the card's closing day; a capture keeps the purchase day, as P22 decided.
- */
-export function installmentDates(first: Date, count: number): Date[] {
-  const year = first.getFullYear();
-  const month = first.getMonth();
-  const day = first.getDate();
-  return Array.from({ length: count }, (_, i) => {
-    const lastDay = new Date(year, month + i + 1, 0).getDate();
-    return new Date(year, month + i, Math.min(day, lastDay), 0, 0, 0, 0);
-  });
-}
+export { installmentAmountsCents, installmentDates } from '../transactions/installment-rule.js';

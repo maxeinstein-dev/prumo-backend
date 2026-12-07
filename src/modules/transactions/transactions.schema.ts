@@ -215,6 +215,25 @@ export const batchCreateTransactionsSchema = z.object({
 export type BatchCreateTransactionsInput = z.infer<typeof batchCreateTransactionsSchema>;
 
 /**
+ * Purchase in installments (P31 L1): the server divides the TOTAL, dates the installments and writes them all or none.
+ * Money is added up in cents, so the total must have at most two decimals.
+ */
+export const MAX_PURCHASE_INSTALLMENTS = 120;
+export const createInstallmentPurchaseSchema = z.object({
+  householdId: z.string().uuid().optional(), // Optional - will use the personal household if not provided
+  accountId: z.string().uuid(),
+  categoryName: categoryNameSchema,
+  amount: z.coerce.number().positive('Total amount must be positive').refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, 'Total amount has at most two decimals'),
+  installments: z.number().int().min(2).max(MAX_PURCHASE_INSTALLMENTS),
+  date: localDateSchema, // purchase day: the first installment is dated on it
+  description: z.string().max(255).optional(),
+  notes: z.string().max(1000).optional(),
+  paid: z.boolean().optional(), // Ignored on a credit card (always paid: it takes the limit); default false elsewhere
+});
+
+export type CreateInstallmentPurchaseInput = z.infer<typeof createInstallmentPurchaseSchema>;
+
+/**
  * Batch delete transactions
  */
 export const batchDeleteTransactionsSchema = z.object({
