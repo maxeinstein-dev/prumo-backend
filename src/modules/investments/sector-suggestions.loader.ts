@@ -69,7 +69,10 @@ async function download(fetchFn: FetchLike, url: string): Promise<Buffer | numbe
   }
 }
 
-async function readCvm(fetchFn: FetchLike, today: string): Promise<Read> {
+/** Carteira L19: receives the informe mensal read here, so fii-data.loader.ts does not download it again. */
+export type OnInformeMensal = (year: number, zip: ZipArchive) => Promise<void>;
+
+async function readCvm(fetchFn: FetchLike, today: string, onInformeMensal?: OnInformeMensal): Promise<Read> {
   const year = Number(today.slice(0, 4));
   // In January the file of the new year may not exist yet: the one of the year before is the latest.
   for (const y of [year, year - 1]) {
@@ -79,6 +82,8 @@ async function readCvm(fetchFn: FetchLike, today: string): Promise<Read> {
       throw new Error(`HTTP ${body}`);
     }
     const zip = openZip(body, ZIP_LIMITS);
+    // Carteira L19: the numbers of the FIIs come from the same file; a failure there never stops the sectors.
+    if (onInformeMensal) await onInformeMensal(y, zip).catch(() => undefined);
     const text = (name: string): string => {
       const part = zip.read(name);
       if (!part) throw new Error(`file without ${name}`);
@@ -139,7 +144,7 @@ async function replaceKind(db: Db, kind: Kind, table: Record<string, string>): P
   return data.length;
 }
 
-export async function refreshSectorSuggestions(opts: { fetch?: typeof fetch; db?: Db; today?: () => string } = {}): Promise<RefreshResult> {
+export async function refreshSectorSuggestions(opts: { fetch?: typeof fetch; db?: Db; today?: () => string; onInformeMensal?: OnInformeMensal } = {}): Promise<RefreshResult> {
   const fetchFn = (opts.fetch ?? fetch) as unknown as FetchLike;
   const db = opts.db ?? prisma;
   const today = (opts.today ?? (() => new Date().toISOString().slice(0, 10)))();
@@ -148,7 +153,7 @@ export async function refreshSectorSuggestions(opts: { fetch?: typeof fetch; db?
   const result: RefreshResult = { ok: false, fii: 0, stocks: 0, sources: { fii: null, stocks: null }, fallback: false, warnings: [] };
 
   const [cvm, b3] = await Promise.all([
-    readCvm(fetchFn, today).catch((e: unknown) => {
+    readCvm(fetchFn, today, opts.onInformeMensal).catch((e: unknown) => {
       fiiWarnings.push(`CVM: ${messageOf(e)}`);
       return null;
     }),

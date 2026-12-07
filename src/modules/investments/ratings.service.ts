@@ -2,6 +2,8 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { BadRequestError, NotFoundError } from '../../shared/errors/index.js';
 import { PLANNABLE_CLASSES, type PlannableClass } from './allocation.js';
+import { answerQuestions, validateRule, type QuestionRule } from './fii-data.js';
+import { loadRuleData } from './fii-data.loader.js';
 import { effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
 import { createMovementInTx, loadPosition } from './investments.service.js';
 import { effectiveRating, pendingAnswers, planPurchases, registeredSourceRef, validateQuestions, type QuestionInput } from './ratings.js';
@@ -21,8 +23,42 @@ async function questionsOf(db: Prisma.TransactionClient | typeof prisma, househo
   return db.ratingQuestion.findMany({
     where: { householdId, ownerUserId, ...(assetClass ? { assetClass } : {}) },
     orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-    select: { id: true, assetClass: true, text: true },
+    select: { id: true, assetClass: true, text: true, ruleIndicator: true, ruleOp: true, ruleLimit: true },
   });
+}
+
+/** Carteira L19: the rule of a question as stored (all three columns, or none). */
+function ruleOf(q: { ruleIndicator: string | null; ruleOp: string | null; ruleLimit: unknown }): QuestionRule | null {
+  if (!q.ruleIndicator || !q.ruleOp || q.ruleLimit === null || q.ruleLimit === undefined) return null;
+  return { indicator: q.ruleIndicator as QuestionRule['indicator'], op: q.ruleOp as QuestionRule['op'], limit: Number(q.ruleLimit) };
+}
+
+/** Only FIIs have public data to answer a rule (specs fase 2, section 8d: stocks are out). */
+const RULE_CLASSES: readonly AssetClass[] = ['REAL_ESTATE_FUND'];
+
+const todayUtc = (): string => new Date().toISOString().slice(0, 10);
+
+type Question = Awaited<ReturnType<typeof questionsOf>>[number];
+
+/**
+ * The answers of each asset to the questions of its type (carteira L19): a question with a rule answered from the
+ * public data of its ticker, the others (and a rule without data) by the user.
+ */
+async function answersOf(
+  items: ReadonlyArray<{ id: string; ticker: string | null; questions: readonly Question[] }>,
+  answers: ReadonlyArray<{ questionId: string; positionId: string; yes: boolean; autoRef: string | null }>,
+) {
+  const tickers = items.filter((i) => i.ticker && i.questions.some((q) => ruleOf(q))).map((i) => i.ticker!);
+  const data = tickers.length ? await loadRuleData(tickers).catch(() => new Map()) : new Map();
+  const today = todayUtc();
+  return new Map(
+    items.map((i) => {
+      const manual = new Map(answers.filter((a) => a.positionId === i.id).map((a) => [a.questionId, { yes: a.yes, autoRef: a.autoRef }]));
+      const d = i.ticker ? data.get(i.ticker.trim().toUpperCase()) : undefined;
+      const qs = i.questions.map((q) => ({ id: q.id, rule: ruleOf(q) }));
+      return [i.id, answerQuestions(qs, manual, d ? { ...d, today } : null)];
+    }),
+  );
 }
 
 /** Every question of a person, by type (only the types that have questions). */
@@ -30,7 +66,7 @@ export async function getRatingQuestions(householdId: string, ownerUserId: strin
   const all = await questionsOf(prisma, householdId, ownerUserId);
   const classes = PLANNABLE_CLASSES.map((assetClass) => ({
     assetClass,
-    questions: all.filter((q) => q.assetClass === assetClass).map((q) => ({ id: q.id, text: q.text })),
+    questions: all.filter((q) => q.assetClass === assetClass).map((q) => ({ id: q.id, text: q.text, rule: ruleOf(q) })),
   })).filter((c) => c.questions.length > 0);
   return { ownerUserId, classes };
 }
@@ -40,7 +76,11 @@ export async function getRatingQuestions(householdId: string, ownerUserId: strin
  * one starts unanswered. The ratings by answers change with it, since they are read from the questions.
  */
 export async function replaceRatingQuestions(householdId: string, ownerUserId: string, assetClass: PlannableClass, input: readonly QuestionInput[]) {
-  const questions = validateQuestions(input);
+  const questions = validateQuestions(input).map((q) => {
+    if (!q.rule) return { ...q, rule: null };
+    if (!RULE_CLASSES.includes(assetClass)) throw new BadRequestError('Only the questions of FIIs can be answered from public data');
+    return { ...q, rule: validateRule(q.rule) };
+  });
   const member = await prisma.householdMember.findFirst({ where: { householdId, userId: ownerUserId }, select: { id: true } });
   if (!member) throw new BadRequestError('The questions must belong to a member of the household');
   await prisma.$transaction(async (tx) => {
@@ -50,35 +90,41 @@ export async function replaceRatingQuestions(householdId: string, ownerUserId: s
     const kept = new Set(questions.flatMap((q) => (q.id ? [q.id] : [])));
     await tx.ratingQuestion.deleteMany({ where: { id: { in: current.filter((q) => !kept.has(q.id)).map((q) => q.id) } } });
     for (const [sortOrder, q] of questions.entries()) {
-      if (q.id) await tx.ratingQuestion.update({ where: { id: q.id }, data: { text: q.text, sortOrder } });
-      else await tx.ratingQuestion.create({ data: { householdId, ownerUserId, assetClass, text: q.text, sortOrder } });
+      const rule = { ruleIndicator: q.rule?.indicator ?? null, ruleOp: q.rule?.op ?? null, ruleLimit: q.rule?.limit ?? null };
+      if (q.id) await tx.ratingQuestion.update({ where: { id: q.id }, data: { text: q.text, sortOrder, ...rule } });
+      else await tx.ratingQuestion.create({ data: { householdId, ownerUserId, assetClass, text: q.text, sortOrder, ...rule } });
     }
   });
   const saved = await questionsOf(prisma, householdId, ownerUserId, assetClass);
-  return { ownerUserId, assetClass, questions: saved.map((q) => ({ id: q.id, text: q.text })) };
+  return { ownerUserId, assetClass, questions: saved.map((q) => ({ id: q.id, text: q.text, rule: ruleOf(q) })) };
 }
 
 /** The rating of an asset: the typed one, the answers to the questions of its type, and the one used. */
 export async function getPositionRating(position: Position, ownerUserId: string) {
   const assetClass = classOf(position);
   const [row, questions] = await Promise.all([
-    prisma.investmentPosition.findUnique({ where: { id: position.id }, select: { rating: true } }),
+    prisma.investmentPosition.findUnique({ where: { id: position.id }, select: { rating: true, ticker: true } }),
     questionsOf(prisma, position.householdId, ownerUserId, assetClass),
   ]);
-  const answers = await prisma.ratingAnswer.findMany({ where: { positionId: position.id, questionId: { in: questions.map((q) => q.id) } }, select: { questionId: true, yes: true } });
-  const byQuestion = new Map(answers.map((a) => [a.questionId, a.yes]));
+  const answers = await prisma.ratingAnswer.findMany({
+    where: { positionId: position.id, questionId: { in: questions.map((q) => q.id) } },
+    select: { questionId: true, positionId: true, yes: true, autoRef: true },
+  });
+  const answered = (await answersOf([{ id: position.id, ticker: row?.ticker ?? null, questions }], answers)).get(position.id)!;
   const typed = row?.rating ?? null;
-  const yesCount = answers.filter((a) => a.yes).length;
+  const yesCount = answered.filter((a) => a.yes === true).length;
+  const count = answered.filter((a) => a.yes !== null).length;
   return {
     positionId: position.id,
     assetClass,
     typed,
-    rating: effectiveRating({ typed, questionsCount: questions.length, yesCount, answered: answers.length }),
-    /** Questions still to answer to close the rating (carteira L16c). */
-    pending: pendingAnswers({ typed, questionsCount: questions.length, answered: answers.length }),
+    rating: effectiveRating({ typed, questionsCount: questions.length, yesCount, answered: count }),
+    /** Questions still to answer to close the rating (carteira L16c); an automatic answer counts as answered. */
+    pending: pendingAnswers({ typed, questionsCount: questions.length, answered: count }),
     yesCount,
     questionsCount: questions.length,
-    questions: questions.map((q) => ({ id: q.id, text: q.text, yes: byQuestion.has(q.id) ? byQuestion.get(q.id)! : null })),
+    /** yes = the answer used; origin AUTO (public data, L19) or MANUAL; auto = what the data says, with its informe. */
+    questions: questions.map((q, i) => ({ id: q.id, text: q.text, rule: ruleOf(q), yes: answered[i]!.yes, origin: answered[i]!.origin, auto: answered[i]!.auto })),
   };
 }
 
@@ -94,17 +140,24 @@ export async function savePositionRating(position: Position, ownerUserId: string
     throw new BadRequestError('A rating goes from 0 to 10, in whole numbers');
   }
   const answers = input.answers ?? [];
+  // Carteira L19: an answer to a question with a rule remembers the informe the data had, so it lasts until the next one.
+  const autoRefOf = new Map<string, string | null>();
   if (answers.length > 0) {
     const mine = await questionsOf(prisma, position.householdId, ownerUserId, classOf(position));
     const ids = new Set(mine.map((q) => q.id));
     if (answers.some((a) => !ids.has(a.questionId))) throw new BadRequestError('Answer only the questions of the type of this asset');
+    const answered = (await answersOf([{ id: position.id, ticker: position.ticker ?? null, questions: mine }], [])).get(position.id)!;
+    for (const a of answered) autoRefOf.set(a.id, a.auto && a.auto.yes !== null ? a.auto.ref : null);
   }
   await prisma.$transaction(async (tx) => {
     if (input.rating !== undefined) await tx.investmentPosition.update({ where: { id: position.id }, data: { rating: input.rating } });
     for (const a of answers) {
       const key = { questionId_positionId: { questionId: a.questionId, positionId: position.id } };
       if (a.yes === null) await tx.ratingAnswer.deleteMany({ where: { questionId: a.questionId, positionId: position.id } });
-      else await tx.ratingAnswer.upsert({ where: key, create: { questionId: a.questionId, positionId: position.id, yes: a.yes }, update: { yes: a.yes } });
+      else {
+        const autoRef = autoRefOf.get(a.questionId) ?? null;
+        await tx.ratingAnswer.upsert({ where: key, create: { questionId: a.questionId, positionId: position.id, yes: a.yes, autoRef }, update: { yes: a.yes, autoRef } });
+      }
     }
   });
   return getPositionRating(position, ownerUserId);
@@ -119,18 +172,22 @@ export async function ratingsOf(householdId: string, ownerUserId: string, positi
   if (positions.length === 0) return out;
   const ids = positions.map((p) => p.id);
   const [rows, questions, answers] = await Promise.all([
-    prisma.investmentPosition.findMany({ where: { id: { in: ids }, householdId }, select: { id: true, rating: true } }),
+    prisma.investmentPosition.findMany({ where: { id: { in: ids }, householdId }, select: { id: true, rating: true, ticker: true } }),
     questionsOf(prisma, householdId, ownerUserId),
-    prisma.ratingAnswer.findMany({ where: { positionId: { in: ids } }, select: { questionId: true, positionId: true, yes: true } }),
+    prisma.ratingAnswer.findMany({ where: { positionId: { in: ids } }, select: { questionId: true, positionId: true, yes: true, autoRef: true } }),
   ]);
-  const typed = new Map(rows.map((r) => [r.id, r.rating]));
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const answered = await answersOf(
+    positions.map((p) => ({ id: p.id, ticker: byId.get(p.id)?.ticker ?? null, questions: questions.filter((q) => q.assetClass === p.assetClass) })),
+    answers,
+  );
   for (const p of positions) {
-    const qs = new Set(questions.filter((q) => q.assetClass === p.assetClass).map((q) => q.id));
-    const mine = answers.filter((a) => a.positionId === p.id && qs.has(a.questionId));
-    const t = typed.get(p.id) ?? null;
+    const mine = answered.get(p.id) ?? [];
+    const count = mine.filter((a) => a.yes !== null).length;
+    const t = byId.get(p.id)?.rating ?? null;
     out.set(p.id, {
-      rating: effectiveRating({ typed: t, questionsCount: qs.size, yesCount: mine.filter((a) => a.yes).length, answered: mine.length }),
-      pending: pendingAnswers({ typed: t, questionsCount: qs.size, answered: mine.length }),
+      rating: effectiveRating({ typed: t, questionsCount: mine.length, yesCount: mine.filter((a) => a.yes === true).length, answered: count }),
+      pending: pendingAnswers({ typed: t, questionsCount: mine.length, answered: count }),
     });
   }
   return out;

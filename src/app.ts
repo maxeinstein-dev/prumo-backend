@@ -291,11 +291,24 @@ export async function startServer(): Promise<void> {
         // Carteira L17b/L17c: a daily check of the sectors suggested from public data, downloading only what is missing
         // or older than a week (also now, at boot). Never blocks the server; SECTOR_SUGGESTIONS=off turns it off.
         if (env.NODE_ENV !== 'test' && process.env.SECTOR_SUGGESTIONS !== 'off') {
-          const [{ default: cron }, { startSectorSuggestions }] = await Promise.all([
+          const [{ default: cron }, { refreshSectorSuggestions, startSectorSuggestions }, { refreshFiiData, startFiiData }] = await Promise.all([
             import('node-cron'),
             import('./modules/investments/sector-suggestions.loader.js'),
+            import('./modules/investments/fii-data.loader.js'),
           ]);
-          void startSectorSuggestions({ schedule: (expression, task) => cron.schedule(expression, task, { timezone: 'UTC' }) });
+          const schedule = (expression: string, task: () => void) => cron.schedule(expression, task, { timezone: 'UTC' });
+          // Carteira L19: the numbers of the FIIs (answers of the rating) ride on the informe the sector job downloads;
+          // a daily check fills them on its own only when they are empty or older than eight days.
+          void startSectorSuggestions({
+            schedule,
+            refresh: () =>
+              refreshSectorSuggestions({
+                onInformeMensal: async (year, zip) => {
+                  const r = await refreshFiiData({ mensal: { year, zip } });
+                  console.log(`[fii-data] with the sectors: ${r.ok ? `${r.funds} FIIs, ${r.months} informes` : 'kept the tables'}${r.warnings.length ? ` (${r.warnings.join('; ')})` : ''}`);
+                },
+              }),
+          }).then(() => startFiiData({ schedule }));
         }
       } catch (error) {
         console.error('⚠️  Database connection failed:', error);

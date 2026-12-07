@@ -40,6 +40,8 @@ export interface QuestionInput {
   /** The id of a question kept from before (its answers stay); left out for a new one. */
   id?: string;
   text: string;
+  /** Carteira L19: answers the question from public data (fii-data.ts); null or left out = manual. */
+  rule?: { indicator: string; op: string; limit: number } | null;
 }
 
 /** The questions of a type as the user wrote them, trimmed and in order. An empty list clears them. */
@@ -53,7 +55,8 @@ export function validateQuestions(questions: readonly QuestionInput[]): Question
     const key = text.toLocaleLowerCase('pt-BR');
     if (seen.has(key)) throw new BadRequestError(`The question "${text}" is there twice`);
     seen.add(key);
-    return q.id ? { id: q.id, text } : { text };
+    const rule = q.rule === undefined ? {} : { rule: q.rule };
+    return q.id ? { id: q.id, text, ...rule } : { text, ...rule };
   });
 }
 
