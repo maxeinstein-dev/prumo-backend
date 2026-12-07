@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { CalcMovement, MovementType } from './investments.calc.js';
 import { buildPortfolio, sharesPct, type PortfolioPositionInput } from './portfolio.js';
+import { SEEDED_TAX_RATES } from './tax-rates.fixture.js';
 
 // Invented data only.
 let seq = 0;
@@ -251,5 +252,44 @@ describe('the portfolio', () => {
     });
     expect(tiny.summary.incomeCents).toBe(30);
     expect(tiny.summary.profitCents).toBe(30);
+  });
+});
+
+describe('IR estimado e líquido (carteira L15)', () => {
+  // CDB of 1.000,00 applied 200 days before ASOF, worth 1.100,00: IR of 20,00 (20%). LCA alike: exempt.
+  const cdb = pos({ id: 'cdb', kind: 'FIXED_INCOME', assetClass: 'FIXED_INCOME', ticker: null, name: 'CDB Banco Exemplo', movements: [mv('OPENING', '2026-05-21', 100000)] }, 110000, 100000);
+  const lca = pos({ id: 'lca', kind: 'FIXED_INCOME', assetClass: 'FIXED_INCOME', ticker: null, name: 'LCA Banco Verde', movements: [mv('OPENING', '2026-05-21', 100000)] }, 110000, 100000);
+  const fund = pos({ id: 'r', movements: [mv('OPENING', '2026-01-01', 100000, 10), mv('SELL', '2026-12-01', 66000, 5)] }, 50000, 50000);
+
+  it('each fixed-income position carries its tax; the stock exchange has none (taxed only on the sale)', () => {
+    const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [cdb, lca, fund], taxRates: SEEDED_TAX_RATES });
+    const all = p.groups.flatMap((g) => g.classes).flatMap((c) => c.positions);
+    const byId = Object.fromEntries(all.map((x) => [x.id, x]));
+    expect(byId.cdb!.tax).toMatchObject({ estimatedCents: 2000, ratePct: 20, days: 200, exempt: false });
+    expect(byId.cdb!.netValueCents).toBe(108000);
+    expect(byId.lca!.tax).toMatchObject({ estimatedCents: 0, exempt: true });
+    expect(byId.r!.tax).toBeNull();
+    expect(byId.r!.netValueCents).toBe(50000);
+  });
+
+  it('the summary and the classes have the gross and, next to it, the net of the estimated tax', () => {
+    const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [cdb, lca, fund], taxRates: SEEDED_TAX_RATES });
+    expect(p.summary).toMatchObject({ valueCents: 270000, estimatedTaxCents: 2000, netValueCents: 268000 });
+    expect(p.summary.netProfitCents).toBe(p.summary.profitCents - 2000);
+    const fixedClass = p.groups.flatMap((g) => g.classes).find((c) => c.assetClass === 'FIXED_INCOME')!;
+    expect(fixedClass).toMatchObject({ estimatedTaxCents: 2000, netValueCents: 218000 });
+  });
+
+  it('the DARF of the sales with gain comes with the portfolio', () => {
+    const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [cdb, lca, fund], taxRates: SEEDED_TAX_RATES });
+    // 5 quotas at 100,00 sold for 660,00: gain 160,00, 20% = 32,00, due on the last business day of January
+    expect(p.darf).toEqual([{ month: '2026-12', dueDate: '2027-01-29', amountCents: 3200, gainCents: 16000, tickers: ['TEST11'] }]);
+  });
+
+  it('without the table no tax is invented: zero tax, net equals gross, no DARF', () => {
+    const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [cdb, fund] });
+    expect(p.summary).toMatchObject({ estimatedTaxCents: 0, netValueCents: p.summary.valueCents, netProfitCents: p.summary.profitCents });
+    expect(p.darf).toEqual([]);
+    expect(p.hasTaxTable).toBe(false);
   });
 });

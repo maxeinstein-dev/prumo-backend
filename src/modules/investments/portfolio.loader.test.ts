@@ -9,6 +9,7 @@ const db = vi.hoisted(() => ({
   indexRate: { findMany: vi.fn() },
   householdMember: { findMany: vi.fn() },
   allocationTarget: { findMany: vi.fn() },
+  investmentTaxRate: { findMany: vi.fn() },
 }));
 vi.mock('../../shared/db/prisma.js', () => ({ prisma: db }));
 
@@ -88,6 +89,7 @@ beforeEach(() => {
   db.assetQuote.findMany.mockResolvedValue([{ ticker: 'TEST11', date: day('2026-12-04'), close: dec(94.2) }]);
   db.indexRate.findMany.mockResolvedValue([]);
   db.allocationTarget.findMany.mockResolvedValue([]);
+  db.investmentTaxRate.findMany.mockResolvedValue([]);
   db.householdMember.findMany.mockResolvedValue([member(ANA, 'OWNER', '2026-01-01', 'Ana', 'ana@example.com'), member(BIA, 'EDITOR', '2026-02-01', null, 'bia.teste@example.com')]);
 });
 
@@ -245,5 +247,35 @@ describe('loadPortfolio', () => {
     expect(p.summary).toMatchObject({ valueCents: 0, positionsCount: 0, cashCents: 0 });
     expect(db.investmentPosition.findMany).not.toHaveBeenCalled();
     expect(db.investmentMovement.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('loadPortfolio reads the dated tax table (carteira L15)', () => {
+  const row = (rule: string, ratePct: number, minDays: number | null, maxDays: number | null, validFrom = '2005-01-01', validTo: string | null = null) => ({
+    id: `r-${rule}-${minDays}`,
+    rule,
+    product: null,
+    minDays,
+    maxDays,
+    ratePct: dec(ratePct),
+    monthlyExemption: null,
+    validFrom: day(validFrom),
+    validTo: validTo === null ? null : day(validTo),
+    note: 'teste',
+  });
+
+  it('the CDB (1.000,00 worth 1.100,00 after 309 days) has 20% of IR on the gain, read from the rows of the table', async () => {
+    db.investmentTaxRate.findMany.mockResolvedValue([row('IR_FIXED_INCOME', 22.5, 0, 180), row('IR_FIXED_INCOME', 20, 181, 360), row('IR_FIXED_INCOME', 17.5, 361, 720), row('IR_FIXED_INCOME', 15, 721, null)]);
+    const p = await loadPortfolio({ householdId: HH, asOf: ASOF });
+    const cdb = p.groups.flatMap((g) => g.classes).flatMap((c) => c.positions).find((x) => x.id === CDB)!;
+    expect(cdb.tax).toMatchObject({ estimatedCents: 2000, ratePct: 20, days: 309 });
+    expect(p.summary.estimatedTaxCents).toBe(2000);
+    expect(p.hasTaxTable).toBe(true);
+  });
+
+  it('an empty table: the portfolio still loads, with no tax', async () => {
+    const p = await loadPortfolio({ householdId: HH, asOf: ASOF });
+    expect(p.summary.estimatedTaxCents).toBe(0);
+    expect(p.hasTaxTable).toBe(false);
   });
 });
