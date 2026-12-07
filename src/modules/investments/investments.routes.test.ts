@@ -10,6 +10,7 @@ import { loadPortfolio } from './portfolio.loader.js';
 import { loadPortfolioEvolution } from './portfolio-evolution.loader.js';
 import { loadPortfolioIncome } from './portfolio-income.loader.js';
 import { loadPortfolioBenchmarks } from './portfolio-benchmarks.loader.js';
+import { loadOfferComparison } from './fixed-income-rates.loader.js';
 import { getAllocation, replaceAllocation } from './allocation.js';
 import { saveManualQuote } from './manual-quote.js';
 import { loadContribution } from './contribution.loader.js';
@@ -40,6 +41,7 @@ vi.mock('./portfolio.loader.js', () => ({ loadPortfolio: vi.fn() }));
 vi.mock('./portfolio-evolution.loader.js', () => ({ loadPortfolioEvolution: vi.fn() }));
 vi.mock('./portfolio-income.loader.js', () => ({ loadPortfolioIncome: vi.fn() }));
 vi.mock('./portfolio-benchmarks.loader.js', () => ({ loadPortfolioBenchmarks: vi.fn() }));
+vi.mock('./fixed-income-rates.loader.js', () => ({ loadOfferComparison: vi.fn() }));
 vi.mock('./allocation.js', () => ({ getAllocation: vi.fn(), replaceAllocation: vi.fn() }));
 vi.mock('./manual-quote.js', () => ({ saveManualQuote: vi.fn() }));
 vi.mock('./contribution.loader.js', () => ({ loadContribution: vi.fn() }));
@@ -506,5 +508,30 @@ describe('POST /investments/positions/:positionId/quote (carteira L8)', () => {
     const res = await post(payload);
     expect(res.statusCode).toBe(400);
     expect(saveManualQuote).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /investments/fixed-income/compare (carteira L18)', () => {
+  const offers = [
+    { product: 'CDB', indexer: 'CDI', rate: 112, days: 730, amount: 1000 },
+    { product: 'LCI', indexer: 'CDI', rate: 98, days: 730, amount: 1000 },
+  ];
+
+  it('compares two or three offers, amounts in reais turned into cents', async () => {
+    vi.mocked(loadOfferComparison).mockResolvedValue({ offers: [], bestIndex: 0, cdiDate: '2026-12-04' } as never);
+    const res = await app.inject({ method: 'POST', url: '/investments/fixed-income/compare', payload: { offers } });
+    expect(res.statusCode).toBe(200);
+    expect(loadOfferComparison).toHaveBeenCalledWith([
+      { product: 'CDB', indexer: 'CDI', rate: 112, days: 730, amountCents: 100000 },
+      { product: 'LCI', indexer: 'CDI', rate: 98, days: 730, amountCents: 100000 },
+    ]);
+  });
+
+  it('refuses one offer alone, four, a zero amount or an unknown product', async () => {
+    for (const bad of [offers.slice(0, 1), [...offers, ...offers], [{ ...offers[0], amount: 0 }, offers[1]], [{ ...offers[0], product: 'POUPANCA' }, offers[1]]]) {
+      const res = await app.inject({ method: 'POST', url: '/investments/fixed-income/compare', payload: { offers: bad } });
+      expect(res.statusCode).toBe(400);
+    }
+    expect(loadOfferComparison).not.toHaveBeenCalled();
   });
 });
