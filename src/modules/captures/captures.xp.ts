@@ -1,4 +1,6 @@
+import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
+import { REGISTERED_PREFIX } from '../investments/ratings.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
 import { buildPaginationArgs, createPaginatedResponse } from '../../shared/utils/pagination.js';
 import {
@@ -159,6 +161,28 @@ export interface ConfirmInvestmentResult {
   positionCreated: boolean;
 }
 
+/**
+ * Turns the purchase registered from "Quanto comprar" (reference `contribution:...`) of a position on a day with this
+ * quantity into the captured one: the reference of the capture and the executed amount. False when there is none.
+ */
+async function adoptRegisteredPurchase(
+  tx: Prisma.TransactionClient,
+  positionId: string,
+  bought: { date: string; quantity: number; amount: number; sourceRef: string },
+): Promise<boolean> {
+  const registered = await tx.investmentMovement.findFirst({
+    where: { positionId, type: 'BUY', date: new Date(`${bought.date}T00:00:00.000Z`), quantity: bought.quantity, sourceRef: { startsWith: REGISTERED_PREFIX } },
+    orderBy: { createdAt: 'asc' },
+    select: { id: true },
+  });
+  if (!registered) return false;
+  await tx.investmentMovement.update({
+    where: { id: registered.id },
+    data: { sourceRef: bought.sourceRef, amount: new Prisma.Decimal(bought.amount), unitPrice: new Prisma.Decimal(Math.round((bought.amount / bought.quantity) * 1e6) / 1e6) },
+  });
+  return true;
+}
+
 async function alreadyConfirmed(householdId: string, captureId: string, sourceRef: string): Promise<ConfirmInvestmentResult | null> {
   const found = await findMovementBySourceRef(householdId, sourceRef);
   if (!found) return null;
@@ -236,8 +260,18 @@ export async function confirmInvestmentCapture(
           name: input.newPosition!.name ?? ticker,
           savingsGoalId: input.newPosition!.savingsGoalId,
         }));
+      // A purchase "Registrar compras" already wrote (same asset, day and quantity) is this one: the capture takes it over,
+      // with its own reference and the amount the broker executed, instead of counting the quotas twice (carteira L16b).
+      if (type === 'BUY' && existing) {
+        const adopted = await adoptRegisteredPurchase(tx, existing.id, { date: input.date, quantity: input.quantity!, amount: input.amount, sourceRef });
+        if (adopted) return { adopted: true as const };
+      }
       return createMovementInTx(tx, position, movementInput);
     });
+    if ('adopted' in result) {
+      const found = (await alreadyConfirmed(householdId, capture.id, sourceRef))!;
+      return { ...found, created: true };
+    }
     return { created: true, capture: { id: capture.id, status: 'CONFIRMED', movementId: result.movement.id }, ...result, positionCreated: existing === null };
   } catch (error) {
     if ((error as { statusCode?: unknown })?.statusCode !== 409 && !isUniqueViolation(error)) throw error;

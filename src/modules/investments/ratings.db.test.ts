@@ -145,6 +145,43 @@ describe.skipIf(!adminUrl)('ratings and registered contributions (carteira L16b)
     ]);
   });
 
+  it('a purchase registered first and captured from the XP afterwards stays one purchase: the capture takes it over', async () => {
+    // Registered today from "Quanto comprar": 1 quota of MOCK11 (the previous test). It carries the mark of the contribution.
+    const registered = await prisma.investmentMovement.findMany({ where: { positionId: fundB, type: 'BUY' } });
+    expect(registered).toHaveLength(1);
+    expect(registered[0]!.sourceRef).toMatch(/^contribution:/);
+
+    // Then the notification of the same purchase arrives and is confirmed, at the price the broker really executed.
+    const { confirmInvestmentCapture } = await import('../captures/captures.xp.js');
+    const capture = await prisma.capturedNotification.create({
+      data: {
+        householdId, userId, package: 'br.com.xp.carteira', title: 'XP', text: 'Reinvestimento MOCK11', postedAt: new Date('2026-12-07T15:00:00Z'), dedupKey: 'dedup-l16b-1',
+        status: 'PENDING', parserVersion: 6,
+        parsed: { kind: 'XP_REINVEST_DONE', type: null, amountCents: 9_750, amount: 97.5, description: 'Reinvestimento MOCK11', ticker: 'MOCK11' },
+      },
+    });
+    const result = await confirmInvestmentCapture({ householdId, userId }, capture.id, { positionId: fundB, date: '2026-12-07', amount: 97.5, quantity: 1 });
+
+    const buys = await prisma.investmentMovement.findMany({ where: { positionId: fundB, type: 'BUY' } });
+    expect(buys).toHaveLength(1);
+    expect(buys[0]!.id).toBe(registered[0]!.id);
+    expect(buys[0]!.sourceRef).toBe('notif:dedup-l16b-1');
+    expect(Number(buys[0]!.amount)).toBe(97.5);
+    expect(result.capture).toMatchObject({ status: 'CONFIRMED', movementId: registered[0]!.id });
+    expect((await prisma.capturedNotification.findUnique({ where: { id: capture.id } }))!.status).toBe('CONFIRMED');
+
+    // A second notification of another purchase that day, with another quantity, is a purchase of its own.
+    const other = await prisma.capturedNotification.create({
+      data: {
+        householdId, userId, package: 'br.com.xp.carteira', title: 'XP', text: 'Reinvestimento MOCK11', postedAt: new Date('2026-12-07T16:00:00Z'), dedupKey: 'dedup-l16b-2',
+        status: 'PENDING', parserVersion: 6,
+        parsed: { kind: 'XP_REINVEST_DONE', type: null, amountCents: 19_500, amount: 195, description: 'Reinvestimento MOCK11', ticker: 'MOCK11' },
+      },
+    });
+    await confirmInvestmentCapture({ householdId, userId }, other.id, { positionId: fundB, date: '2026-12-07', amount: 195, quantity: 2 });
+    expect(await prisma.investmentMovement.count({ where: { positionId: fundB, type: 'BUY' } })).toBe(2);
+  });
+
   it('a purchase of an asset of another household is refused and nothing is written', async () => {
     const other = (await prisma.household.create({ data: { name: 'Outra Casa' } })).id;
     const before = await prisma.investmentMovement.count();

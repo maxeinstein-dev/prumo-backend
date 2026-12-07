@@ -4,7 +4,7 @@ import { BadRequestError, NotFoundError } from '../../shared/errors/index.js';
 import { PLANNABLE_CLASSES, type PlannableClass } from './allocation.js';
 import { effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
 import { createMovementInTx, loadPosition } from './investments.service.js';
-import { effectiveRating, planPurchases, validateQuestions, type QuestionInput } from './ratings.js';
+import { effectiveRating, planPurchases, registeredSourceRef, validateQuestions, type QuestionInput } from './ratings.js';
 
 /**
  * The rating of the assets and the registered contributions of a person (carteira L16b). The rules are in ratings.ts;
@@ -155,16 +155,19 @@ export async function registerContribution(householdId: string, ownerUserId: str
   );
   const byId = new Map(positions.map((p) => [p.id, p]));
   const saved = await prisma.$transaction(async (tx) => {
+    const contribution = await tx.investmentContribution.create({
+      data: { householdId, ownerUserId, date: asDate(input.date), amountCents: input.amountCents, split: input.split.map((s) => ({ assetClass: s.assetClass, amountCents: s.amountCents })) },
+    });
     for (const p of plan.create) {
       const position = byId.get(p.positionId)!;
       const reais = p.amountCents / 100;
+      // The mark lets a capture of the broker confirmed later take this purchase over instead of adding another.
+      const sourceRef = registeredSourceRef(contribution.id, p.positionId);
       await createMovementInTx(tx, position, p.quantity === null || position.kind === 'FIXED_INCOME'
-        ? { type: 'BUY', date: p.date, amount: reais }
-        : { type: 'BUY', date: p.date, quantity: p.quantity, amount: reais });
+        ? { type: 'BUY', date: p.date, amount: reais, sourceRef }
+        : { type: 'BUY', date: p.date, quantity: p.quantity, amount: reais, sourceRef });
     }
-    return tx.investmentContribution.create({
-      data: { householdId, ownerUserId, date: asDate(input.date), amountCents: input.amountCents, split: input.split.map((s) => ({ assetClass: s.assetClass, amountCents: s.amountCents })) },
-    });
+    return contribution;
   });
   return { id: saved.id, created: plan.create.length, skipped: plan.skipped.length };
 }

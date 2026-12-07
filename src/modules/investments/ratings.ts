@@ -80,3 +80,10 @@ export function planPurchases(purchases: readonly PurchaseInput[], existing: rea
     );
   return { create: purchases.filter((p) => !already(p)), skipped: purchases.filter(already) };
 }
+
+/**
+ * The prefix of the reference of a purchase made by "Registrar compras". A capture of the broker confirmed later for the
+ * same asset, day and quantity takes that purchase over (captures.xp.ts) instead of adding another.
+ */
+export const REGISTERED_PREFIX = 'contribution:';
+export const registeredSourceRef = (contributionId: string, positionId: string): string => `${REGISTERED_PREFIX}${contributionId}:${positionId}`;
