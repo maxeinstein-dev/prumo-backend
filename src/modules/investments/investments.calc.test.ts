@@ -169,14 +169,21 @@ describe('computePosition (fixed income): works with value only, no quantity', (
 });
 
 describe('incomeLast12MonthsCents', () => {
+  // Carteira L13: the 12 months are the current month and the 11 before it, the same months the bars of Proventos
+  // show, so the sum of the bars is this number.
   const ms = [
-    mv('INCOME', '2025-11-25', null, 100), // exactly a year ago: out
-    mv('INCOME', '2025-11-26', null, 200), // in
+    mv('INCOME', '2025-11-30', null, 100), // the month before the first of the 12: out
+    mv('INCOME', '2025-12-01', null, 200), // first day of the first month: in
+    mv('INCOME', '2025-12-20', null, 300), // after the same day a year ago, in the first month: in
     mv('INCOME', '2026-11-25', null, 400), // today: in
+    mv('INCOME', '2026-11-28', null, 800), // after today: out
     mv('BUY', '2026-11-01', 1, 9999), // not income
   ];
-  it('sums only income inside the 12 months ending today', () => {
-    expect(incomeLast12MonthsCents(ms, '2026-11-25')).toBe(600);
+  it('sums only the income of the current month and the 11 before it, up to today', () => {
+    expect(incomeLast12MonthsCents(ms, '2026-11-25')).toBe(900);
+  });
+  it('a year turning over: January takes February of the year before as its first month', () => {
+    expect(incomeLast12MonthsCents([mv('INCOME', '2026-01-31', null, 50), mv('INCOME', '2026-02-01', null, 70)], '2027-01-10')).toBe(70);
   });
 });
 

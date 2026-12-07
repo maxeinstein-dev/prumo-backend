@@ -111,17 +111,21 @@ export function computePosition(kind: PositionKind, movements: CalcMovement[]): 
 const pad = (n: number): string => String(n).padStart(2, '0');
 
 /** Same month and day one year before; 29 Feb falls on 28 Feb. */
-function oneYearBefore(day: string): string {
-  const [y, m, d] = day.split('-').map(Number) as [number, number, number];
-  const dd = m === 2 && d === 29 ? 28 : d;
-  return `${y - 1}-${pad(m)}-${pad(dd)}`;
+/**
+ * First day of the 12 months ending in `today`'s month: the first of the month 11 months before it (carteira L13). The
+ * 12 months of income are the current month and the 11 before it, the months the bars of Proventos show.
+ */
+export function firstOf12Months(today: string): string {
+  const [y, m] = today.split('-').map(Number) as [number, number];
+  const back = y * 12 + (m - 1) - 11;
+  return `${Math.floor(back / 12)}-${pad((back % 12) + 1)}-01`;
 }
 
-/** Income received in the 12 months ending `today` (exclusive of the same day a year ago). */
+/** Income received in the current month and the 11 before it, up to `today`. */
 export function incomeLast12MonthsCents(movements: Pick<CalcMovement, 'type' | 'date' | 'amountCents'>[], today: string): number {
-  const since = oneYearBefore(today);
+  const since = firstOf12Months(today);
   return movements
-    .filter((m) => m.type === 'INCOME' && m.date > since && m.date <= today)
+    .filter((m) => m.type === 'INCOME' && m.date >= since && m.date <= today)
     .reduce((sum, m) => sum + m.amountCents, 0);
 }
 

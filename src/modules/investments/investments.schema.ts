@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { ASSET_CLASSES } from './investments.asset-class.js';
 import { EVOLUTION_PERIODS } from './portfolio-evolution.js';
+import { INCOME_PERIODS } from './portfolio-income.js';
 
 const todayUtcDay = (): string => new Date().toISOString().slice(0, 10);
 
@@ -145,6 +146,16 @@ export const portfolioEvolutionQuerySchema = z
     owner: z.union([z.string().uuid(), z.literal('all')]).optional(),
     class: assetClassSchema.optional(),
     period: z.enum(EVOLUTION_PERIODS).default('12m'),
+  })
+  .strict();
+/** GET /investments/portfolio/income (carteira L13): the periods of the Evolution that have months. */
+export const portfolioIncomeQuerySchema = z
+  .object({
+    householdId: z.string().uuid().optional(),
+    accountId: z.string().uuid().optional(),
+    owner: z.union([z.string().uuid(), z.literal('all')]).optional(),
+    class: assetClassSchema.optional(),
+    period: z.enum(INCOME_PERIODS).default('12m'),
   })
   .strict();
 /** GET and PUT /investments/allocation: whose plan (left out, who asks). */
