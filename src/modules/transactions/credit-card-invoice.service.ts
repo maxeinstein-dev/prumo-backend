@@ -284,7 +284,7 @@ async function allocateInvoicePayments(
  * the card balance yet): they are marked paid and added to the balance, so each purchase is counted once (the payments
  * already took the whole invoice off it). Nothing else changes.
  */
-async function settlePendingPurchases(
+export async function settlePendingPurchases(
   tx: Prisma.TransactionClient,
   cardId: string,
   householdId: string,
