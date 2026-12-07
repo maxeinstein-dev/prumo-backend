@@ -545,11 +545,15 @@ describe('reconcileCardOfx: stored future installments', () => {
     expect(new Set(result.proposals.flatMap((p) => p.refs)).size).toBe(2);
   });
 
-  it('accepts one cent of difference and no more', () => {
+  it('accepts a difference of up to total - 1 cents (the remainder of the split) and no more', () => {
+    // 10x: the remainder is at most 9 cents, 3x: at most 2
     const real = line('fa', 'Loja Alfa - Parcela 4/10', -33.34);
-
     expect(proposalsOf(run({ lines: [real], futures: [futureOf('f', 4, 10, 33.33)] }), 'consume-future')).toHaveLength(1);
-    expect(proposalsOf(run({ lines: [real], futures: [futureOf('f', 4, 10, 33.32)] }), 'consume-future')).toEqual([]);
+    expect(proposalsOf(run({ lines: [real], futures: [futureOf('f', 4, 10, 33.25)] }), 'consume-future')).toHaveLength(1);
+    expect(proposalsOf(run({ lines: [real], futures: [futureOf('f', 4, 10, 33.24)] }), 'consume-future')).toEqual([]);
+    const small = line('fb', 'Loja Alfa - Parcela 2/3', -62.78);
+    expect(proposalsOf(run({ lines: [small], futures: [futureOf('g', 2, 3, 62.80)] }), 'consume-future')).toHaveLength(1);
+    expect(proposalsOf(run({ lines: [small], futures: [futureOf('g', 2, 3, 62.81)] }), 'consume-future')).toEqual([]);
   });
 
   it('consumes the futures N+1..N+K of a prepayment and leaves the discount as a new credit', () => {

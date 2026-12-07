@@ -200,4 +200,21 @@ describe.skipIf(!adminUrl)('card OFX installments on a real database', () => {
     expect(await prisma.transaction.count({ where: { accountId: card.id } })).toBe(2);
     expect(await planOf(card.id)).toEqual([]);
   });
+
+  // P31 review: the issuer puts the cents that are left on the FIRST installment, so 188,36 in 3x is 62,80 + 62,78 + 62,78
+  // and 250,05 in 10x is 25,05 + 9 x 25,00: the estimate made from line 1 is off by up to TT-1 cents, not only by 1.
+  it.each([
+    ['188,36 in 3x (62,80 then 62,78)', '-62.80', 'Loja de Moveis - Parcela 1/3', '-62.78', 'Loja de Moveis - Parcela 2/3', 3, [6280, 6278, 6278]],
+    ['250,05 in 10x (25,05 then 25,00)', '-25.05', 'Loja de Utilidades - Parcela 1/10', '-25.00', 'Loja de Utilidades - Parcela 2/10', 10, [2505, 2500, ...Array(8).fill(2500)]],
+  ])('the next statement adopts installment 2 of %s instead of starting another plan', async (_label, firstAmount, firstMemo, secondAmount, secondMemo, total, expected) => {
+    const card = await newCard(`Cartao Resto ${total}`);
+    await importStatement(card, SEPTEMBER([{ fitid: `fit-r1-${total}`, date: '20260915', amount: firstAmount as string, memo: firstMemo as string }]));
+    const { preview } = await importStatement(card, OCTOBER([{ fitid: `fit-r2-${total}`, date: '20261002', amount: secondAmount as string, memo: secondMemo as string }]));
+    expect(preview.proposals.map((p) => p.kind)).not.toContain('create');
+    const plan = await planOf(card.id);
+    expect(plan).toHaveLength(total as number);
+    expect(new Set(plan.map((p) => p.ref?.split(':')[1]))).toHaveProperty('size', 1);
+    // the bank's value and date replace the estimate of installment 2; the following ones stay estimates until they show up
+    expect(plan[1]).toMatchObject({ n: 2, cents: expected[1], date: '2026-10-02' });
+  });
 });

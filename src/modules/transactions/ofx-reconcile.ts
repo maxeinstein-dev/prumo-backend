@@ -237,7 +237,7 @@ export interface ReconcileResult {
 export const PLAN_TOLERANCE_CENTS = 2;
 /** A sheet installment and the bank's one may differ by a cent of rounding when both carry the same N/M. */
 export const INSTALLMENT_ROUNDING_CENTS = 1;
-/** A stored future installment is the real one within one cent (its amount was copied or estimated). */
+/** A stored future installment is the real one within one cent at least (its amount was copied or estimated); see futureToleranceCents. */
 export const FUTURE_TOLERANCE_CENTS = 1;
 /** Candidate purchases searched per sheet row in the sum step (2^15 subsets at most). */
 export const SUM_MAX_CANDIDATES = 15;
@@ -482,13 +482,14 @@ function linesNote(states: LineState[]): string {
 // ---------------------------------------------------------------------------
 
 /**
- * Tolerance of a stored future installment against the statement line of the same N/M. One cent for the futures the OFX
- * import or the sheet made. A future of a purchase confirmed from a capture (`notif:<dedupKey>:f<i>`, P22) answers like
- * installment 1 of that plan: up to n - 1 cents (the remainder of the division, which a bank may put on any
- * installment), at least 1. The bank value then prevails (consume-future moves balance and limit).
+ * Tolerance of a stored future installment against the statement line of the same N/M: up to total - 1 cents (at least
+ * 1). The issuer leaves the cents that are left of the division on the FIRST installment, so 188,36 in 3x comes as
+ * 62,80 + 62,78 + 62,78 and an estimate made from line 1 (62,80) is off by the remainder, which is at most total - 1
+ * cents. This holds for every future (OFX, sheet or capture: `notif:<dedupKey>:f<i>`, P22). The bank value then prevails
+ * (consume-future moves balance and limit).
  */
-function futureToleranceCents(future: RowState, total: number): number {
-  return isCaptureFutureRef(future.row.sourceRef) ? Math.max(FUTURE_TOLERANCE_CENTS, total - 1) : FUTURE_TOLERANCE_CENTS;
+function futureToleranceCents(_future: RowState, total: number): number {
+  return Math.max(FUTURE_TOLERANCE_CENTS, total - 1);
 }
 
 /**
