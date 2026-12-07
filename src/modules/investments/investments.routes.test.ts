@@ -8,6 +8,7 @@ import { investmentRoutes } from './investments.routes.js';
 import * as service from './investments.service.js';
 import { loadPortfolio } from './portfolio.loader.js';
 import { loadPortfolioEvolution } from './portfolio-evolution.loader.js';
+import { loadPortfolioIncome } from './portfolio-income.loader.js';
 import { getAllocation, replaceAllocation } from './allocation.js';
 import { saveManualQuote } from './manual-quote.js';
 
@@ -34,6 +35,7 @@ vi.mock('./investments.service.js', () => ({
 
 vi.mock('./portfolio.loader.js', () => ({ loadPortfolio: vi.fn() }));
 vi.mock('./portfolio-evolution.loader.js', () => ({ loadPortfolioEvolution: vi.fn() }));
+vi.mock('./portfolio-income.loader.js', () => ({ loadPortfolioIncome: vi.fn() }));
 vi.mock('./allocation.js', () => ({ getAllocation: vi.fn(), replaceAllocation: vi.fn() }));
 vi.mock('./manual-quote.js', () => ({ saveManualQuote: vi.fn() }));
 
@@ -144,6 +146,39 @@ describe('GET /investments/portfolio/evolution (carteira L3)', () => {
     const res = await app.inject({ method: 'GET', url: `/investments/portfolio/evolution?householdId=${HH}` });
     expect(res.statusCode).toBe(403);
     expect(loadPortfolioEvolution).not.toHaveBeenCalled();
+  });
+});
+
+describe('GET /investments/portfolio/income (carteira L13)', () => {
+  beforeEach(() => {
+    vi.mocked(loadPortfolioIncome).mockResolvedValue({ months: [], map: { months: [], rows: [] }, last12m: { totalCents: 0, averageCents: 0, best: null } } as never);
+    vi.mocked(requireHouseholdMember).mockResolvedValue({ memberId: 'm-1', householdId: HH, userId: 'user-1', role: 'VIEWER' } as never);
+  });
+
+  it('defaults: the income of who asks, every class, 12 months; any member reads it', async () => {
+    const res = await app.inject({ method: 'GET', url: `/investments/portfolio/income?householdId=${HH}` });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ success: true, data: { months: [], last12m: { totalCents: 0 } } });
+    expect(requireHouseholdMember).toHaveBeenCalledWith(expect.anything(), HH);
+    expect(requireEditor).not.toHaveBeenCalled();
+    expect(loadPortfolioIncome).toHaveBeenCalledWith({ householdId: HH, accountId: undefined, ownerUserId: 'user-1', assetClass: undefined, period: '12m' });
+  });
+  it('passes the class, the period, the account and the owner on', async () => {
+    await app.inject({ method: 'GET', url: `/investments/portfolio/income?householdId=${HH}&class=FIXED_INCOME&period=start&accountId=${ACC}&owner=all` });
+    expect(loadPortfolioIncome).toHaveBeenCalledWith({ householdId: HH, accountId: ACC, ownerUserId: undefined, assetClass: 'FIXED_INCOME', period: 'start' });
+  });
+  it('an unknown class or period (30 days has no months), or any other parameter, is a 400 and nothing is read', async () => {
+    for (const q of ['class=CRYPTO', 'period=30d', 'period=3m', 'today=2020-01-01']) {
+      const res = await app.inject({ method: 'GET', url: `/investments/portfolio/income?householdId=${HH}&${q}` });
+      expect(res.statusCode).toBe(400);
+    }
+    expect(loadPortfolioIncome).not.toHaveBeenCalled();
+  });
+  it('a household the user is not a member of is refused before anything is read', async () => {
+    vi.mocked(requireHouseholdMember).mockRejectedValueOnce(new ForbiddenError('no'));
+    const res = await app.inject({ method: 'GET', url: `/investments/portfolio/income?householdId=${HH}` });
+    expect(res.statusCode).toBe(403);
+    expect(loadPortfolioIncome).not.toHaveBeenCalled();
   });
 });
 
