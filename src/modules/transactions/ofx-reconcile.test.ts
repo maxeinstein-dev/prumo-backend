@@ -21,6 +21,7 @@ import {
   cardOfxLineType,
   cardOfxRef,
   classifyCardOfxLine,
+  fitidToken,
   installmentFromMemo,
   merchantFromMemo,
   type CardOfxStatementLine,
@@ -554,6 +555,26 @@ describe('reconcileCardOfx: stored future installments', () => {
     const small = line('fb', 'Loja Alfa - Parcela 2/3', -62.78);
     expect(proposalsOf(run({ lines: [small], futures: [futureOf('g', 2, 3, 62.80)] }), 'consume-future')).toHaveLength(1);
     expect(proposalsOf(run({ lines: [small], futures: [futureOf('g', 2, 3, 62.81)] }), 'consume-future')).toEqual([]);
+  });
+
+  // P31 review: a future of "Loja Alfa" 02/03 of R$ 50 was adopted by the line "Padaria Zeta 02/03" of R$ 50 and the
+  // installmentId went to the wrong series. The shop must match: one significant word in common, or the same series.
+  it('does not let a line of another shop adopt the future of a series (same N/M, same amount)', () => {
+    const other = line('fz', 'Padaria Zeta - Parcela 2/3', -50);
+    const future = futureOf('fut-2', 2, 3, 50, { description: 'Loja Alfa 2/3' });
+
+    const result = run({ lines: [other], futures: [future] });
+
+    expect(proposalsOf(result, 'consume-future')).toEqual([]);
+    expect(proposalsOf(result, 'create')).toHaveLength(1);
+  });
+
+  it('still adopts the future when the shop shares a word, or when the future belongs to its own series', () => {
+    const same = line('fa', 'Loja Alfa Centro - Parcela 2/3', -50);
+    expect(proposalsOf(run({ lines: [same], futures: [futureOf('fut-2', 2, 3, 50, { description: 'Loja Alfa 2/3' })] }), 'consume-future')).toHaveLength(1);
+    const ownFuture = futureOf('fut-own', 2, 3, 50, { description: 'Nome sem relacao 2/3', installmentId: `ofx:${fitidToken('fb')}` });
+    const lines = planLines('fb', 'Padaria Zeta', 2, 2, 3, 50);
+    expect(proposalsOf(run({ lines, futures: [ownFuture] }), 'consume-future')).toHaveLength(1);
   });
 
   it('consumes the futures N+1..N+K of a prepayment and leaves the discount as a new credit', () => {

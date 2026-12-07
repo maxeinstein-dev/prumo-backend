@@ -832,8 +832,14 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
   }
   const futureCandidates = (state: LineState): RowState[] => {
     const inst = state.line.installment!;
+    const ownPlan = `ofx:${fitidToken(state.line.fitid)}`;
+    // P31: N/M and the amount are not enough (another shop's 02/03 of the same value would take the future and its
+    // installmentId): the future must be of this purchase's own plan or share a significant word with the line.
     return (futuresByKey.get(`${inst.number}/${inst.total}`) ?? []).filter(
-      (f) => !f.used && Math.abs(f.cents - state.cents) <= futureToleranceCents(f, inst.total),
+      (f) =>
+        !f.used &&
+        Math.abs(f.cents - state.cents) <= futureToleranceCents(f, inst.total) &&
+        (f.row.installmentId === ownPlan || sharedWordCount(state.words, f.words) > 0),
     );
   };
   const installmentGroups = new Map<string, LineState[]>();
