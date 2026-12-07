@@ -858,8 +858,9 @@ describe('card OFX import: a month without sheet rows', () => {
       .sort((a, b) => a[0]! - b[0]!);
     expect(plan).toEqual([
       [1, '2026-11-05', 'Loja Nova - Parcela 1/3', newLine.ref, 70],
-      [2, '2026-12-01', 'Loja Nova - Parcela 2/3', `${newLine.ref}:f1`, 70],
-      [3, '2027-01-01', 'Loja Nova - Parcela 3/3', `${newLine.ref}:f2`, 70],
+      // P31: one month apart from the line (05/11), not the first day of the invoice month
+      [2, '2026-12-05', 'Loja Nova - Parcela 2/3', `${newLine.ref}:f1`, 70],
+      [3, '2027-01-05', 'Loja Nova - Parcela 3/3', `${newLine.ref}:f2`, 70],
     ]);
 
     expect(tx('fut-a4')).toMatchObject({
