@@ -419,6 +419,19 @@ describe.skipIf(!adminUrl)('invoice payment, undo and delete on a real database'
       expect(await statement(cardId, '2026-11')).toMatchObject({ previousOpenAmount: 0 });
     });
 
+    it('a credit left over from closed invoices (one cent) lowers the first open invoice, as the bank does', async () => {
+      const { cardId } = await newCard('Cartao Centavo de Credito', [
+        { key: 'sep-50', amount: 50, date: utc(2026, 9, 10) },
+        { key: 'nov-100', amount: 100, date: utc(2026, 11, 10) },
+      ]);
+      await payExplicit(cardId, '2026-10', 50.01);
+
+      expect(await statement(cardId, '2026-10')).toMatchObject({ remainingToPay: 0, isPaid: true });
+      expect(await statement(cardId, '2026-12')).toMatchObject({ invoiceAmount: 10000, remainingToPay: 9999, isPaid: false });
+      expect(await sumRemaining(cardId)).toBe(await debt(cardId));
+      expect(await debt(cardId)).toBe(9999);
+    });
+
     it('a debt the card had before its first purchase stays as the previous open amount and is paid by paying more on the invoice', async () => {
       const card = await prisma.account.create({
         data: { householdId, name: 'Cartao Divida Inicial', type: 'CREDIT', closingDay: 5, dueDay: 12, creditLimit: 5000, totalLimit: 5000, availableLimit: 4000, balance: 1000, totalBalance: 1000, availableBalance: 1000 },
