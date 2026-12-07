@@ -6,6 +6,7 @@ import { readWorkbookSheets } from '../../shared/xlsx/workbook.js';
 import { fiiSuggestionsFromCvm, stockSuggestionsFromB3, suggestSector } from './sector-suggestions.js';
 import {
   lookupSectorSuggestion,
+  sectorSuggestionsStatus,
   refreshSectorSuggestions,
   startSectorSuggestions,
   SECTOR_SUGGESTIONS_CRON,
@@ -111,7 +112,7 @@ const fakeFetch = (opts: { cvmMissingYear?: number; cvm?: FailMode; b3Live?: Fai
     { name: 'inf_mensal_fii_ativo_passivo_2026.csv', data: Buffer.from(ATIVO, 'latin1') },
   ]);
   const liveXlsx = buildXlsx({ sheets: [{ name: 'Plan1', rows: B3_LIVE_ROWS }] });
-  const backupZip = buildZip([{ name: 'Relatorio_Geral.xlsx', data: buildXlsx({ sheets: [{ name: 'Plan1', rows: B3_ROWS }] }) }]);
+  const backupZip = buildZip([{ name: 'Relatório_Geral_05_09_2025 (português).xlsx', data: buildXlsx({ sheets: [{ name: 'Plan1', rows: B3_ROWS }] }) }]);
   const calls: string[] = [];
   const body = (b: Buffer) => ({ ok: true, status: 200, arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) });
   const answer = (mode: FailMode | undefined, good: Buffer) => {
@@ -156,8 +157,17 @@ const fakeDb = (rows: Row[] = []) => {
     findUnique: vi.fn(async ({ where }: { where: { kind_code: { kind: string; code: string } } }) =>
       state.rows.find((r) => r.kind === where.kind_code.kind && r.code === where.kind_code.code) ?? null),
   };
-  const db = { sectorSuggestion: table, $transaction: vi.fn(async (ops: Array<Promise<unknown>>) => Promise.all(ops)) };
-  return { db: db as never, state, table };
+  const runs: Array<Record<string, unknown>> = [];
+  const runTable = {
+    create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+      runs.push({ ...data, ranAt: new Date(Date.parse('2026-12-07T06:00:00Z') + runs.length) });
+      return data;
+    }),
+    findFirst: vi.fn(async ({ where }: { where: { kind: string; ok?: boolean } }) =>
+      [...runs].reverse().find((r) => r.kind === where.kind && (where.ok === undefined || r.ok === where.ok)) ?? null),
+  };
+  const db = { sectorSuggestion: table, sectorSuggestionRun: runTable, $transaction: vi.fn(async (ops: Array<Promise<unknown>>) => Promise.all(ops)) };
+  return { db: db as never, state, table, runs };
 };
 
 const OLD: Row[] = [
@@ -336,5 +346,64 @@ describe('the detail of a position carries the suggestion while it has no sector
     expect((await updatePosition(row(null) as never, { name: 'Fundo Exemplo' })).sectorSuggestion).toEqual({ sector: 'Recebíveis', source: 'CVM' });
     findUnique.mockResolvedValueOnce(row('Shoppings'));
     expect((await updatePosition(row('Shoppings') as never, { name: 'Fundo Exemplo' })).sectorSuggestion).toBeNull();
+  });
+});
+
+describe('the history of each refresh: where every kind came from, and how much to trust it', () => {
+  it('each kind writes one run: its source, whether it was the backup, the date of the data and the rows', async () => {
+    const { db, runs } = fakeDb(OLD);
+    await refreshSectorSuggestions({ fetch: fakeFetch().fetch, db, today: () => '2026-12-07' });
+    expect(runs).toEqual([
+      expect.objectContaining({ kind: 'FII', ok: true, source: 'CVM 2026', fallback: false, official: true, rows: 5, dataDate: new Date('2026-10-01T00:00:00Z') }),
+      expect.objectContaining({ kind: 'STOCK', ok: true, source: 'B3 (ao vivo)', fallback: false, official: false, rows: 5, dataDate: new Date('2026-12-07T00:00:00Z') }),
+    ]);
+  });
+
+  it('the backup file is marked as such, dated by the name of the sheet inside it, and warned about', async () => {
+    const { db, runs } = fakeDb(OLD);
+    const result = await refreshSectorSuggestions({ fetch: fakeFetch({ b3Live: 'http' }).fetch, db, today: () => '2026-12-07' });
+    expect(runs.find((r) => r.kind === 'STOCK')).toEqual(
+      expect.objectContaining({ ok: true, source: 'B3 (arquivo de reserva)', fallback: true, official: false, dataDate: new Date('2025-09-05T00:00:00Z') }),
+    );
+    expect(String(runs.find((r) => r.kind === 'STOCK')!.warnings)).toMatch(/ao vivo/);
+    expect(result.fallback).toBe(true);
+  });
+
+  it('a kind whose sources all failed writes a failed run, with the reasons, and its rows stay', async () => {
+    const { db, runs, state } = fakeDb(OLD);
+    await refreshSectorSuggestions({ fetch: fakeFetch({ cvm: 'http' }).fetch, db, today: () => '2026-12-07' });
+    expect(runs.find((r) => r.kind === 'FII')).toEqual(expect.objectContaining({ ok: false, source: null, rows: 0, fallback: false }));
+    expect(String(runs.find((r) => r.kind === 'FII')!.warnings)).toMatch(/CVM/);
+    expect(kinds(state.rows, 'FII')).toEqual(['OLD011:Shoppings']);
+  });
+
+  it('the server log says loudly when the stocks came from the backup', async () => {
+    const log = vi.fn();
+    const refresh = vi.fn().mockResolvedValue({ ok: true, fii: 5, stocks: 4, fallback: true, sources: { fii: 'CVM 2026', stocks: 'B3 (arquivo de reserva)' }, warnings: ['B3 ao vivo: HTTP 503'] });
+    await startSectorSuggestions({ schedule: vi.fn(), refresh, log, db: fakeDb().db, now: () => Date.parse('2026-12-07T12:00:00Z') });
+    expect(log.mock.calls.flat().join('\n')).toMatch(/ATENÇÃO.*arquivo de reserva/);
+  });
+
+  it('the status tells, per kind, the rows, the last update and the last run (to check from outside)', async () => {
+    const { db } = fakeDb(OLD);
+    await refreshSectorSuggestions({ fetch: fakeFetch({ b3Live: 'throw' }).fetch, db, today: () => '2026-12-07' });
+    const status = await sectorSuggestionsStatus(db);
+    expect(status.FII).toEqual(expect.objectContaining({ rows: 5, lastRun: expect.objectContaining({ ok: true, source: 'CVM 2026', fallback: false }) }));
+    expect(status.STOCK).toEqual(expect.objectContaining({ rows: 4, lastRun: expect.objectContaining({ source: 'B3 (arquivo de reserva)', fallback: true }) }));
+    expect(status.STOCK.lastOk).toEqual(expect.objectContaining({ source: 'B3 (arquivo de reserva)' }));
+  });
+});
+
+describe('add_sector_suggestion_runs migration', () => {
+  const dir = new URL('../../../prisma/migrations/', import.meta.url);
+  const folders = readdirSync(dir).filter((d) => /^\d{14}_/.test(d)).sort();
+  const folder = folders.find((d) => d.endsWith('_add_sector_suggestion_runs'));
+
+  it('is additive, creates sector_suggestion_runs, and runs after sector_suggestions', () => {
+    expect(folder).toBeDefined();
+    const sql = readFileSync(new URL(`${folder}/migration.sql`, dir), 'utf8');
+    expect(sql).toMatch(/CREATE TABLE "sector_suggestion_runs"/);
+    expect(sql).not.toMatch(/\b(DROP|UPDATE|DELETE|RENAME)\b/i);
+    expect(folder! > folders.find((d) => d.endsWith('_add_sector_suggestions'))!).toBe(true);
   });
 });
