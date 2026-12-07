@@ -139,4 +139,16 @@ describe('planContribution: the assets of a type, by the rating and in whole quo
     });
     expect(byClass(r).FIXED_INCOME!).toMatchObject({ buyCents: 50_000, byRating: false, assets: [] });
   });
+
+  it('an asset whose rating still misses answers says how many (carteira L16c)', () => {
+    const r = funds([
+      { positionId: 'a', ticker: 'TEST11', name: 'Teste', rating: 7, priceCents: 5_000, pendingAnswers: 3 },
+      { positionId: 'b', ticker: 'MOCK11', name: 'Mock', rating: 8, priceCents: 5_000 },
+    ]);
+    const f = byClass(r).REAL_ESTATE_FUND!;
+    expect(f.assets.map((a) => [a.ticker, a.pendingAnswers])).toEqual([
+      ['MOCK11', 0],
+      ['TEST11', 3],
+    ]);
+  });
 });

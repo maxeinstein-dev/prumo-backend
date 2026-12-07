@@ -37,7 +37,8 @@ export async function loadContribution(opts: { householdId: string; ownerUserId:
         positionId: p.id,
         ticker: p.ticker,
         name: p.name,
-        rating: ratings.get(p.id) ?? null,
+        rating: ratings.get(p.id)?.rating ?? null,
+        pendingAnswers: ratings.get(p.id)?.pending ?? 0,
         priceCents: p.lastQuote ? Math.round(p.lastQuote.price * 100) : null,
       })),
     };

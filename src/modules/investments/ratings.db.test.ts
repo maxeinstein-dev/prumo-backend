@@ -86,7 +86,11 @@ describe.skipIf(!adminUrl)('ratings and registered contributions (carteira L16b)
     const answered = await ratings.savePositionRating(position, userId, {
       answers: saved.questions.map((q, i) => ({ questionId: q.id, yes: i < 5 })),
     });
-    expect(answered).toMatchObject({ typed: 2, rating: 8, yesCount: 5, questionsCount: 6 });
+    expect(answered).toMatchObject({ typed: 2, rating: 8, yesCount: 5, questionsCount: 6, pending: 0 });
+    // One answer removed: the rating counts it as "no" and says one answer is missing.
+    const missing = await ratings.savePositionRating(position, userId, { answers: [{ questionId: saved.questions[0]!.id, yes: null }] });
+    expect(missing).toMatchObject({ rating: 7, pending: 1 });
+    await ratings.savePositionRating(position, userId, { answers: [{ questionId: saved.questions[0]!.id, yes: true }] });
 
     // Remove the last question (the "no"): 5 of 5 = 10. Its answer goes away with it.
     const kept = saved.questions.slice(0, 5).map((q) => ({ id: q.id, text: q.text }));
@@ -99,8 +103,9 @@ describe.skipIf(!adminUrl)('ratings and registered contributions (carteira L16b)
       { id: fundA, assetClass: 'REAL_ESTATE_FUND' },
       { id: fundB, assetClass: 'REAL_ESTATE_FUND' },
     ]);
-    expect(map.get(fundA)).toBe(10);
-    expect(map.get(fundB)).toBeNull();
+    expect(map.get(fundA)).toEqual({ rating: 10, pending: 0 });
+    // MOCK11 has no rating and answered nothing: every question of the type is still to answer.
+    expect(map.get(fundB)).toEqual({ rating: null, pending: 5 });
 
     // No question left: the typed rating is back.
     await ratings.replaceRatingQuestions(householdId, userId, 'REAL_ESTATE_FUND', []);
