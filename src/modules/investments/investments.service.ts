@@ -15,6 +15,7 @@ import {
 import { assertAssetClassFitsKind, effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
 import { loadMarketData, valuePosition, type MarketData } from './investments.valuation.js';
 import type { CreateMovementInput, CreatePositionInput, UpdatePositionInput } from './investments.schema.js';
+import { lookupSectorSuggestion } from './sector-suggestions.loader.js';
 
 /**
  * Investment positions inside an INVESTMENT account (P21 L1).
@@ -185,6 +186,8 @@ async function detail(db: Db | typeof prisma, positionId: string, withValue = fa
   return {
     ...(withValue ? valuedView(p, movements, await loadMarketData([p], asOf), asOf).view : positionView(p, movements)),
     movements: ordered.map((o) => movementView(movements.find((m) => m.id === o.id)!)),
+    // Carteira L17b: while the asset has no sector, the one public data suggests (the user confirms it).
+    sectorSuggestion: p.sector ? null : await lookupSectorSuggestion({ ticker: p.ticker, assetClass: effectiveAssetClass(p.kind, p.assetClass) }),
   };
 }
 

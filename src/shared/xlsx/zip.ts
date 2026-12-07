@@ -41,6 +41,8 @@ interface ZipEntry {
 export interface ZipArchive {
   /** Inflates one entry, charging the budget. Names are matched case-insensitively, ignoring a leading "/". Null when absent. */
   read(name: string): Buffer | null;
+  /** The names of the files in the archive (folders left out), as written. */
+  names(): string[];
 }
 
 /** The upload is not a zip archive at all (or not an .xlsx one). */
@@ -110,6 +112,7 @@ export function openZip(buffer: Buffer, limits: ZipLimits): ZipArchive {
   if (directoryOffset + directorySize > end) throw unreadableWorkbook();
 
   const entries = new Map<string, ZipEntry>();
+  const names: string[] = [];
   let declaredBytes = 0;
   let pointer = directoryOffset;
   for (let index = 0; index < totalEntries; index++) {
@@ -139,6 +142,7 @@ export function openZip(buffer: Buffer, limits: ZipLimits): ZipArchive {
     const key = entryKey(name);
     if (!name.endsWith('/') && !entries.has(key)) {
       entries.set(key, { flags, method, compressedSize, localHeaderOffset });
+      names.push(name);
     }
     pointer = next;
   }
@@ -146,6 +150,7 @@ export function openZip(buffer: Buffer, limits: ZipLimits): ZipArchive {
   let remainingBytes = limits.maxUncompressedBytes;
 
   return {
+    names: () => [...names],
     read(name: string): Buffer | null {
       const entry = entries.get(entryKey(name));
       if (!entry) return null;

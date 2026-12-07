@@ -1365,6 +1365,19 @@ enum InvestmentTaxRule {
   STOCK_SALE
 }
 
+// Carteira L17b: the sector suggested for an asset from public data, replaced whole by the weekly job of the server
+// (sector-suggestions.loader.ts). FII: ticker (informe mensal of the CVM); STOCK: the 4 letters of the issuer (B3).
+// Reference data, not of any household: the screen only suggests, the user confirms.
+model SectorSuggestion {
+  kind      String   @db.VarChar(8) // FII or STOCK
+  code      String   @db.VarChar(12)
+  sector    String   @db.VarChar(40)
+  updatedAt DateTime @default(now()) @map("updated_at")
+
+  @@id([kind, code])
+  @@map("sector_suggestions")
+}
+
 // The allocation plan of one person of a household (carteira L4): the share of the portfolio wanted in each asset class,
 // adding up to 100 (checked by the service). OTHER is never planned. A plan, not a recommendation.
 model AllocationTarget {
