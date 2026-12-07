@@ -41,7 +41,7 @@ export interface PositionTax {
   /** Days of the application when there is only one; null otherwise. */
   days: number | null;
   exempt: boolean;
-  /** When the single application moves to the next bracket, and its rate (by the table of today). */
+  /** When the single application moves to the next bracket, and its rate (by the table of today); null when the title matures first. */
   nextRate: { date: string; ratePct: number } | null;
 }
 
@@ -138,7 +138,7 @@ const pctOf = (cents: number, pct: number): number => Math.round((cents * pct) /
  * rate of its own days. Null when the table has no row in force for some application.
  */
 export function fixedIncomeTax(
-  input: { name: string; movements: readonly CalcMovement[]; valueCents: number; costCents: number },
+  input: { name: string; movements: readonly CalcMovement[]; valueCents: number; costCents: number; maturityDate?: string | null },
   rates: readonly TaxRate[],
   asOf: string,
 ): PositionTax | null {
@@ -166,7 +166,10 @@ export function fixedIncomeTax(
   const row = irRows[0]!;
   if (single && !exempt && row.maxDays !== null) {
     const next = rowOf(rates, 'IR_FIXED_INCOME', asOf, row.maxDays + 1, product);
-    if (next && next.ratePct !== row.ratePct) nextRate = { date: addDays(single.date, row.maxDays + 1), ratePct: next.ratePct };
+    const date = addDays(single.date, row.maxDays + 1);
+    // A title that matures before the bracket changes is redeemed at the rate of today: no next rate to show.
+    const before = !input.maturityDate || date < input.maturityDate;
+    if (next && next.ratePct !== row.ratePct && before) nextRate = { date, ratePct: next.ratePct };
   }
   return { estimatedCents: estimated, ratePct: sameRate ? row.ratePct : null, days: single ? single.days : null, exempt, nextRate };
 }

@@ -152,7 +152,7 @@ function figuresOf(parts: ReadonlyArray<{ valueCents: number; costCents: number;
  */
 function taxOf(p: PortfolioPositionInput, rates: readonly TaxRate[], asOf: string): PositionTax | null {
   if (p.closedAt !== null || p.kind !== 'FIXED_INCOME' || rates.length === 0) return null;
-  return fixedIncomeTax({ name: p.name, movements: p.movements, valueCents: p.valuation.valueCents, costCents: p.valuation.costCents }, rates, asOf);
+  return fixedIncomeTax({ name: p.name, movements: p.movements, valueCents: p.valuation.valueCents, costCents: p.valuation.costCents, maturityDate: p.maturityDate }, rates, asOf);
 }
 
 const part = (p: PortfolioPositionInput, tax: PositionTax | null = null) => ({
