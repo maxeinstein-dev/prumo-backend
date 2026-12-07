@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { ASSET_CLASSES } from './investments.asset-class.js';
+import { EVOLUTION_PERIODS } from './portfolio-evolution.js';
 
 const todayUtcDay = (): string => new Date().toISOString().slice(0, 10);
 
@@ -128,6 +129,16 @@ export const portfolioQuerySchema = z
     accountId: z.string().uuid().optional(),
     /** A member's user id, or 'all' for every account of the household. Left out: who is asking. */
     owner: z.union([z.string().uuid(), z.literal('all')]).optional(),
+  })
+  .strict();
+/** GET /investments/portfolio/evolution: the scope of the portfolio, plus the class shown and the period of the bars. */
+export const portfolioEvolutionQuerySchema = z
+  .object({
+    householdId: z.string().uuid().optional(),
+    accountId: z.string().uuid().optional(),
+    owner: z.union([z.string().uuid(), z.literal('all')]).optional(),
+    class: assetClassSchema.optional(),
+    period: z.enum(EVOLUTION_PERIODS).default('12m'),
   })
   .strict();
 export const listPositionsQuerySchema = z.object({
