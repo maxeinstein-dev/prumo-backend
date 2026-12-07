@@ -1361,6 +1361,7 @@ model InvestmentMovement {
   amount      Decimal                @db.Decimal(15, 2)
   notes       String?                @db.VarChar(255)
   sourceRef   String?                @map("source_ref") @db.VarChar(120) // stable id of a captured notification: dedup
+  outsideCash Boolean                @default(false) @map("outside_cash") // history settled outside the cash at the broker (carteira L10)
   createdAt   DateTime               @default(now()) @map("created_at")
 
   household Household         @relation(fields: [householdId], references: [id], onDelete: Cascade)
