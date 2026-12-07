@@ -237,10 +237,26 @@ async function allocateInvoicePayments(
     surplus.set(o, Math.max(0, p - amount) + Math.max(0, -(own.get(o) ?? 0)));
   }
   const allocated = new Map<number, number>();
+  // The surplus covers the earlier open invoices, oldest first; whatever no earlier invoice needs is a credit on the
+  // card (centavos of rounding, an overpayment) and lowers the next open invoices, oldest first, as the bank does.
+  const leftover = new Map<number, number>();
   for (const k of ordinals) {
     let left = surplus.get(k)!;
     for (const j of ordinals) {
       if (j >= k || left <= 0) break;
+      const open = remaining.get(j)!;
+      if (open <= 0) continue;
+      const take = Math.min(left, open);
+      remaining.set(j, open - take);
+      allocated.set(j, (allocated.get(j) ?? 0) + take);
+      left -= take;
+    }
+    leftover.set(k, left);
+  }
+  for (const k of ordinals) {
+    let left = leftover.get(k)!;
+    for (const j of ordinals) {
+      if (j <= k || left <= 0) continue;
       const open = remaining.get(j)!;
       if (open <= 0) continue;
       const take = Math.min(left, open);
