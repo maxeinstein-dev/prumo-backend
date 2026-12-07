@@ -36,6 +36,7 @@ export interface PositionRow extends ValuablePosition {
   accountId: string;
   assetClass: AssetClass | null;
   name: string;
+  sector?: string | null;
 }
 interface MovementRow {
   id: string;
@@ -179,6 +180,7 @@ export async function loadPortfolio(opts: PortfolioScope & { asOf?: string }): P
         rate: p.rate ? p.rate.toNumber() : null,
         maturityDate: p.maturityDate ? dayOf(p.maturityDate) : null,
         closedAt: p.closedAt ? dayOf(p.closedAt) : null,
+        sector: p.sector ?? null,
         quantity: figures.quantity,
         avgPrice: figures.avgPrice,
         movements: own,
