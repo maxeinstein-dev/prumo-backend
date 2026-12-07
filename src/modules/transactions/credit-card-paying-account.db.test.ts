@@ -154,7 +154,7 @@ describe.skipIf(!adminUrl)('card paying account, invoice in the cash flow and li
 
     it('with a paying account: one event per invoice, each with its own month and amount, same total', async () => {
       const card = await newCard('Cartao Duas Faturas', checkingId, purchases);
-      const events = (await flowLater(card)).days.flatMap((d) => d.events).filter((e) => e.source === 'invoice');
+      const events = (await flowLater(card)).days.flatMap((d) => d.events).filter((e) => e.source === 'invoice').sort((a, b) => String(a.invoiceMonth).localeCompare(String(b.invoiceMonth)));
       expect(events.map((e) => [e.invoiceMonth, e.amount, e.originalDate])).toEqual([
         ['2026-10', -484.9, '2026-10-12'],
         ['2026-11', -729.9, '2026-11-12'],

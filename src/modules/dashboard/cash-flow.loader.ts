@@ -53,19 +53,45 @@ export function invoiceOwnCents(data: InvoiceSnapshot): number {
  * - invoice after invoice the carry grows by the invoice's own amount (`invoiceOwnCents`);
  * - a paid invoice (paid by its own payments only, P30) owes nothing itself and generates no payment, but the debt of an
  *   earlier open invoice stays in the carry; a payment above its amount reduces the carry (it paid earlier debt down);
- * - invoices due before today are summed together and give at most ONE overdue payment, today, when the net is above one
- *   cent; a net credit (or a one-cent residue) is not a payment and moves on to the next invoice, reducing its payment;
+ * - invoices due before today are one overdue payment each (their own month and due day; the loader moves it to today);
+ *   a credit among them cancels the debt of the others, oldest first, and a credit nobody needs (or a one-cent residue) is
+ *   not a payment and moves on to the next invoice, reducing its payment;
  * - any other invoice settles on its own due date when the carry is above one cent, and the carry returns to zero; a
  *   credit left at the end of the walk pays nothing (it is not income).
  */
 export function settleInvoices(walk: ReadonlyArray<{ month: string; data: InvoiceSnapshot }>, today: string): InvoiceSettlement[] {
   const out: InvoiceSettlement[] = [];
   let carry = walk.length > 0 ? toCents(walk[0]!.data.outstandingFromPrevious) : 0;
-  let overdueLast: { month: string; dueDate: string | null } | null = null;
+  // Consecutive invoices already due: each is its own payment, but a credit among them (a refund, an overpayment) cancels
+  // the debt of the others first, oldest first, so no phantom payment is left
+  let group: Array<{ month: string; dueDate: string | null; cents: number }> = [];
 
-  const settle = (month: string, dueDate: string | null, certainty: 'confirmed' | 'estimated', overdue: boolean): void => {
+  const flushGroup = (): void => {
+    const items = group;
+    group = [];
+    for (let j = 0; j < items.length; j++) {
+      let credit = -items[j]!.cents;
+      if (credit <= 0) continue;
+      items[j]!.cents = 0;
+      const order = [...items.keys()].filter((i) => i < j).concat([...items.keys()].filter((i) => i > j));
+      for (const i of order) {
+        if (credit <= 0) break;
+        const open = items[i]!.cents;
+        if (open <= 0) continue;
+        const take = Math.min(credit, open);
+        items[i]!.cents = open - take;
+        credit -= take;
+      }
+      carry -= credit; // what no invoice of the group needed is a credit for the next ones
+    }
+    for (const item of items) {
+      if (item.cents > 1) out.push({ month: item.month, dueDate: item.dueDate, amountCents: item.cents, certainty: 'confirmed', overdue: true });
+    }
+  };
+
+  const settle = (month: string, dueDate: string | null, certainty: 'confirmed' | 'estimated'): void => {
     if (carry > 1) {
-      out.push({ month, dueDate, amountCents: carry, certainty, overdue });
+      out.push({ month, dueDate, amountCents: carry, certainty, overdue: false });
       carry = 0;
     } else if (carry >= 0) {
       carry = 0; // a one-cent residue is not a debt; a credit (below zero) stays for the next invoice
@@ -74,22 +100,22 @@ export function settleInvoices(walk: ReadonlyArray<{ month: string; data: Invoic
 
   for (const { month, data } of walk) {
     if (data.state === 'paid') {
-      carry += invoiceOwnCents(data); // about zero; below zero when it was paid above its amount
+      // about zero; below zero when it was paid above its amount (that credit cancels the debt of an overdue one)
+      if (group.length > 0) group.push({ month, dueDate: data.dueDate, cents: invoiceOwnCents(data) });
+      else carry += invoiceOwnCents(data);
       continue;
     }
     const overdue = data.dueDate !== null && data.dueDate < today;
-    if (!overdue && overdueLast) {
-      settle(overdueLast.month, overdueLast.dueDate, 'confirmed', true);
-      overdueLast = null;
-    }
-    carry += invoiceOwnCents(data);
+    if (!overdue && group.length > 0) flushGroup();
     if (overdue) {
-      overdueLast = { month, dueDate: data.dueDate };
+      group.push({ month, dueDate: data.dueDate, cents: carry + invoiceOwnCents(data) });
+      carry = 0;
       continue;
     }
-    settle(month, data.dueDate, data.state === 'open' ? 'estimated' : 'confirmed', false);
+    carry += invoiceOwnCents(data);
+    settle(month, data.dueDate, data.state === 'open' ? 'estimated' : 'confirmed');
   }
-  if (overdueLast) settle(overdueLast.month, overdueLast.dueDate, 'confirmed', true);
+  if (group.length > 0) flushGroup();
   return out;
 }
 
