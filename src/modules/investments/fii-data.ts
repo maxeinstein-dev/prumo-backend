@@ -334,3 +334,24 @@ export function resolveAnswer(input: { auto: AutoAnswer | null; manual: { yes: b
   }
   return manual ? { yes: manual.yes, origin: 'MANUAL' } : { yes: null, origin: null };
 }
+
+export interface AnsweredQuestion {
+  id: string;
+  /** The answer used: the data's, or the user's. */
+  yes: boolean | null;
+  origin: 'AUTO' | 'MANUAL' | null;
+  /** What the data says for a question with a rule (with why it is pending); null without a rule. */
+  auto: AutoAnswer | null;
+}
+
+/** The answers of one asset to the questions of its type: by rule where there is one, the user's otherwise. */
+export function answerQuestions(
+  questions: ReadonlyArray<{ id: string; rule: QuestionRule | null }>,
+  manual: ReadonlyMap<string, { yes: boolean; autoRef: string | null }>,
+  data: RuleData | null,
+): AnsweredQuestion[] {
+  return questions.map((q) => {
+    const auto = q.rule ? (data ? evaluateRule(q.rule, data) : pending('no_data')) : null;
+    return { id: q.id, ...resolveAnswer({ auto, manual: manual.get(q.id) ?? null }), auto };
+  });
+}

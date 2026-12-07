@@ -191,7 +191,18 @@ const cents = z.number().int().positive().lt(1e11);
 export const ratingQuestionsBodySchema = z
   .object({
     assetClass: plannableClass,
-    questions: z.array(z.object({ id: z.string().uuid().optional(), text: z.string().max(400) }).strict()).max(20),
+    questions: z
+      .array(
+        z
+          .object({
+            id: z.string().uuid().optional(),
+            text: z.string().max(400),
+            // Carteira L19: indicator, comparison and limit (checked in fii-data.ts); null = manual.
+            rule: z.object({ indicator: z.string().max(40), op: z.string().max(2), limit: z.number() }).strict().nullable().optional(),
+          })
+          .strict(),
+      )
+      .max(20),
   })
   .strict();
 
