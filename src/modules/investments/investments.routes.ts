@@ -11,6 +11,10 @@ import {
   allocationBodySchema,
   allocationQuerySchema,
   contributionQuerySchema,
+  positionRatingBodySchema,
+  positionRatingQuerySchema,
+  ratingQuestionsBodySchema,
+  registerContributionSchema,
   portfolioBenchmarksQuerySchema,
   portfolioEvolutionQuerySchema,
   portfolioIncomeQuerySchema,
@@ -27,6 +31,7 @@ import { loadPortfolioIncome } from './portfolio-income.loader.js';
 import { loadPortfolioBenchmarks } from './portfolio-benchmarks.loader.js';
 import { saveManualQuote } from './manual-quote.js';
 import { loadContribution } from './contribution.loader.js';
+import * as ratings from './ratings.service.js';
 
 const dataObject = {
   type: 'object',
@@ -144,6 +149,88 @@ export async function investmentRoutes(app: FastifyInstance) {
       throw new ForbiddenError("Only the owner of the household changes another member's plan");
     }
     return reply.send({ success: true, data: await replaceAllocation(householdId, ownerUserId, body.targets) });
+  });
+
+  /** Whose data a write is about: who asks, or another member only when who asks owns the household. */
+  const writableOwner = (membership: { userId: string; role: string }, owner: string | undefined): string => {
+    const ownerUserId = owner ?? membership.userId;
+    if (ownerUserId !== membership.userId && membership.role !== 'OWNER') throw new ForbiddenError("Only the owner of the household changes another member's data");
+    return ownerUserId;
+  };
+
+  /** GET /investments/rating-questions?householdId=&owner= (carteira L16b): the yes/no questions a person wrote, by type. */
+  app.get('/rating-questions', {
+    schema: { description: 'The yes/no questions a person wrote to rate their assets, by asset class', tags, security, response: { 200: dataObject } },
+  }, async (request, reply) => {
+    const query = allocationQuerySchema.parse(request.query ?? {});
+    const householdId = query.householdId ?? (await ensurePersonalHousehold(request));
+    const membership = await requireHouseholdMember(request, householdId);
+    return reply.send({ success: true, data: await ratings.getRatingQuestions(householdId, query.owner ?? membership.userId) });
+  });
+
+  /** PUT /investments/rating-questions?householdId=&owner= (EDITOR+): replaces the questions of one type. */
+  app.put('/rating-questions', {
+    schema: { description: 'Replace the yes/no questions of one asset class (EDITOR+; another member only by the owner of the household)', tags, security, response: { 200: dataObject } },
+  }, async (request, reply) => {
+    const query = allocationQuerySchema.parse(request.query ?? {});
+    const body = ratingQuestionsBodySchema.parse(request.body ?? {});
+    const householdId = query.householdId ?? (await ensurePersonalHousehold(request));
+    const membership = await requireEditor(request, householdId);
+    const ownerUserId = writableOwner(membership, query.owner);
+    return reply.send({ success: true, data: await ratings.replaceRatingQuestions(householdId, ownerUserId, body.assetClass, body.questions) });
+  });
+
+  /** GET /investments/positions/:positionId/rating?owner= : the typed rating, the answers to the questions of its type and the one used. */
+  app.get('/positions/:positionId/rating', {
+    schema: { description: 'The rating of an asset: typed, from the answers to the questions of its class, and the one used', tags, security, response: { 200: dataObject } },
+  }, async (request, reply) => {
+    const { positionId } = positionParamsSchema.parse(request.params);
+    const query = positionRatingQuerySchema.parse(request.query ?? {});
+    const position = await service.loadPosition(positionId);
+    const membership = await requireHouseholdMember(request, position.householdId);
+    return reply.send({ success: true, data: await ratings.getPositionRating(position, query.owner ?? membership.userId) });
+  });
+
+  /** PUT /investments/positions/:positionId/rating?owner= (EDITOR+): the typed rating and/or the answers. */
+  app.put('/positions/:positionId/rating', {
+    schema: { description: 'Save the rating of an asset (0 to 10) and/or its answers to the questions of its class (EDITOR+)', tags, security, response: { 200: dataObject } },
+  }, async (request, reply) => {
+    const { positionId } = positionParamsSchema.parse(request.params);
+    const query = positionRatingQuerySchema.parse(request.query ?? {});
+    const body = positionRatingBodySchema.parse(request.body ?? {});
+    const position = await service.loadPosition(positionId);
+    const membership = await requireEditor(request, position.householdId);
+    return reply.send({ success: true, data: await ratings.savePositionRating(position, writableOwner(membership, query.owner), body) });
+  });
+
+  /**
+   * POST /investments/allocation/contributions?householdId=&owner= (EDITOR+, carteira L16b): "Registrar compras". The
+   * purchases become BUY movements on the day (what the capture already brought is not created again) and the
+   * contribution goes to the history.
+   */
+  app.post('/allocation/contributions', {
+    schema: { description: 'Register the purchases of a contribution as BUY movements and keep the contribution in the history (EDITOR+)', tags, security, response: { 201: dataObject } },
+  }, async (request, reply) => {
+    const query = allocationQuerySchema.parse(request.query ?? {});
+    const body = registerContributionSchema.parse(request.body ?? {});
+    const householdId = query.householdId ?? (await ensurePersonalHousehold(request));
+    const membership = await requireEditor(request, householdId);
+    return reply.status(201).send({ success: true, data: await ratings.registerContribution(householdId, writableOwner(membership, query.owner), body) });
+  });
+
+  /** GET /investments/allocation/contributions?householdId=&owner= : the registered contributions, newest first. */
+  app.get('/allocation/contributions', {
+    schema: {
+      description: 'The registered contributions of a person (day, amount and split by class), newest first',
+      tags,
+      security,
+      response: { 200: { type: 'object', properties: { success: { type: 'boolean' }, data: { type: 'array', items: { type: 'object', additionalProperties: true } } } } },
+    },
+  }, async (request, reply) => {
+    const query = allocationQuerySchema.parse(request.query ?? {});
+    const householdId = query.householdId ?? (await ensurePersonalHousehold(request));
+    const membership = await requireHouseholdMember(request, householdId);
+    return reply.send({ success: true, data: await ratings.listContributions(householdId, query.owner ?? membership.userId) });
   });
 
   /** GET /investments/accounts/:accountId/positions?includeClosed=true */
