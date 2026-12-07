@@ -94,6 +94,34 @@ describe('figures of one position (the worked example of the spec)', () => {
   });
 });
 
+describe('funds without income (carteira L6, spec 4.10)', () => {
+  const fund = (id: string, opening: string, incomes: string[] = [], over: Partial<PortfolioPositionInput> = {}) =>
+    pos({ id, ticker: id.toUpperCase(), movements: [mv('OPENING', opening, 100000, 10), ...incomes.map((d) => mv('INCOME', d, 500))], ...over }, 100000, 100000);
+  const warn = (positions: PortfolioPositionInput[], asOf: string) =>
+    buildPortfolio({ asOf, cashCents: 0, positions }).incomeWarnings.map((w) => [w.positionId, w.lastIncomeDate, w.since]);
+
+  it('a fund held for more than 45 days with no income in the last 45 is listed, with its last income', () => {
+    // last income 2026-10-20: on 2026-12-05 it is 46 days old
+    expect(warn([fund('f1', '2026-06-01', ['2026-09-15', '2026-10-20'])], '2026-12-05')).toEqual([['f1', '2026-10-20', '2026-10-20']]);
+  });
+  it('45 days is still fine; the 46th day is not', () => {
+    expect(warn([fund('f1', '2026-06-01', ['2026-10-20'])], '2026-12-04')).toEqual([]);
+  });
+  it('a fund that never paid counts from its first movement, and a young one is left alone', () => {
+    expect(warn([fund('f1', '2026-10-20')], '2026-12-05')).toEqual([['f1', null, '2026-10-20']]);
+    expect(warn([fund('f2', '2026-10-21')], '2026-12-05')).toEqual([]);
+  });
+  it('an income today clears the warning', () => {
+    expect(warn([fund('f1', '2026-06-01', ['2026-12-05'])], '2026-12-05')).toEqual([]);
+  });
+  it('stocks, fixed income and closed positions are never listed', () => {
+    const stock = fund('s1', '2026-01-01', [], { assetClass: 'STOCK' });
+    const fixed = fund('r1', '2026-01-01', [], { assetClass: 'FIXED_INCOME', kind: 'FIXED_INCOME' });
+    const closed = fund('c1', '2026-01-01', [], { closedAt: '2026-03-01' });
+    expect(warn([stock, fixed, closed], '2026-12-05')).toEqual([]);
+  });
+});
+
 describe('the plan in the portfolio (carteira L4)', () => {
   // value 10.000,00: 7.000 in fixed income, 3.000 in real-estate funds
   const fixed = pos({ id: 'f', kind: 'FIXED_INCOME', assetClass: 'FIXED_INCOME', ticker: null, movements: [mv('OPENING', '2026-01-01', 700000)] }, 700000, 700000);

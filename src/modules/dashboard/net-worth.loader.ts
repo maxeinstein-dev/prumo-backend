@@ -5,6 +5,7 @@ import { dayString } from '../recurring-transactions/recurring-dates.js';
 import { buildFgtsForecast } from '../payroll/payroll-events.js';
 import { employmentInclude, toEmploymentData } from '../payroll/payroll.links.js';
 import { utcToday } from '../transactions/transactions.service.js';
+import { listPositions, loadAccount } from '../investments/investments.service.js';
 import {
   buildNetWorth,
   lastDayOfMonth,
@@ -86,8 +87,26 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
   const valuationRows = invest.length
     ? await prisma.accountValuation.findMany({ where: { accountId: { in: invest.map((a) => a.id) } }, orderBy: { date: 'asc' } })
     : [];
-  const valuationsOf = (id: string): Effect[] =>
-    valuationRows.filter((v) => v.accountId === id).map((v) => ({ date: dayString(v.date), cents: cents(v.amount) }));
+  // P29 L6: the daily picture of an account with positions is recorded once a day (refreshInvestments). Until it is, the
+  // value of today is the one of the positions, read live with the same function; nothing is written here.
+  const holders = invest.length
+    ? ((await prisma.investmentPosition.findMany({
+        where: { accountId: { in: invest.map((a) => a.id) } },
+        select: { accountId: true },
+        distinct: ['accountId'],
+      })) as Array<{ accountId: string }>)
+    : [];
+  const live = new Map<string, number>();
+  for (const { accountId } of holders) {
+    if (valuationRows.some((v) => v.accountId === accountId && dayString(v.date) === today)) continue;
+    const { summary } = await listPositions(await loadAccount(accountId), { asOf: today });
+    live.set(accountId, Math.round(summary.totalValue * 100));
+  }
+  const valuationsOf = (id: string): Effect[] => {
+    const stored = valuationRows.filter((v) => v.accountId === id).map((v) => ({ date: dayString(v.date), cents: cents(v.amount) }));
+    const now = live.get(id);
+    return now === undefined ? stored : [...stored, { date: today, cents: now }];
+  };
 
   // Entries that moved the balances after the first month end; investments also need what came after their old values.
   const earliestValuation = valuationRows[0] ? dayString(valuationRows[0].date) : lastDayOfMonth(first);

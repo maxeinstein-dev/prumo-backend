@@ -228,7 +228,35 @@ export function buildPortfolio(input: {
       hasNoQuote: open.some((p) => p.valuation.noQuote),
     },
     groups,
+    /** Funds with no income for more than INCOME_SILENCE_DAYS (spec 4.10). */
+    incomeWarnings: incomeWarnings(input.positions, asOf),
   };
 }
 
 export type Portfolio = ReturnType<typeof buildPortfolio>;
+
+/** A fund that pays every month and has paid nothing for longer than this is listed (spec 4.10). */
+export const INCOME_SILENCE_DAYS = 45;
+
+const dayMs = (day: string): number => Date.parse(`${day}T00:00:00Z`);
+
+/**
+ * Real-estate funds held with no income lately: the income the capture of the broker may have missed. Counts from the
+ * last income, or from the first movement of a fund that never paid. Stocks and fixed income do not pay every month and
+ * are never listed.
+ */
+export function incomeWarnings(positions: readonly PortfolioPositionInput[], asOf: string) {
+  const out: Array<{ positionId: string; ticker: string | null; name: string; lastIncomeDate: string | null; since: string; days: number }> = [];
+  for (const p of positions) {
+    if (p.closedAt !== null || p.assetClass !== 'REAL_ESTATE_FUND') continue;
+    const upTo = p.movements.filter((m) => m.date <= asOf);
+    if (upTo.length === 0) continue;
+    const first = upTo.reduce((min, m) => (m.date < min ? m.date : min), upTo[0]!.date);
+    const incomes = upTo.filter((m) => m.type === 'INCOME').map((m) => m.date).sort();
+    const lastIncomeDate = incomes.at(-1) ?? null;
+    const since = lastIncomeDate ?? first;
+    const days = Math.round((dayMs(asOf) - dayMs(since)) / 86_400_000);
+    if (days > INCOME_SILENCE_DAYS) out.push({ positionId: p.id, ticker: p.ticker, name: p.name, lastIncomeDate, since, days });
+  }
+  return out;
+}
