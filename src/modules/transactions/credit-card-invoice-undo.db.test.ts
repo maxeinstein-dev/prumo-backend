@@ -1,0 +1,254 @@
+import { execSync } from 'node:child_process';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import pg from 'pg';
+
+/**
+ * P30 L1: paying, undoing and deleting invoice payments against a real PostgreSQL (invented data).
+ *
+ * Opt-in like the other *.db.test.ts: TEST_DATABASE_ADMIN_URL must point at a throwaway server. The suite creates a
+ * scratch database, applies the migrations, runs and drops it.
+ *
+ * Card closes on the 5th: the invoice "2026-10" is 5 Sep..4 Oct, "2026-09" is 5 Aug..4 Sep, "2026-11" is 5 Oct..4 Nov.
+ */
+const adminUrl = process.env.TEST_DATABASE_ADMIN_URL;
+if (process.env.CI && !adminUrl) throw new Error('TEST_DATABASE_ADMIN_URL is required in CI (see .github/workflows/ci.yml)');
+
+vi.mock('../../shared/db/prisma.js', async () => {
+  const { PrismaClient } = await import('../../generated/prisma/client.js');
+  const { PrismaPg } = await import('@prisma/adapter-pg');
+  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+  return { prisma: new PrismaClient({ adapter: new PrismaPg(pool) }), testPool: pool };
+});
+
+describe.skipIf(!adminUrl)('invoice payment, undo and delete on a real database', () => {
+  const scratch = `recta_test_invoiceundo_${Date.now()}`;
+  const admin = new pg.Client({ connectionString: adminUrl });
+
+  let prisma: typeof import('../../shared/db/prisma.js').prisma;
+  let pool: pg.Pool;
+  let tx: typeof import('./transactions.service.js');
+  let householdId: string;
+  let sourceId: string;
+
+  const utc = (y: number, m: number, d: number) => new Date(Date.UTC(y, m - 1, d));
+  const cents = (value: unknown) => Math.round(Number(value) * 100);
+
+  /** A card with a 5.000,00 limit and its purchases, made through the service like the app does. */
+  async function newCard(name: string, purchases: Array<{ key: string; amount: number; date: Date; paid?: boolean }>) {
+    const card = await prisma.account.create({
+      data: { householdId, name, type: 'CREDIT', closingDay: 5, dueDay: 12, creditLimit: 5000, totalLimit: 5000, availableLimit: 5000 },
+    });
+    const ids: Record<string, string> = {};
+    for (const p of purchases) {
+      const row = await tx.createTransaction({
+        householdId,
+        accountId: card.id,
+        type: 'EXPENSE',
+        categoryName: 'GROCERIES',
+        amount: p.amount,
+        description: p.key,
+        date: p.date,
+        paid: p.paid ?? true,
+        isSplit: false,
+      } as never);
+      ids[p.key] = row.id;
+    }
+    return { cardId: card.id, ids };
+  }
+
+  async function snapshot(cardId: string) {
+    const [card, source, purchases] = await Promise.all([
+      prisma.account.findUniqueOrThrow({ where: { id: cardId } }),
+      prisma.account.findUniqueOrThrow({ where: { id: sourceId } }),
+      prisma.transaction.findMany({ where: { accountId: cardId, attachmentUrl: null }, orderBy: { description: 'asc' } }),
+    ]);
+    return {
+      card: { balance: cents(card.balance), total: cents(card.totalBalance), available: cents(card.availableBalance), limit: cents(card.availableLimit) },
+      source: { balance: cents(source.balance), total: cents(source.totalBalance), available: cents(source.availableBalance) },
+      paid: Object.fromEntries(purchases.map((p) => [p.description, p.paid])),
+    };
+  }
+
+  async function remaining(cardId: string, month: string) {
+    const invoice = await import('./credit-card-invoice.service.js');
+    const result = await invoice.calculateCreditCardInvoice(cardId, month, householdId);
+    return { total: cents(result.data.total), isPaid: result.data.isPaid, payments: result.data.paymentTransactions.length };
+  }
+
+  async function pay(cardId: string, month: string, amount: number, day: number) {
+    const invoice = await import('./credit-card-invoice.service.js');
+    const result = await invoice.payCreditCardInvoice({ accountId: cardId, householdId, sourceAccountId: sourceId, month, amount, paymentDate: utc(2026, 10, day) } as never);
+    return result.paymentTransaction.id;
+  }
+
+  beforeAll(async () => {
+    await admin.connect();
+    await admin.query(`CREATE DATABASE "${scratch}"`);
+    const scratchUrl = new URL(adminUrl!);
+    scratchUrl.pathname = `/${scratch}`;
+    execSync('npx prisma migrate deploy', { stdio: 'pipe', env: { ...process.env, DATABASE_URL: scratchUrl.toString() } });
+    process.env.DATABASE_URL = scratchUrl.toString();
+    const db = (await import('../../shared/db/prisma.js')) as unknown as { prisma: typeof prisma; testPool: pg.Pool };
+    prisma = db.prisma;
+    pool = db.testPool;
+    tx = await import('./transactions.service.js');
+    householdId = (await prisma.household.create({ data: { name: 'Test household' } })).id;
+    sourceId = (
+      await prisma.account.create({ data: { householdId, name: 'Conta Teste', type: 'CHECKING', balance: 10000, totalBalance: 10000, availableBalance: 10000 } })
+    ).id;
+  }, 120_000);
+
+  afterAll(async () => {
+    await prisma?.$disconnect();
+    await pool?.end();
+    await admin.query(`DROP DATABASE IF EXISTS "${scratch}"`).catch(() => undefined);
+    await admin.end().catch(() => undefined);
+  });
+
+  // Invoice 2026-10 = 1000,00 + 700,50 + 312,53 = 2013,03. 80,00 belongs to 2026-09 (already paid) and 150,00 to 2026-11.
+  const PURCHASES = [
+    { key: 'aug-80', amount: 80, date: utc(2026, 8, 20) },
+    { key: 'sep-1000', amount: 1000, date: utc(2026, 9, 10) },
+    { key: 'sep-700-50', amount: 700.5, date: utc(2026, 9, 20) },
+    { key: 'oct-312-53', amount: 312.53, date: utc(2026, 10, 1) },
+    { key: 'oct-150', amount: 150, date: utc(2026, 10, 10) },
+  ];
+
+  async function twoPaymentsScenario(name: string) {
+    const { cardId } = await newCard(name, PURCHASES);
+    await pay(cardId, '2026-09', 80, 6); // the previous invoice, paid in full
+    const before = await snapshot(cardId);
+    const first = await pay(cardId, '2026-10', 300, 10);
+    const afterFirst = await snapshot(cardId);
+    const second = await pay(cardId, '2026-10', 1713.03, 11);
+    const afterSecond = await snapshot(cardId);
+    return { cardId, before, afterFirst, afterSecond, first, second };
+  }
+
+  it('undoing the second of two payments returns exactly that amount to the account, the card and the limit', async () => {
+    const s = await twoPaymentsScenario('Cartao Dois Pagamentos');
+    expect(await remaining(s.cardId, '2026-10')).toMatchObject({ total: 0, isPaid: true, payments: 2 });
+    const invoice = await import('./credit-card-invoice.service.js');
+
+    await invoice.undoCreditCardPayment({ accountId: s.cardId, transactionId: s.second }, householdId);
+
+    expect(await snapshot(s.cardId)).toEqual(s.afterFirst);
+    expect(await remaining(s.cardId, '2026-10')).toMatchObject({ total: 171303, isPaid: false, payments: 1 });
+  });
+
+  it('undoing both payments, one at a time, brings back the starting state to the cent', async () => {
+    const s = await twoPaymentsScenario('Cartao Desfaz Tudo');
+    const invoice = await import('./credit-card-invoice.service.js');
+
+    await invoice.undoCreditCardPayment({ accountId: s.cardId, transactionId: s.second }, householdId);
+    await invoice.undoCreditCardPayment({ accountId: s.cardId, transactionId: s.first }, householdId);
+
+    expect(await snapshot(s.cardId)).toEqual(s.before);
+    expect(await remaining(s.cardId, '2026-10')).toMatchObject({ total: 201303, isPaid: false, payments: 0 });
+  });
+
+  it('undoing the older of two payments leaves the newer one and its effect untouched', async () => {
+    const s = await twoPaymentsScenario('Cartao Desfaz o Primeiro');
+    const invoice = await import('./credit-card-invoice.service.js');
+
+    await invoice.undoCreditCardPayment({ accountId: s.cardId, transactionId: s.first }, householdId);
+
+    const after = await snapshot(s.cardId);
+    expect(after.card.balance).toBe(s.afterSecond.card.balance + 30000);
+    expect(after.source.balance).toBe(s.afterSecond.source.balance + 30000);
+    expect(after.paid).toEqual(s.before.paid);
+    expect(await remaining(s.cardId, '2026-10')).toMatchObject({ total: 30000, isPaid: false, payments: 1 });
+  });
+
+  it('a partial payment does not change the paid flag of any purchase', async () => {
+    const { cardId } = await newCard('Cartao Parcial', [
+      { key: 'in-1000', amount: 1000, date: utc(2026, 9, 10) },
+      { key: 'in-500-pending', amount: 500, date: utc(2026, 9, 12), paid: false },
+      { key: 'next-150-pending', amount: 150, date: utc(2026, 10, 10), paid: false },
+    ]);
+    const before = await snapshot(cardId);
+
+    await pay(cardId, '2026-10', 300, 10);
+
+    expect((await snapshot(cardId)).paid).toEqual(before.paid);
+    expect(await remaining(cardId, '2026-10')).toMatchObject({ total: 120000, isPaid: false });
+  });
+
+  it('a payment that covers the invoice marks only its own pending purchases as paid, and the card balance keeps counting each purchase once', async () => {
+    const { cardId } = await newCard('Cartao Quitado', [
+      { key: 'in-1000', amount: 1000, date: utc(2026, 9, 10) },
+      { key: 'in-500-pending', amount: 500, date: utc(2026, 9, 12), paid: false },
+      { key: 'next-150-pending', amount: 150, date: utc(2026, 10, 10), paid: false },
+    ]);
+    await pay(cardId, '2026-10', 1500, 10);
+
+    const after = await snapshot(cardId);
+    expect(after.paid).toEqual({ 'in-1000': true, 'in-500-pending': true, 'next-150-pending': false });
+    // 1.000,00 purchase + 500,00 now counted - 1.500,00 paid = 0; the 150,00 still pending is counted by the limit only
+    expect(after.card.balance).toBe(0);
+    expect(after.card.limit).toBe(500000 - 15000);
+  });
+
+  it('deleting the payment row through the common delete has the same effect as undoing it', async () => {
+    const s = await twoPaymentsScenario('Cartao Excluir Pagamento');
+
+    await tx.deleteTransaction(s.second, householdId);
+    expect(await snapshot(s.cardId)).toEqual(s.afterFirst);
+
+    await tx.deleteTransaction(s.first, householdId);
+    expect(await snapshot(s.cardId)).toEqual(s.before);
+    expect(await remaining(s.cardId, '2026-10')).toMatchObject({ total: 201303, isPaid: false, payments: 0 });
+  });
+
+  it('the batch delete of payment rows also gives the money back to the card', async () => {
+    const s = await twoPaymentsScenario('Cartao Exclusao em Lote');
+
+    await tx.batchDeleteTransactions({ householdId, transactionIds: [s.first, s.second] } as never);
+
+    expect(await snapshot(s.cardId)).toEqual(s.before);
+  });
+
+  it('after any sequence of pay, undo and delete, the card balance is purchases minus the payments that remain', async () => {
+    const { cardId } = await newCard('Cartao Invariante', PURCHASES);
+    const invoice = await import('./credit-card-invoice.service.js');
+    const purchasesCents = PURCHASES.reduce((sum, p) => sum + cents(p.amount), 0);
+    const paymentsLeft = async () =>
+      (await prisma.transaction.findMany({ where: { invoicePaymentAccountId: cardId } })).reduce((sum, t) => sum + cents(t.amount), 0);
+    const check = async () => {
+      const card = await prisma.account.findUniqueOrThrow({ where: { id: cardId } });
+      expect(cents(card.balance)).toBe(purchasesCents - (await paymentsLeft()));
+      expect(cents(card.availableLimit)).toBe(Math.max(0, 500000 - Math.max(0, cents(card.balance))));
+    };
+
+    const a = await pay(cardId, '2026-09', 80, 6);
+    await check();
+    const b = await pay(cardId, '2026-10', 300, 10);
+    await check();
+    const c = await pay(cardId, '2026-10', 1713.03, 11);
+    await check();
+    await invoice.undoCreditCardPayment({ accountId: cardId, transactionId: b }, householdId);
+    await check();
+    await tx.deleteTransaction(c, householdId);
+    await check();
+    const d = await pay(cardId, '2026-10', 2013.03, 12);
+    await check();
+    await invoice.undoCreditCardPayment({ accountId: cardId, transactionId: a }, householdId);
+    await check();
+    await tx.deleteTransaction(d, householdId);
+    await check();
+  });
+
+  it('the invoice answer carries the invoice amount and what is left to pay, from the same function the payment uses', async () => {
+    const { cardId } = await newCard('Cartao Contrato', PURCHASES);
+    await pay(cardId, '2026-09', 80, 6);
+    await pay(cardId, '2026-10', 300, 10);
+    const invoice = await import('./credit-card-invoice.service.js');
+
+    const { data } = await invoice.calculateCreditCardInvoice(cardId, '2026-10', householdId);
+
+    expect(data).toMatchObject({ invoiceAmount: 2013.03, remainingToPay: 1713.03, currentPayments: 300 });
+    // paying with no amount takes exactly the "falta pagar"
+    const result = await invoice.payCreditCardInvoice({ accountId: cardId, householdId, sourceAccountId: sourceId, month: '2026-10', paymentDate: utc(2026, 10, 11) } as never);
+    expect(result.paymentTransaction.amount.toNumber()).toBe(data.remainingToPay);
+  });
+});
