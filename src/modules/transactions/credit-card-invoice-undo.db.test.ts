@@ -238,6 +238,99 @@ describe.skipIf(!adminUrl)('invoice payment, undo and delete on a real database'
     await check();
   });
 
+  describe('editing and creating payment rows', () => {
+    const edit = (id: string, input: Record<string, unknown>) => tx.updateTransaction(id, householdId, input as never);
+
+    it('editing the amount of a payment leaves the accounts, the card and the limit as if the new amount had been paid directly', async () => {
+      const { cardId } = await newCard('Cartao Edita Valor', PURCHASES);
+      await pay(cardId, '2026-09', 80, 6);
+      const before = await snapshot(cardId);
+      const id = await pay(cardId, '2026-10', 300, 10);
+
+      await edit(id, { amount: 350.25 });
+      const edited = await snapshot(cardId);
+      const editedRemaining = await remaining(cardId, '2026-10');
+
+      await tx.deleteTransaction(id, householdId);
+      expect(await snapshot(cardId)).toEqual(before);
+      await pay(cardId, '2026-10', 350.25, 10);
+      expect(edited).toEqual(await snapshot(cardId));
+      expect(editedRemaining).toEqual(await remaining(cardId, '2026-10'));
+      expect(editedRemaining.total).toBe(201303 - 35025);
+    });
+
+    it('editing the source account moves the money between the two accounts and leaves the card alone', async () => {
+      const { cardId } = await newCard('Cartao Edita Origem', PURCHASES);
+      const id = await pay(cardId, '2026-10', 300, 10);
+      const other = await prisma.account.create({
+        data: { householdId, name: 'Outra Conta', type: 'CHECKING', balance: 500, totalBalance: 500, availableBalance: 500 },
+      });
+      const cardBefore = await snapshot(cardId);
+
+      await edit(id, { accountId: other.id });
+
+      const after = await snapshot(cardId);
+      expect(after.card).toEqual(cardBefore.card);
+      expect(after.source.balance).toBe(cardBefore.source.balance + 30000);
+      const o = await prisma.account.findUniqueOrThrow({ where: { id: other.id } });
+      expect([cents(o.balance), cents(o.totalBalance), cents(o.availableBalance)]).toEqual([20000, 20000, 20000]);
+    });
+
+    it('editing only the date or the description moves no money', async () => {
+      const { cardId } = await newCard('Cartao Edita Data', PURCHASES);
+      const id = await pay(cardId, '2026-10', 300, 10);
+      const before = await snapshot(cardId);
+
+      await edit(id, { date: utc(2026, 10, 13), description: 'Pagamento ajustado' });
+
+      expect(await snapshot(cardId)).toEqual(before);
+      const row = await prisma.transaction.findUniqueOrThrow({ where: { id } });
+      expect([row.description, row.date.toISOString().slice(0, 10)]).toEqual(['Pagamento ajustado', '2026-10-13']);
+    });
+
+    it('an edit that makes the payments cover the invoice settles its pending purchases like paying it would', async () => {
+      const { cardId } = await newCard('Cartao Edita Quita', [
+        { key: 'in-1000', amount: 1000, date: utc(2026, 9, 10) },
+        { key: 'in-500-pending', amount: 500, date: utc(2026, 9, 12), paid: false },
+      ]);
+      const id = await pay(cardId, '2026-10', 300, 10);
+      expect((await snapshot(cardId)).paid['in-500-pending']).toBe(false);
+
+      await edit(id, { amount: 1500 });
+
+      const after = await snapshot(cardId);
+      expect(after.paid['in-500-pending']).toBe(true);
+      expect(after.card.balance).toBe(0);
+    });
+
+    it('refuses to turn a payment into something else, in Portuguese, and writes nothing', async () => {
+      const { cardId } = await newCard('Cartao Edita Recusa', PURCHASES);
+      const id = await pay(cardId, '2026-10', 300, 10);
+      const before = await snapshot(cardId);
+      const row = await prisma.transaction.findUniqueOrThrow({ where: { id } });
+
+      for (const input of [{ type: 'INCOME' }, { categoryName: 'GROCERIES' }, { attachmentUrl: null }, { attachmentUrl: 'https://exemplo.test/nota.pdf' }, { paid: false }]) {
+        await expect(edit(id, input), JSON.stringify(input)).rejects.toThrow(/desfa[cç]a o pagamento/i);
+      }
+      expect(await snapshot(cardId)).toEqual(before);
+      expect(await prisma.transaction.findUniqueOrThrow({ where: { id } })).toEqual(row);
+    });
+
+    it('refuses to create a payment row through the common create, and to turn a plain row into one', async () => {
+      const { cardId } = await newCard('Cartao Cria Recusa', PURCHASES);
+      const before = await snapshot(cardId);
+      const marker = `invoice_pay:${cardId}:2026-9`;
+
+      await expect(
+        tx.createTransaction({ householdId, accountId: sourceId, type: 'EXPENSE', categoryName: 'OTHER_EXPENSES', amount: 10, description: 'x', date: utc(2026, 10, 10), paid: true, isSplit: false, attachmentUrl: marker } as never),
+      ).rejects.toThrow(/rota de pagar fatura/i);
+
+      const plain = await tx.createTransaction({ householdId, accountId: sourceId, type: 'EXPENSE', categoryName: 'GROCERIES', amount: 10, description: 'plain', date: utc(2026, 10, 10), paid: true, isSplit: false } as never);
+      await expect(edit(plain.id, { attachmentUrl: marker })).rejects.toThrow(/rota de pagar fatura/i);
+      expect(await snapshot(cardId)).toEqual(before);
+    });
+  });
+
   it('the invoice answer carries the invoice amount and what is left to pay, from the same function the payment uses', async () => {
     const { cardId } = await newCard('Cartao Contrato', PURCHASES);
     await pay(cardId, '2026-09', 80, 6);
