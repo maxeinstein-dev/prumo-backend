@@ -167,6 +167,31 @@ describe.skipIf(!adminUrl)('card OFX installments on a real database', () => {
     expect((await cardState(card.id)).balance).toBe(10001);
   });
 
+  it('a sheet future named after the product is adopted by the bank line named after the shop (no word in common)', async () => {
+    const card = await newCard('Cartao Nome Do Produto');
+    // what the sheet import leaves behind: installment 5 of 10, named by the user, unpaid, charged on the invoice of the October statement (2026-11)
+    await prisma.transaction.create({
+      data: {
+        householdId,
+        accountId: card.id,
+        type: 'EXPENSE',
+        amount: 58.19,
+        description: 'Fone sem fio 5/10',
+        date: new Date('2026-11-05T12:00:00Z'),
+        sourceRef: 'maxfin:2026-09:credit:5:f1',
+        installmentId: 'maxfin:fone-sem-fio:10',
+        installmentNumber: 5,
+        totalInstallments: 10,
+      },
+    });
+    const { preview } = await importStatement(card, OCTOBER([{ fitid: 'fit-fone', date: '20261002', amount: '-58.19', memo: 'Loja Qualquer*Abc - Parcela 5/10' }]));
+    expect(preview.proposals.map((p) => p.kind)).toContain('consume-future');
+    expect(preview.proposals.map((p) => p.kind)).not.toContain('create');
+    const plan = await planOf(card.id);
+    expect(plan).toHaveLength(1);
+    expect(plan[0]).toMatchObject({ n: 5, of: 10, cents: 5819 });
+  });
+
   it('a first installment whose amount has no extra cents keeps every installment equal', async () => {
     const card = await newCard('Cartao Igual');
     await importStatement(card, SEPTEMBER([{ fitid: 'fit-e1', date: '20260915', amount: '-40.00', memo: 'Loja de Moveis - Parcela 1/5' }]));
