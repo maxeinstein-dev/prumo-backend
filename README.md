@@ -181,7 +181,7 @@ so the schema and endpoints stay in sync.
 Measured on the CI of `main` on 08/12/2026 (run 48087733601, commit `ed517ed`): **5,013 tests passed** in the step
 "Rodar testes" (`npx vitest run`, the `Tests` line of the summary). The next step, "Rodar testes com banco no fuso de Sao
 Paulo", runs the 87 database tests again in another time zone; they are the same tests and are not added to the count.
-With the app ([prumo-frontend](https://github.com/maxeinstein-dev/prumo-frontend), 2,313), Prumo has 7,326 automated tests.
+With the app ([prumo-frontend](https://github.com/maxeinstein-dev/prumo-frontend), 2,319), Prumo has 7,332 automated tests.
 
 ### Tests against a real PostgreSQL (opt-in)
 
