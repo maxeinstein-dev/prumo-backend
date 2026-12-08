@@ -20,6 +20,21 @@ const fcaZip = (year: number) =>
       data: Buffer.from([FCA_HEAD, `${A};${year}-01-01;1;1;EMPRESA TESTE;Ações Ordinárias;;;TEST3;;Bolsa;B3;B3;2010-01-01;;Novo Mercado;2010-01-04;`].join('\n'), 'latin1'),
     },
   ]);
+// The ITR of 2026: accumulated until September (90) and the same period of 2025 (80).
+const itrZip = (year: number) =>
+  buildZip([
+    {
+      name: `itr_cia_aberta_DRE_con_${year}.csv`,
+      data: Buffer.from(
+        [
+          DRE_HEAD,
+          `${A};${year}-09-30;1;EMPRESA;1;ITR;REAL;MIL;ÚLTIMO;${year}-01-01;${year}-09-30;3.11;Lucro/Prejuízo Consolidado do Período;90;S`,
+          `${A};${year}-09-30;1;EMPRESA;1;ITR;REAL;MIL;PENÚLTIMO;${year - 1}-01-01;${year - 1}-09-30;3.11;Lucro/Prejuízo Consolidado do Período;80;S`,
+        ].join('\n'),
+        'latin1',
+      ),
+    },
+  ]);
 const dfpZip = (year: number) =>
   buildZip([
     { name: `dfp_cia_aberta_DRE_con_${year}.csv`, data: Buffer.from([DRE_HEAD, dre(year, '3.11', 'Lucro/Prejuízo Consolidado do Período', 100 + year - 2020, year), dre(year - 1, '3.11', 'Lucro/Prejuízo Consolidado do Período', 100 + year - 1 - 2020, year)].join('\n'), 'latin1') },
@@ -47,6 +62,8 @@ const fakeFetch = (opts: { missing?: string[]; fail?: string[] } = {}) => {
     if (opts.missing?.some((m) => url.includes(m))) return { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) };
     const fca = /fca_cia_aberta_(\d{4})\.zip/.exec(url);
     if (fca) return body(fcaZip(Number(fca[1])));
+    const itr = /itr_cia_aberta_(\d{4})\.zip/.exec(url);
+    if (itr) return body(itrZip(Number(itr[1])));
     const dfp = /dfp_cia_aberta_(\d{4})\.zip/.exec(url);
     if (dfp) return body(dfpZip(Number(dfp[1])));
     const c = /COTAHIST_M(\d{2})(\d{4})\.ZIP/.exec(url);
@@ -57,8 +74,8 @@ const fakeFetch = (opts: { missing?: string[]; fail?: string[] } = {}) => {
 };
 
 const fakeDb = (companies: Array<Record<string, unknown>> = []) => {
-  const state = { companies: [...companies], years: [] as Array<Record<string, unknown>> };
-  const table = (key: 'companies' | 'years') => ({
+  const state = { companies: [...companies], years: [] as Array<Record<string, unknown>>, ttm: [] as Array<Record<string, unknown>> };
+  const table = (key: 'companies' | 'years' | 'ttm') => ({
     deleteMany: vi.fn(async () => {
       state[key] = [];
       return { count: 0 };
@@ -78,7 +95,8 @@ const fakeDb = (companies: Array<Record<string, unknown>> = []) => {
   });
   const stockCompany = table('companies');
   const stockYear = table('years');
-  const db: Record<string, unknown> = { stockCompany, stockYear };
+  const stockTtm = table('ttm');
+  const db: Record<string, unknown> = { stockCompany, stockYear, stockTtm };
   db.$transaction = vi.fn(async (fn: unknown) => {
     if (typeof fn !== 'function') throw new Error('expected an interactive transaction');
     return fn(db);
@@ -102,6 +120,7 @@ describe('refreshStockData', () => {
         expect.stringContaining('DFP/DADOS/dfp_cia_aberta_2022.zip'),
         expect.stringContaining('DFP/DADOS/dfp_cia_aberta_2021.zip'),
         expect.stringContaining('COTAHIST_M112026.ZIP'),
+        expect.stringContaining('ITR/DADOS/itr_cia_aberta_2026.zip'),
       ]),
     );
     expect(state.companies).toEqual([
@@ -116,6 +135,8 @@ describe('refreshStockData', () => {
       [2024, 104],
       [2025, 105],
     ]);
+    // L21b: twelve months up to September 2026 = 2025 (105) − Jan–Sep 2025 (80) + Jan–Sep 2026 (90).
+    expect(state.ttm).toEqual([expect.objectContaining({ cnpj: A, periodEnd: new Date('2026-09-30T00:00:00Z'), netIncome: 115 })]);
   });
 
   it('takes the liquidity already read by the FII job instead of downloading the COTAHIST again', async () => {

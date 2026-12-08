@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { answerQuestions, cotahistReader, validateRule } from './fii-data.js';
-import { companiesFromFca, dfpReader, evaluateStockRule, STOCK_INDICATORS, type StockCompany, type StockYear } from './stock-data.js';
+import { companiesFromFca, dfpReader, evaluateStockRule, itrReader, STOCK_INDICATORS, ttmOf, type StockCompany, type StockTtm, type StockYear } from './stock-data.js';
 
 /**
  * Carteira L21: the yes/no questions of stocks answered from public data: the annual statements of the CVM (DFP), the
@@ -215,10 +215,13 @@ describe('evaluateStockRule', () => {
     ...o,
   });
   const six = [2020, 2021, 2022, 2023, 2024, 2025].map((y) => year(y));
-  const data = (o: { years?: StockYear[]; company?: Partial<StockCompany> | null; quote?: { close: number; date: string } | null } = {}) => ({
+  /** The last twelve months up to the latest quarter (L21b): flows of 12 months, balance at the end of the quarter. */
+  const ttm: StockTtm = { cnpj: A, periodEnd: '2026-09-30', revenue: 1000, ebit: 200, netIncome: 150, equity: 1200, loans: 300, cash: 100, epsOn: 1.5, epsPn: null };
+  const data = (o: { years?: StockYear[]; ttm?: Partial<StockTtm> | null; company?: Partial<StockCompany> | null; quote?: { close: number; date: string } | null } = {}) => ({
     kind: 'stock' as const,
     company: o.company === null ? null : { ...company, ...o.company },
     years: o.years ?? six,
+    ttm: o.ttm === null ? null : { ...ttm, ...o.ttm },
     quote: o.quote === undefined ? { close: 18, date: '2026-12-04' } : o.quote,
     today: '2026-12-08',
   });
@@ -227,15 +230,15 @@ describe('evaluateStockRule', () => {
   it('lists the indicators of stocks', () => {
     expect(STOCK_INDICATORS).toEqual([
       'PROFIT_YEARS_5Y',
-      'ROE_LAST_YEAR',
-      'NET_DEBT_TO_EBIT',
+      'ROE_12M',
+      'NET_DEBT_TO_EBIT_12M',
       'DIVIDEND_YEARS_5Y',
       'REVENUE_GROWTH_5Y',
-      'NET_MARGIN',
+      'NET_MARGIN_12M',
       'NOVO_MERCADO',
       'STOCK_LIQUIDITY',
       'LISTED_YEARS',
-      'PE_WITH_PROFIT',
+      'PE_12M_WITH_PROFIT',
     ]);
   });
 
@@ -247,16 +250,17 @@ describe('evaluateStockRule', () => {
     expect(ev('PROFIT_YEARS_5Y', '>=', 5, data({ years: [] }))).toMatchObject({ yes: null, missing: 'no_data' });
   });
 
-  it('ROE: net income over equity at the end of the year', () => {
-    expect(ev('ROE_LAST_YEAR', '>', 10)).toMatchObject({ yes: true, value: 12.5, ref: '2025' });
-    expect(ev('ROE_LAST_YEAR', '>', 10, data({ years: [...six.slice(0, 5), year(2025, { equity: -5 })] }))).toMatchObject({ yes: null, missing: 'not_applicable' });
+  it('ROE de 12 meses: net income of the last twelve months over equity at the end of the latest quarter', () => {
+    expect(ev('ROE_12M', '>', 10)).toMatchObject({ yes: true, value: 12.5, ref: '2026-09-30' });
+    expect(ev('ROE_12M', '>', 10, data({ ttm: { equity: -5 } }))).toMatchObject({ yes: null, missing: 'not_applicable' });
+    expect(ev('ROE_12M', '>', 10, data({ ttm: null }))).toMatchObject({ yes: null, missing: 'no_data' });
   });
 
-  it('dívida líquida sobre EBIT: (loans − cash) ÷ EBIT; another layout or EBIT not positive is pending', () => {
-    expect(ev('NET_DEBT_TO_EBIT', '<', 2)).toMatchObject({ yes: true, value: 1, ref: '2025' });
-    expect(ev('NET_DEBT_TO_EBIT', '<', 2, data({ years: [...six.slice(0, 5), year(2025, { loans: 50 })] })).value).toBe(-0.25); // net cash
-    expect(ev('NET_DEBT_TO_EBIT', '<', 2, data({ years: [...six.slice(0, 5), year(2025, { loans: null, cash: null, ebit: null })] }))).toMatchObject({ yes: null, missing: 'not_applicable' });
-    expect(ev('NET_DEBT_TO_EBIT', '<', 2, data({ years: [...six.slice(0, 5), year(2025, { ebit: -3 })] }))).toMatchObject({ yes: null, missing: 'not_applicable' });
+  it('dívida líquida sobre o EBIT de 12 meses: (loans − cash) ÷ EBIT; another layout or EBIT not positive is pending', () => {
+    expect(ev('NET_DEBT_TO_EBIT_12M', '<', 2)).toMatchObject({ yes: true, value: 1, ref: '2026-09-30' });
+    expect(ev('NET_DEBT_TO_EBIT_12M', '<', 2, data({ ttm: { loans: 50 } })).value).toBe(-0.25); // net cash
+    expect(ev('NET_DEBT_TO_EBIT_12M', '<', 2, data({ ttm: { loans: null, cash: null, ebit: null } }))).toMatchObject({ yes: null, missing: 'not_applicable' });
+    expect(ev('NET_DEBT_TO_EBIT_12M', '<', 2, data({ ttm: { ebit: -3 } }))).toMatchObject({ yes: null, missing: 'not_applicable' });
   });
 
   it('dividendos ou JCP declarados em cada um dos 5 anos', () => {
@@ -274,8 +278,8 @@ describe('evaluateStockRule', () => {
     expect(ev('REVENUE_GROWTH_5Y', '>', 0, data({ years: six.map((y) => ({ ...y, revenue: null })) }))).toMatchObject({ yes: null, missing: 'not_applicable' });
   });
 
-  it('margem líquida do último ano', () => {
-    expect(ev('NET_MARGIN', '>', 10)).toMatchObject({ yes: true, value: 15 });
+  it('margem líquida de 12 meses', () => {
+    expect(ev('NET_MARGIN_12M', '>', 10)).toMatchObject({ yes: true, value: 15, ref: '2026-09-30' });
   });
 
   it('Novo Mercado, liquidez e anos de listagem come from the FCA and the B3', () => {
@@ -287,19 +291,68 @@ describe('evaluateStockRule', () => {
     expect(ev('LISTED_YEARS', '>', 10, data({ company: null }))).toMatchObject({ yes: null, missing: 'no_data' });
   });
 
-  it('P/L com lucro: the quote over the earnings per share of its class; a loss answers "no"', () => {
-    expect(ev('PE_WITH_PROFIT', '<', 15)).toEqual({ yes: true, value: 12, ref: '2025', missing: null });
-    expect(ev('PE_WITH_PROFIT', '<', 15, data({ years: [...six.slice(0, 5), year(2025, { epsOn: -0.2 })] }))).toEqual({ yes: false, value: null, ref: '2025', missing: null, basis: 'loss' });
-    expect(ev('PE_WITH_PROFIT', '<', 15, data({ company: { shareClass: 'UNIT' } }))).toMatchObject({ yes: null, missing: 'not_applicable' });
-    expect(ev('PE_WITH_PROFIT', '<', 15, data({ quote: null }))).toMatchObject({ yes: null, missing: 'no_quote' });
+  it('P/L de 12 meses com lucro: the quote over the earnings per share of 12 months of its class; a loss answers "no"', () => {
+    expect(ev('PE_12M_WITH_PROFIT', '<', 15)).toEqual({ yes: true, value: 12, ref: '2026-09-30', missing: null });
+    expect(ev('PE_12M_WITH_PROFIT', '<', 15, data({ ttm: { epsOn: -0.2 } }))).toEqual({ yes: false, value: null, ref: '2026-09-30', missing: null, basis: 'loss' });
+    expect(ev('PE_12M_WITH_PROFIT', '<', 15, data({ company: { shareClass: 'UNIT' } }))).toMatchObject({ yes: null, missing: 'not_applicable' });
+    expect(ev('PE_12M_WITH_PROFIT', '<', 15, data({ quote: null }))).toMatchObject({ yes: null, missing: 'no_quote' });
+  });
+});
+
+describe('itrReader and ttmOf: the last twelve months from the ITR (balance of the quarter) and the DFP', () => {
+  const ITR_HEAD = 'CNPJ_CIA;DT_REFER;VERSAO;DENOM_CIA;CD_CVM;GRUPO_DFP;MOEDA;ESCALA_MOEDA;ORDEM_EXERC;DT_INI_EXERC;DT_FIM_EXERC;CD_CONTA;DS_CONTA;VL_CONTA;ST_CONTA_FIXA';
+  const ITR_BP_HEAD = 'CNPJ_CIA;DT_REFER;VERSAO;DENOM_CIA;CD_CVM;GRUPO_DFP;MOEDA;ESCALA_MOEDA;ORDEM_EXERC;DT_FIM_EXERC;CD_CONTA;DS_CONTA;VL_CONTA;ST_CONTA_FIXA';
+  const flow = (refer: string, order: string, ini: string, fim: string, code: string, desc: string, value: number) =>
+    `${A};${refer};1;EMPRESA;1;ITR;REAL;MIL;${order};${ini};${fim};${code};${desc};${value};S`;
+  const bal = (refer: string, order: string, fim: string, code: string, desc: string, value: number) => `${A};${refer};1;EMPRESA;1;ITR;REAL;MIL;${order};${fim};${code};${desc};${value};S`;
+  const LUCRO = 'Lucro/Prejuízo Consolidado do Período';
+
+  const readQ3 = (o: { ini?: string; prev?: boolean } = {}) => {
+    const r = itrReader(new Set([A]));
+    r.file('DRE', true);
+    const lines = [
+      ITR_HEAD,
+      flow('2026-09-30', 'ÚLTIMO', o.ini ?? '2026-01-01', '2026-09-30', '3.11', LUCRO, 90), // accumulated of the year
+      flow('2026-09-30', 'ÚLTIMO', '2026-07-01', '2026-09-30', '3.11', LUCRO, 35), // the quarter alone: not used
+      flow('2026-09-30', 'ÚLTIMO', o.ini ?? '2026-01-01', '2026-09-30', '3.99.01.01', 'ON', 0.9),
+    ];
+    if (o.prev !== false) lines.push(flow('2026-09-30', 'PENÚLTIMO', '2025-01-01', '2025-09-30', '3.11', LUCRO, 80), flow('2026-09-30', 'PENÚLTIMO', '2025-01-01', '2025-09-30', '3.99.01.01', 'ON', 0.8));
+    for (const l of lines) r.line(l);
+    r.file('BPP', true);
+    for (const l of [ITR_BP_HEAD, bal('2026-09-30', 'ÚLTIMO', '2026-09-30', '2.03', 'Patrimônio Líquido Consolidado', 1300), bal('2026-09-30', 'PENÚLTIMO', '2025-12-31', '2.03', 'Patrimônio Líquido Consolidado', 1200)]) r.line(l);
+    return r.result();
+  };
+  const annual = (y: number, o: Partial<StockYear> = {}): StockYear => ({ cnpj: A, year: y, revenue: null, ebit: null, netIncome: 100, equity: 1200, loans: null, cash: null, dividends: 0, epsOn: 1, epsPn: null, ...o });
+
+  it('reads the accumulated of the year and of the year before, and the balance at the end of the quarter', () => {
+    const [q] = readQ3();
+    expect(q).toMatchObject({ cnpj: A, end: '2026-09-30', equity: 1300 });
+    expect(q!.flows['2026-01-01|2026-09-30']).toMatchObject({ netIncome: 90, epsOn: 0.9 });
+    expect(q!.flows['2025-01-01|2025-09-30']).toMatchObject({ netIncome: 80 });
+  });
+
+  it('twelve months = the year before − its accumulated until the quarter + the accumulated of this year', () => {
+    expect(ttmOf([annual(2025)], readQ3())).toEqual({ cnpj: A, periodEnd: '2026-09-30', revenue: null, ebit: null, netIncome: 110, equity: 1300, loans: null, cash: null, epsOn: 1.1, epsPn: null });
+  });
+
+  it('when the DFP is the newest, its year is the twelve months (balance of the year)', () => {
+    expect(ttmOf([annual(2025), annual(2026, { netIncome: 120, equity: 1400 })], readQ3())).toMatchObject({ periodEnd: '2026-12-31', netIncome: 120, equity: 1400 });
+    expect(ttmOf([annual(2025)], [])).toMatchObject({ periodEnd: '2025-12-31', netIncome: 100 });
+  });
+
+  it('pending (null) when the pieces do not close: no year before, no same quarter of the year before, or a fiscal year off January', () => {
+    expect(ttmOf([annual(2024)], readQ3())).toBeNull();
+    expect(ttmOf([annual(2025)], readQ3({ prev: false }))).toBeNull();
+    expect(ttmOf([annual(2025)], readQ3({ ini: '2026-04-01' }))).toBeNull();
+    expect(ttmOf([], [])).toBeNull();
   });
 });
 
 describe('rules by type of asset', () => {
   it('a stock question takes only indicators of stocks, a FII question only those of FIIs', () => {
-    expect(validateRule({ indicator: 'NET_MARGIN', op: '>', limit: 10 }, 'STOCK')).toEqual({ indicator: 'NET_MARGIN', op: '>', limit: 10 });
+    expect(validateRule({ indicator: 'NET_MARGIN_12M', op: '>', limit: 10 }, 'STOCK')).toEqual({ indicator: 'NET_MARGIN_12M', op: '>', limit: 10 });
     expect(() => validateRule({ indicator: 'NET_WORTH', op: '>', limit: 1 }, 'STOCK')).toThrow();
-    expect(() => validateRule({ indicator: 'NET_MARGIN', op: '>', limit: 1 }, 'REAL_ESTATE_FUND')).toThrow();
+    expect(() => validateRule({ indicator: 'NET_MARGIN_12M', op: '>', limit: 1 }, 'REAL_ESTATE_FUND')).toThrow();
   });
 
   it('answerQuestions answers a stock with its data', () => {
@@ -307,6 +360,7 @@ describe('rules by type of asset', () => {
       kind: 'stock' as const,
       company: null,
       years: [2021, 2022, 2023, 2024, 2025].map((y) => ({ cnpj: A, year: y, revenue: 1, ebit: 1, netIncome: 1, equity: 1, loans: 0, cash: 0, dividends: -1, epsOn: 1, epsPn: null })),
+      ttm: null,
       quote: null,
       today: '2026-12-08',
     };
