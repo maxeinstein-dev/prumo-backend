@@ -84,10 +84,13 @@ async function readMensal(fetchFn: FetchLike, year: number, given?: { year: numb
   };
 }
 
-async function readTrimestral(fetchFn: FetchLike, year: number): Promise<string> {
+/** The properties and (carteira L19b) the financial assets of the latest informe trimestral; a missing file of assets leaves it out. */
+async function readTrimestral(fetchFn: FetchLike, year: number): Promise<{ imovel: string; ativoTrimestral?: string }> {
   for (const y of [year, year - 1]) {
     const zip = await zipOf(fetchFn, trimestralUrl(y));
-    if (zip !== 404) return csvOf(zip, `inf_trimestral_fii_imovel_${y}.csv`);
+    if (zip === 404) continue;
+    const ativo = zip.read(`inf_trimestral_fii_ativo_${y}.csv`);
+    return { imovel: csvOf(zip, `inf_trimestral_fii_imovel_${y}.csv`), ativoTrimestral: ativo ? new TextDecoder('latin1').decode(ativo) : undefined };
   }
   throw new Error('no informe trimestral for this year or the one before');
 }
@@ -138,7 +141,7 @@ export async function refreshFiiData(
     return null;
   });
   if (!mensal) return { ok: false, funds: 0, months: 0, warnings };
-  const imovel = await readTrimestral(fetchFn, year).catch((e: unknown) => {
+  const trimestral = await readTrimestral(fetchFn, year).catch((e: unknown) => {
     warnings.push(`CVM trimestral: ${messageOf(e)}`);
     return undefined;
   });
@@ -149,7 +152,7 @@ export async function refreshFiiData(
 
   let data: { funds: FiiFund[]; months: FiiMonth[] };
   try {
-    data = fiiDataFromCvm({ ...mensal, imovel, cotahist });
+    data = fiiDataFromCvm({ ...mensal, ...trimestral, cotahist });
   } catch (e) {
     warnings.push(`reading: ${messageOf(e)}`);
     return { ok: false, funds: 0, months: 0, warnings };
@@ -159,7 +162,7 @@ export async function refreshFiiData(
     return { ok: false, funds: 0, months: 0, warnings };
   }
 
-  const funds = data.funds.map((f) => ({ ...f, startDate: asDate(f.startDate), quarterEnd: asDate(f.quarterEnd) }));
+  const funds = data.funds.map((f) => ({ ...f, startDate: asDate(f.startDate), quarterEnd: asDate(f.quarterEnd), assetQuarterEnd: asDate(f.assetQuarterEnd) }));
   try {
     // Interactive, so each piece is built only when it is sent (a list of queries would build them all at once).
     await db.$transaction(
@@ -242,6 +245,8 @@ export async function loadRuleData(tickers: readonly string[], db: Pick<typeof p
             topPropertyRevenuePct: n(f.topPropertyRevenuePct),
             liquidityMonth: (f.liquidityMonth as string | null) ?? null,
             avgDailyLiquidity: n(f.avgDailyLiquidity),
+            assetQuarterEnd: day(f.assetQuarterEnd),
+            topAssetPct: n(f.topAssetPct),
           }
         : null,
       months: (months as Array<Record<string, unknown>>)
@@ -254,6 +259,7 @@ export async function loadRuleData(tickers: readonly string[], db: Pick<typeof p
           navPerShare: n(m.navPerShare),
           dividendYield: n(m.dividendYield),
           equityReturn: n(m.equityReturn),
+          adminFee: n(m.adminFee),
         })),
       quote: q ? { close: Number(q.close), date: day(q.date)! } : null,
     });

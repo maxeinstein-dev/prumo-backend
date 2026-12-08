@@ -1409,6 +1409,9 @@ model FiiFund {
   topPropertyRevenuePct Decimal?  @map("top_property_revenue_pct") @db.Decimal(9, 4)
   liquidityMonth        String?   @map("liquidity_month") @db.VarChar(7)
   avgDailyLiquidity     Decimal?  @map("avg_daily_liquidity") @db.Decimal(20, 2)
+  // Carteira L19b: the largest asset in % of the sum of the assets of the latest informe trimestral.
+  assetQuarterEnd       DateTime? @map("asset_quarter_end") @db.Date
+  topAssetPct           Decimal?  @map("top_asset_pct") @db.Decimal(9, 4)
   updatedAt             DateTime  @default(now()) @map("updated_at")
 
   @@map("fii_funds")
@@ -1423,6 +1426,7 @@ model FiiMonthly {
   navPerShare   Decimal? @map("nav_per_share") @db.Decimal(20, 8)
   dividendYield Decimal? @map("dividend_yield") @db.Decimal(14, 10)
   equityReturn  Decimal? @map("equity_return") @db.Decimal(14, 10)
+  adminFee      Decimal? @map("admin_fee") @db.Decimal(14, 10)
   updatedAt     DateTime @default(now()) @map("updated_at")
 
   @@id([ticker, month])
