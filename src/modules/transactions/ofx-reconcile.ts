@@ -833,14 +833,15 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
   const futureCandidates = (state: LineState): RowState[] => {
     const inst = state.line.installment!;
     const ownPlan = `ofx:${fitidToken(state.line.fitid)}`;
-    // P31: N/M and the amount are not enough (another shop's 02/03 of the same value would take the future and its
-    // installmentId): the future must be of this purchase's own plan or share a significant word with the line.
-    return (futuresByKey.get(`${inst.number}/${inst.total}`) ?? []).filter(
-      (f) =>
-        !f.used &&
-        Math.abs(f.cents - state.cents) <= futureToleranceCents(f, inst.total) &&
-        (f.row.installmentId === ownPlan || sharedWordCount(state.words, f.words) > 0),
+    const pool = (futuresByKey.get(`${inst.number}/${inst.total}`) ?? []).filter(
+      (f) => !f.used && Math.abs(f.cents - state.cents) <= futureToleranceCents(f, inst.total),
     );
+    // P31: a sheet future carries the name the user gave the purchase and the bank memo carries the shop, so they rarely
+    // share a word: a lone candidate is adopted. Only when two or more candidates (same card, N/M, amount) compete does
+    // the future have to be of this purchase's own plan or share a significant word with the line; with none of those,
+    // nothing is adopted (the line is new) rather than silently taking another series' installment.
+    if (pool.length <= 1) return pool;
+    return pool.filter((f) => f.row.installmentId === ownPlan || sharedWordCount(state.words, f.words) > 0);
   };
   const installmentGroups = new Map<string, LineState[]>();
   for (const state of lines) {
