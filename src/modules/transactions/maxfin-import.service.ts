@@ -677,7 +677,7 @@ export async function previewFromGrid(params: PreviewFromGridParams): Promise<Ma
   if (mergedCount > 0) {
     const listed = protectedRows.slice(0, 8).join('; ') + (protectedRows.length > 8 ? '; …' : '');
     warnings.push(
-      `${mergedCount} linha(s) da planilha já foram conciliadas com o OFX (inclusive parcelas futuras que o OFX tornou reais), mescladas em outro lançamento ou removidas por uma importação/revisão de OFX e são tratadas como já importadas, mesmo que o valor da planilha tenha mudado: ${listed}. Para trocar uma delas, apague-a à mão no Recta e reimporte a planilha.`,
+      `${mergedCount} linha(s) da planilha já foram conciliadas com o OFX (inclusive parcelas futuras que o OFX tornou reais), mescladas em outro lançamento ou removidas por uma importação/revisão de OFX e são tratadas como já importadas, mesmo que o valor da planilha tenha mudado: ${listed}. Para trocar uma delas, apague-a à mão no Prumo e reimporte a planilha.`,
     );
   }
 

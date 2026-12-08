@@ -44,7 +44,7 @@ export async function registerApiDocs(app: FastifyInstance, options: ApiDocsOpti
     openapi: {
       openapi: '3.0.0',
       info: {
-        title: 'Recta API',
+        title: 'Prumo API',
         description: 'Personal finance backend with household collaboration support',
         version: '1.0.0',
       },

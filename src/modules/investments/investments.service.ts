@@ -24,7 +24,7 @@ import { lookupSectorSuggestion } from './sector-suggestions.loader.js';
  * transfer (already in the balance), a BUY consumes that balance only in the calculation below, and an INCOME is not
  * the revenue of the month. See investments.no-double-count.test.ts, which pins this in the source.
  *
- * Money is integer cents in every sum; the API speaks reais (numbers with at most two decimals), like the rest of Recta.
+ * Money is integer cents in every sum; the API speaks reais (numbers with at most two decimals), like the rest of Prumo.
  */
 
 type Db = Prisma.TransactionClient;

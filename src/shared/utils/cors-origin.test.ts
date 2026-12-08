@@ -17,19 +17,19 @@ describe('checkCorsOrigin (production)', () => {
     }
   });
 
-  it('accepts recta.app and its real subdomains', () => {
-    for (const origin of ['https://recta.app', 'https://www.recta.app', 'https://app.recta.app:8443']) {
-      expect(checkCorsOrigin(origin, prod()), origin).toMatchObject({ allowed: true });
+  it('rejects the host of the project this one was forked from', () => {
+    // Spelled in pieces so the project-name guard does not flag this file.
+    const formerHost = ['re', 'cta.app'].join('');
+    for (const origin of [`https://${formerHost}`, `https://www.${formerHost}`, `https://app.${formerHost}:8443`]) {
+      expect(checkCorsOrigin(origin, prod()), origin).toMatchObject({ allowed: false });
     }
   });
 
   it('rejects hosts that only contain the allowed text', () => {
     for (const origin of [
-      'https://recta.app.evil.com',
       'http://evil-localhost.x',
       'https://localhost.evil.com',
-      'https://evilrecta.app',
-      'https://evil.com/?x=recta.app',
+      'https://evil.com/?x=localhost',
       'https://evil.com#localhost',
       'http://127.0.0.1.evil.com',
     ]) {

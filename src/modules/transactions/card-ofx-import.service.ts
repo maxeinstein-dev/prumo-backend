@@ -318,7 +318,7 @@ interface CardContext {
   /** Payments recorded for the previous invoice, latest first. */
   recordedPayments: RecordedPayment[];
   /**
-   * The previous invoice is older than the first sheet month of the card and has no recorded payment: Recta holds
+   * The previous invoice is older than the first sheet month of the card and has no recorded payment: Prumo holds
    * none of its purchases, so a payment for it would be recorded against nothing.
    */
   paymentBeforeSheet: boolean;
@@ -896,7 +896,7 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
   }
   if (!account.closingDay) {
     warnings.push(
-      `O cartão "${account.name}" não tem dia de fechamento nem de vencimento configurado: no Recta as faturas seguem o mês calendário, e a data real de uma compra pode levá-la para outra fatura.`,
+      `O cartão "${account.name}" não tem dia de fechamento nem de vencimento configurado: no Prumo as faturas seguem o mês calendário, e a data real de uma compra pode levá-la para outra fatura.`,
     );
   }
 
@@ -924,7 +924,7 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
   if (result.payment && context.paymentBeforeSheet) {
     const { line } = result.payment;
     warnings.push(
-      `O pagamento de ${formatBRL(line.amount)} em ${formatDay(line.date)} quita a fatura de ${monthKey(addMonths(month, -1))}, anterior à planilha: o Recta não tem as compras dela, então o pagamento não será registrado.`,
+      `O pagamento de ${formatBRL(line.amount)} em ${formatDay(line.date)} quita a fatura de ${monthKey(addMonths(month, -1))}, anterior à planilha: o Prumo não tem as compras dela, então o pagamento não será registrado.`,
     );
   }
   if (result.mergeBudgetExhausted) {
@@ -984,7 +984,7 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
   if (held.length > 0) {
     warnings.push(
       `${held.length} lançamento(s) mudaram de valor, data ou descrição no OFX em relação ao que já foi importado e vieram desmarcados para não duplicar: ` +
-        `${held.map((p) => `${p.counterpart!.description} (${formatBRL(p.counterpart!.amount)} em ${formatDay(p.counterpart!.date)} no Recta; ${formatBRL(lineByRef.get(p.refs[0]!)!.amount)} em ${formatDay(lineByRef.get(p.refs[0]!)!.date)} no OFX)`).slice(0, 5).join('; ')}. ` +
+        `${held.map((p) => `${p.counterpart!.description} (${formatBRL(p.counterpart!.amount)} em ${formatDay(p.counterpart!.date)} no Prumo; ${formatBRL(lineByRef.get(p.refs[0]!)!.amount)} em ${formatDay(lineByRef.get(p.refs[0]!)!.date)} no OFX)`).slice(0, 5).join('; ')}. ` +
         'Corrija o lançamento existente à mão (ou apague-o) antes de marcar o novo.',
     );
   }
@@ -995,7 +995,7 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
     warnings.push(
       `${gone.length} lançamento(s) importado(s) de um OFX deste período não aparece(m) mais neste arquivo (saldo líquido ${formatBRL(sum)}): ` +
         `${gone.slice(0, 5).map((v) => `${v.row.description} (${formatBRL(v.row.amount)} em ${formatDay(v.row.date)})`).join('; ')}. ` +
-        'O Recta não apaga nada sozinho: se a compra foi cancelada, apague o lançamento.',
+        'O Prumo não apaga nada sozinho: se a compra foi cancelada, apague o lançamento.',
     );
   }
   const advanceProposals = result.proposals.filter((p) => p.kind === 'advance-payment');

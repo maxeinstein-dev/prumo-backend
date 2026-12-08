@@ -22,7 +22,7 @@ vi.mock('../../shared/db/prisma.js', async () => {
 });
 
 describe.skipIf(!adminUrl)('income check launches once (carteira L11), on a real database', () => {
-  const scratch = `recta_test_income_${Date.now()}`;
+  const scratch = `prumo_test_income_${Date.now()}`;
   const admin = new pg.Client({ connectionString: adminUrl });
   const TODAY = '2026-12-07';
   const bank: PluggyTransaction[] = [

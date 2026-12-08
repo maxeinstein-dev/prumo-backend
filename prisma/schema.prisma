@@ -1,4 +1,4 @@
-// Prisma schema for Recta - Personal Finance Backend
+// Prisma schema for Prumo - Personal Finance Backend
 // Designed for PostgreSQL with explicit authorization model
 
 generator client {
@@ -674,7 +674,7 @@ model TransactionSplit {
 }
 
 // ============================================================================
-// PEOPLE & SHARED EXPENSES (the other side of a split does not need a Recta account)
+// PEOPLE & SHARED EXPENSES (the other side of a split does not need a Prumo account)
 // ============================================================================
 
 enum ShareDirection {
@@ -691,7 +691,7 @@ model Person {
   id          String   @id @default(uuid()) @db.Uuid
   householdId String   @map("household_id") @db.Uuid
   name        String   @db.VarChar(100)
-  userId      String?  @map("user_id") @db.Uuid // Optional link to a Recta user
+  userId      String?  @map("user_id") @db.Uuid // Optional link to a Prumo user
   isActive    Boolean  @default(true) @map("is_active")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
@@ -980,7 +980,7 @@ model DeviceToken {
   @@map("device_tokens")
 }
 
-// Which Recta account receives each kind of capture of an app (e.g. Nubank card purchase -> Nubank card account).
+// Which Prumo account receives each kind of capture of an app (e.g. Nubank card purchase -> Nubank card account).
 model CaptureAccountRule {
   id          String   @id @default(uuid()) @db.Uuid
   householdId String   @map("household_id") @db.Uuid

@@ -1490,7 +1490,7 @@ describe('card OFX import: history before the first sheet month', () => {
     expect(createFor(preview, 'Banca Tardia')).toMatchObject({ defaultSelected: true, reason: null });
   });
 
-  it('does not propose paying the invoice before the sheet, which Recta has no purchases for', async () => {
+  it('does not propose paying the invoice before the sheet, which Prumo has no purchases for', async () => {
     const preview = await buildCardOfxPreview({ account: card, buffer: ofx(HISTORY, OPTIONS) });
 
     expect(preview.payment).toMatchObject({ invoiceMonthKey: '2025-12', recorded: null, proposal: 'ok' });
