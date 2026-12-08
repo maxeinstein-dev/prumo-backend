@@ -188,7 +188,7 @@ describe('recordAccountSnapshots (the daily picture in account_valuations)', () 
   it('only looks at active investment accounts that have a position', async () => {
     await recordAccountSnapshots('2026-11-09');
     const q = db.investmentPosition.findMany.mock.calls.find((c: unknown[]) => (c[0] as { distinct?: unknown }).distinct)![0];
-    expect(q.where).toEqual({ account: { isActive: true, type: 'INVESTMENT' } });
+    expect(q.where).toEqual({ account: { isActive: true, type: 'INVESTMENT' }, study: false });
     expect(q.distinct).toEqual(['accountId']);
   });
 

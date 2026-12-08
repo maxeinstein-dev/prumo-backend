@@ -3,11 +3,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./portfolio.loader.js', () => ({ loadPortfolio: vi.fn() }));
 vi.mock('../dashboard/home-summary.loader.js', () => ({ loadInvestmentsBudgetCents: vi.fn() }));
 vi.mock('./ratings.service.js', () => ({ ratingsOf: vi.fn() }));
+vi.mock('./study.service.js', () => ({ listStudyAssets: vi.fn() }));
 
 import { loadPortfolio } from './portfolio.loader.js';
 import { loadInvestmentsBudgetCents } from '../dashboard/home-summary.loader.js';
 import { loadContribution } from './contribution.loader.js';
 import { ratingsOf } from './ratings.service.js';
+import { listStudyAssets } from './study.service.js';
 
 // Carteira L16a: the contribution of the month is read from the portfolio of the person and their plan; it starts from
 // the Investimentos budget of the month. Invented values only.
@@ -30,6 +32,7 @@ beforeEach(() => {
   vi.mocked(loadPortfolio).mockResolvedValue(portfolio(true) as never);
   vi.mocked(loadInvestmentsBudgetCents).mockResolvedValue(100_000);
   vi.mocked(ratingsOf).mockResolvedValue(new Map());
+  vi.mocked(listStudyAssets).mockResolvedValue({ ownerUserId: ANA, accounts: [], assets: [] } as never);
 });
 
 describe('loadContribution', () => {
@@ -76,5 +79,22 @@ describe('loadContribution', () => {
     // R$ 667 at R$ 98,77 a quota (the quote rounded to cents): 6 quotas = R$ 592,62; R$ 74,38 goes to fixed income.
     expect(funds.assets[0]).toMatchObject({ ticker: 'TEST11', rating: 8, pendingAnswers: 2, priceCents: 9_877, quotas: 6, buyCents: 59_262 });
     expect(r.classes.find((c) => c.assetClass === 'FIXED_INCOME')!.buyCents).toBe(33_300 + 7_438);
+  });
+
+  it('adds the assets of the study list of the person to their type, marked as studied (carteira L20)', async () => {
+    vi.mocked(ratingsOf).mockResolvedValue(new Map([['f1', { rating: 5, pending: 0 }]]));
+    vi.mocked(listStudyAssets).mockResolvedValue({
+      ownerUserId: ANA,
+      accounts: [],
+      assets: [
+        { positionId: 'e1', accountId: 'a1', ticker: 'ESTU11', name: 'ESTU11', assetClass: 'REAL_ESTATE_FUND', rating: 5, pending: 1, priceCents: 1_000, quoteDate: '2026-12-05' },
+        { positionId: 'e2', accountId: 'a1', ticker: 'NOVO11', name: 'NOVO11', assetClass: 'REAL_ESTATE_FUND', rating: null, pending: 0, priceCents: null, quoteDate: null },
+      ],
+    } as never);
+    const r = await loadContribution({ householdId: HH, ownerUserId: ANA, amountCents: 100_000, today: '2026-12-07' });
+    expect(listStudyAssets).toHaveBeenCalledWith(HH, ANA);
+    const funds = r.classes.find((c) => c.assetClass === 'REAL_ESTATE_FUND')!;
+    expect(funds.assets.map((a) => [a.ticker, a.study])).toEqual([['TEST11', false], ['ESTU11', true]]);
+    expect(funds.assets[1]).toMatchObject({ pendingAnswers: 1, priceCents: 1_000 });
   });
 });

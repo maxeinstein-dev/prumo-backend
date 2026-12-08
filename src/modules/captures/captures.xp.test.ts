@@ -81,6 +81,8 @@ const db = vi.hoisted(() => {
       }),
       findFirst: vi.fn(async ({ where }: Row) => s.positions.find((p) => matches(p, where)) ?? null),
       findMany: vi.fn(async ({ where }: Row) => s.positions.filter((p) => matches(p, where))),
+      // Carteira L20: the first movement takes an asset off the study list (none of these is studied).
+      updateMany: vi.fn(async () => ({ count: 0 })),
       create: vi.fn(async ({ data }: Row) => {
         const row = { id: id('pos'), closedAt: null, createdAt: new Date(), ...data };
         s.positions.push(row);
