@@ -87,6 +87,17 @@ describe.skipIf(!adminUrl)('study list (carteira L20), on a real database', () =
     expect(JSON.stringify(await service.listPositions(account as never, {}))).not.toContain('ESTU11');
   });
 
+  it('shows the DY of 12 months on the quote of each asset, from the informes it has (carteira L20)', async () => {
+    for (let i = 0; i < 12; i += 1) {
+      const d = new Date(Date.UTC(2025, 10 + i, 1));
+      const month = d.toISOString().slice(0, 7);
+      await prisma.fiiMonthly.create({ data: { ticker: 'ESTU11', month, dividendYield: 0.008, navPerShare: 12.5 } });
+    }
+    // 12 x 0,8% x R$ 12,50 = R$ 1,20 a quota, at R$ 10,00: 12%.
+    const [a] = (await study.listStudyAssets(householdId, userId)).assets;
+    expect(a!.dy12mOnPricePct).toBeCloseTo(12, 6);
+  });
+
   it('refuses a ticker already held or already in the list', async () => {
     await expect(study.createStudyAsset(householdId, userId, { ticker: 'TEST11', assetClass: 'REAL_ESTATE_FUND' })).rejects.toThrow(/already/i);
     await expect(study.createStudyAsset(householdId, userId, { ticker: 'ESTU11', assetClass: 'REAL_ESTATE_FUND' })).rejects.toThrow(/already/i);
