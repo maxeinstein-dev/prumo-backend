@@ -652,6 +652,21 @@ describe('ledger', () => {
     ]);
   });
 
+  it('tells the installment number and the total of a purchase in installments, and nothing for the rest', async () => {
+    const bia = await createPerson({ householdId: HH, name: 'Bia' });
+    const parcela = seedTransaction({ householdId: HH, amount: 33.34, description: 'Loja Teste', date: '2026-10-01', installmentId: 'inst:x', installmentNumber: 2, totalInstallments: 3 });
+    const avista = seedTransaction({ householdId: HH, amount: 20, description: 'Padaria', date: '2026-10-02' });
+    seedShare({ householdId: HH, transactionId: parcela.id, personId: bia.id, amount: 10 });
+    seedShare({ householdId: HH, transactionId: avista.id, personId: bia.id, amount: 5 });
+    seedSettlement({ householdId: HH, personId: bia.id, amount: 3, date: '2026-10-03' });
+    const page = await getLedger(HH, bia.id, { limit: 50, order: 'asc' });
+    expect(page.data.map((e) => [e.description, e.installmentNumber ?? null, e.totalInstallments ?? null])).toEqual([
+      ['Loja Teste', 2, 3],
+      ['Padaria', null, null],
+      ['Acerto recebido', null, null],
+    ]);
+  });
+
   it('describes each entry: link to the transaction, its amount, note and source', async () => {
     const { bia } = await history();
     const page = await getLedger(HH, bia.id, { limit: 50, order: 'asc' });

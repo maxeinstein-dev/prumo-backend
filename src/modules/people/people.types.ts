@@ -38,6 +38,9 @@ export interface LedgerEntryDto {
   transactionAmount: number | null;
   note: string | null;
   source: 'manual' | 'import' | null;
+  /** Set when the linked transaction is an installment of a purchase ("2/3"); null otherwise. */
+  installmentNumber: number | null;
+  totalInstallments: number | null;
 }
 
 export interface LedgerPage {

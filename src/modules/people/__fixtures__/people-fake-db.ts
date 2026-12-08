@@ -332,6 +332,9 @@ export interface SeedTransaction {
   notes?: string | null;
   sourceRef?: string | null;
   accountId?: string | null;
+  installmentId?: string | null;
+  installmentNumber?: number | null;
+  totalInstallments?: number | null;
 }
 
 export function seedTransaction(data: SeedTransaction): Row {

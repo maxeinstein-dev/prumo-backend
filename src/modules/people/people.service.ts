@@ -302,7 +302,7 @@ export async function getLedger(
   const transactions = transactionIds.length
     ? await prisma.transaction.findMany({
         where: { householdId, id: { in: transactionIds } },
-        select: { id: true, description: true, amount: true, date: true },
+        select: { id: true, description: true, amount: true, date: true, installmentNumber: true, totalInstallments: true },
       })
     : [];
   const txById = new Map(transactions.map((t) => [t.id, t]));
@@ -353,6 +353,10 @@ export async function getLedger(
   const page = ordered.slice(start, start + query.limit);
   const hasMore = start + query.limit < ordered.length;
 
+  const installmentOf = (transactionId: string | null) => {
+    const t = transactionId ? txById.get(transactionId) : undefined;
+    return t?.installmentNumber && t.totalInstallments ? { number: t.installmentNumber, total: t.totalInstallments } : null;
+  };
   const data: LedgerEntryDto[] = page.map((row) => ({
     kind: row.kind,
     id: row.id,
@@ -366,6 +370,8 @@ export async function getLedger(
     transactionAmount: row.transactionAmountCents === null ? null : fromCents(row.transactionAmountCents),
     note: row.note,
     source: row.source,
+    installmentNumber: installmentOf(row.transactionId)?.number ?? null,
+    totalInstallments: installmentOf(row.transactionId)?.total ?? null,
   }));
   return {
     data,
