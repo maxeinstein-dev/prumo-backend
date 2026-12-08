@@ -1,6 +1,8 @@
+import { Readable } from 'node:stream';
+import { createInflateRaw } from 'node:zlib';
 import { prisma } from '../../shared/db/prisma.js';
 import { openZip, type ZipArchive } from '../../shared/xlsx/zip.js';
-import { fiiDataFromCvm, liquidityFromCotahist, type CotahistLiquidity, type FiiFund, type FiiMonth } from './fii-data.js';
+import { cotahistReader, fiiDataFromCvm, type CotahistLiquidity, type FiiFund, type FiiMonth } from './fii-data.js';
 
 /**
  * Carteira L19: keeps fii_funds and fii_monthly filled from public data (fii-data.ts says what is read):
@@ -17,7 +19,8 @@ export const FII_DATA_CRON = '30 6 * * *';
 const MAX_AGE_MS = 8 * 86_400_000;
 const TIMEOUT_MS = 120_000;
 const ZIP_LIMITS = { maxUncompressedBytes: 200 * 1024 * 1024, maxEntries: 50 };
-const CHUNK = 2000;
+/** Rows per insert: small pieces, one after the other, keep the memory of the server low. */
+const CHUNK = 500;
 
 const mensalUrl = (y: number) => `https://dados.cvm.gov.br/dados/FII/DOC/INF_MENSAL/DADOS/inf_mensal_fii_${y}.zip`;
 const trimestralUrl = (y: number) => `https://dados.cvm.gov.br/dados/FII/DOC/INF_TRIMESTRAL/DADOS/inf_trimestral_fii_${y}.zip`;
@@ -75,7 +78,8 @@ async function readMensal(fetchFn: FetchLike, year: number, given?: { year: numb
   const before = await zipOf(fetchFn, mensalUrl(latest.year - 1));
   const files = before === 404 ? [latest] : [{ year: latest.year - 1, zip: before }, latest];
   return {
-    geral: files.map((f) => csvOf(f.zip, `inf_mensal_fii_geral_${f.year}.csv`)),
+    // The latest informe geral of each fund is in the latest file; the year before adds only months (complemento).
+    geral: [csvOf(latest.zip, `inf_mensal_fii_geral_${latest.year}.csv`)],
     complemento: files.map((f) => csvOf(f.zip, `inf_mensal_fii_complemento_${f.year}.csv`)),
   };
 }
@@ -100,9 +104,13 @@ async function readCotahist(fetchFn: FetchLike, today: string): Promise<Cotahist
     const zip = await zipOf(fetchFn, cotahistUrl(month));
     if (zip === 404) continue;
     const name = zip.names().find((n) => n.toUpperCase().endsWith('.TXT'));
-    const file = name ? zip.read(name) : null;
-    if (!file) throw new Error('COTAHIST without its file');
-    return liquidityFromCotahist(file);
+    const entry = name ? zip.raw(name) : null;
+    if (!entry) throw new Error('COTAHIST without its file');
+    // Inflated in pieces and read as it goes: the ~70 MB of the file are never in memory at once.
+    const reader = cotahistReader();
+    if (!entry.deflated) reader.push(entry.data);
+    else for await (const piece of Readable.from([entry.data]).pipe(createInflateRaw())) reader.push(piece as Buffer);
+    return reader.result();
   }
   throw new Error('no COTAHIST for the last two months');
 }
@@ -124,21 +132,20 @@ export async function refreshFiiData(
   const year = Number(today.slice(0, 4));
   const warnings: string[] = [];
 
-  const [mensal, imovel, cotahist] = await Promise.all([
-    readMensal(fetchFn, year, opts.mensal).catch((e: unknown) => {
-      warnings.push(`CVM mensal: ${messageOf(e)}`);
-      return null;
-    }),
-    readTrimestral(fetchFn, year).catch((e: unknown) => {
-      warnings.push(`CVM trimestral: ${messageOf(e)}`);
-      return undefined;
-    }),
-    readCotahist(fetchFn, today).catch((e: unknown) => {
-      warnings.push(`B3 COTAHIST: ${messageOf(e)}`);
-      return undefined;
-    }),
-  ]);
+  // One file at a time: the server has little memory, and the COTAHIST alone is ~70 MB unzipped.
+  const mensal = await readMensal(fetchFn, year, opts.mensal).catch((e: unknown) => {
+    warnings.push(`CVM mensal: ${messageOf(e)}`);
+    return null;
+  });
   if (!mensal) return { ok: false, funds: 0, months: 0, warnings };
+  const imovel = await readTrimestral(fetchFn, year).catch((e: unknown) => {
+    warnings.push(`CVM trimestral: ${messageOf(e)}`);
+    return undefined;
+  });
+  const cotahist = await readCotahist(fetchFn, today).catch((e: unknown) => {
+    warnings.push(`B3 COTAHIST: ${messageOf(e)}`);
+    return undefined;
+  });
 
   let data: { funds: FiiFund[]; months: FiiMonth[] };
   try {
@@ -154,12 +161,16 @@ export async function refreshFiiData(
 
   const funds = data.funds.map((f) => ({ ...f, startDate: asDate(f.startDate), quarterEnd: asDate(f.quarterEnd) }));
   try {
-    await db.$transaction([
-      db.fiiFund.deleteMany({}),
-      ...chunks(funds).map((c) => db.fiiFund.createMany({ data: c })),
-      db.fiiMonthly.deleteMany({}),
-      ...chunks(data.months).map((c) => db.fiiMonthly.createMany({ data: c })),
-    ]);
+    // Interactive, so each piece is built only when it is sent (a list of queries would build them all at once).
+    await db.$transaction(
+      async (tx) => {
+        await tx.fiiFund.deleteMany({});
+        for (const c of chunks(funds)) await tx.fiiFund.createMany({ data: c });
+        await tx.fiiMonthly.deleteMany({});
+        for (const c of chunks(data.months)) await tx.fiiMonthly.createMany({ data: c });
+      },
+      { maxWait: 10_000, timeout: 120_000 },
+    );
   } catch (e) {
     warnings.push(`database: ${messageOf(e)}`);
     return { ok: false, funds: 0, months: 0, warnings };

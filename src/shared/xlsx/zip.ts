@@ -43,6 +43,11 @@ export interface ZipArchive {
   read(name: string): Buffer | null;
   /** The names of the files in the archive (folders left out), as written. */
   names(): string[];
+  /**
+   * The bytes of one entry still compressed, to inflate in pieces (a large file read as a stream, carteira L19): stored
+   * (method 0) or deflated (8). Charges no budget: the caller bounds what it keeps. Null when absent.
+   */
+  raw(name: string): { deflated: boolean; data: Buffer } | null;
 }
 
 /** The upload is not a zip archive at all (or not an .xlsx one). */
@@ -149,19 +154,28 @@ export function openZip(buffer: Buffer, limits: ZipLimits): ZipArchive {
 
   let remainingBytes = limits.maxUncompressedBytes;
 
+  const compressed = (entry: ZipEntry): Buffer => {
+    if (entry.flags & FLAG_ENCRYPTED) throw unreadableWorkbook();
+    const header = entry.localHeaderOffset;
+    if (header + 30 > buffer.length || buffer.readUInt32LE(header) !== LOCAL_FILE_HEADER) throw unreadableWorkbook();
+    const dataStart = header + 30 + buffer.readUInt16LE(header + 26) + buffer.readUInt16LE(header + 28);
+    const dataEnd = dataStart + entry.compressedSize;
+    if (dataEnd > buffer.length) throw unreadableWorkbook();
+    return buffer.subarray(dataStart, dataEnd);
+  };
+
   return {
     names: () => [...names],
+    raw(name: string) {
+      const entry = entries.get(entryKey(name));
+      if (!entry) return null;
+      if (entry.method !== METHOD_STORED && entry.method !== METHOD_DEFLATED) throw unreadableWorkbook();
+      return { deflated: entry.method === METHOD_DEFLATED, data: compressed(entry) };
+    },
     read(name: string): Buffer | null {
       const entry = entries.get(entryKey(name));
       if (!entry) return null;
-      if (entry.flags & FLAG_ENCRYPTED) throw unreadableWorkbook();
-
-      const header = entry.localHeaderOffset;
-      if (header + 30 > buffer.length || buffer.readUInt32LE(header) !== LOCAL_FILE_HEADER) throw unreadableWorkbook();
-      const dataStart = header + 30 + buffer.readUInt16LE(header + 26) + buffer.readUInt16LE(header + 28);
-      const dataEnd = dataStart + entry.compressedSize;
-      if (dataEnd > buffer.length) throw unreadableWorkbook();
-      const data = buffer.subarray(dataStart, dataEnd);
+      const data = compressed(entry);
 
       let output: Buffer;
       if (entry.method === METHOD_STORED) {
