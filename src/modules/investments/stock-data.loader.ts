@@ -106,7 +106,8 @@ export async function refreshStockData(
 
   const years: StockYear[] = reader.result().filter((y) => wanted.has(y.cnpj));
 
-  // L21b: the ITR of this year and of the one before (in its first months, the latest quarter is of last year).
+  // L21b: the ITR of this year; the one of the year before only while this year's does not exist yet (January to
+  // May), since otherwise its quarters are older than the DFP of that year. One file, to keep the memory low.
   const itr = itrReader(wanted);
   for (const y of [year, year - 1]) {
     try {
@@ -121,6 +122,7 @@ export async function refreshStockData(
           await eachLine(zip, `itr_cia_aberta_${kind}_${consolidated ? 'con' : 'ind'}_${y}.csv`, (l) => itr.line(l));
         }
       }
+      break;
     } catch (e) {
       warnings.push(`CVM ITR ${y}: ${messageOf(e)}`);
     }
