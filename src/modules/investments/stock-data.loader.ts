@@ -9,7 +9,7 @@ import { companiesFromFca, dfpReader, type StockCompany, type StockRuleData, typ
 /**
  * Carteira L21: keeps stock_companies and stock_years filled from public data (stock-data.ts says what is read):
  *   - the FCA of the CVM of this year (the one before in January): ticker -> company, class, segment, listing;
- *   - the DFP of the CVM of this year and the five before: consolidated and individual DRE, BPA, BPP and DMPL, read
+ *   - the DFP of the CVM of this year and the five before: consolidated and individual DRE, BPA, BPP and DVA, read
  *     line by line as they unzip. Every file is read (the one of this year holds only the companies whose fiscal year
  *     already closed), and each fiscal year keeps the value of the newest file that has it;
  *   - the COTAHIST of the B3 of the last month: given by the FII job when it ran just before, downloaded otherwise.
@@ -21,7 +21,7 @@ const MAX_AGE_MS = 8 * 86_400_000;
 const BASE = 'https://dados.cvm.gov.br/dados/CIA_ABERTA/DOC';
 const fcaUrl = (y: number) => `${BASE}/FCA/DADOS/fca_cia_aberta_${y}.zip`;
 const dfpUrl = (y: number) => `${BASE}/DFP/DADOS/dfp_cia_aberta_${y}.zip`;
-const KINDS = ['DRE', 'BPA', 'BPP', 'DMPL'] as const;
+const KINDS = ['DRE', 'BPA', 'BPP', 'DVA'] as const;
 /** The DFP is read as a stream: its ceiling only bounds the zip, never the memory. */
 const DFP_LIMITS = { maxUncompressedBytes: 1024 * 1024 * 1024, maxEntries: 60 };
 
@@ -37,7 +37,7 @@ export interface StockRefreshResult {
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : 'failed');
 const asDate = (day: string | null): Date | null => (day ? new Date(`${day}T00:00:00.000Z`) : null);
 
-/** Calls back each line of a zip entry as it inflates: a DMPL has ~60 MB and is never held whole. */
+/** Calls back each line of a zip entry as it inflates: an entry (up to ~30 MB) is never held whole. */
 async function eachLine(zip: ZipArchive, name: string, onLine: (line: string) => void): Promise<boolean> {
   const entry = zip.raw(name);
   if (!entry) return false;

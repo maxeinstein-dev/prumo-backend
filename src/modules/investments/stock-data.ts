@@ -7,7 +7,7 @@ import type { AutoAnswer, CotahistLiquidity, Missing, Op } from './fii-data.js';
  *   - the registration form of the CVM (FCA, valor_mobiliario): ticker -> company, class of the share, listing segment
  *     and the date the company was listed;
  *   - the annual statements of the CVM (DFP): revenue, EBIT, net income, earnings per share, equity, loans, cash and
- *     the dividends and interest on equity declared (DMPL). The consolidated statement when the company files one, the
+ *     the dividends and interest on equity of the year (DVA, value added). The consolidated statement when the company files one, the
  *     individual otherwise (a company without subsidiaries files only that one);
  *   - the monthly quotes file of the B3 (COTAHIST): traded volume of the round lot, for the daily liquidity.
  *
@@ -53,7 +53,7 @@ export interface StockYear {
   equity: number | null;
   loans: number | null;
   cash: number | null;
-  /** Dividends and interest on equity declared (negative, as in the DMPL); 0 = none; null = no DMPL read. */
+  /** Dividends and interest on equity of the year (DVA, 7.xx.04.01/02); 0 = none; null = no DVA read. */
   dividends: number | null;
   epsOn: number | null;
   epsPn: number | null;
@@ -126,7 +126,7 @@ export function companiesFromFca(csv: string, liquidity?: Pick<CotahistLiquidity
   return out;
 }
 
-type Kind = 'DRE' | 'BPA' | 'BPP' | 'DMPL';
+type Kind = 'DRE' | 'BPA' | 'BPP' | 'DVA';
 type Field = Exclude<keyof StockYear, 'cnpj' | 'year'>;
 
 /** Which account fills which field: by code AND description (other layouts, as banks', fill none of these). */
@@ -165,13 +165,13 @@ const WANTED_LINE: Record<Kind, RegExp> = {
   DRE: /;3\.(01|05|11|99\.01\.\d\d);/,
   BPA: /;1\.01\.0[12];/,
   BPP: /;2\.\d\d(\.0[14])?;/,
-  DMPL: /;5\.04\.\d\d;/,
+  DVA: /;7\.\d\d\.04\.0[12];/,
 };
 
 export function dfpReader(companies?: ReadonlySet<string>) {
   type Cell = { value: number; refer: string; consolidated: boolean };
   const cells = new Map<string, Map<string, Cell>>(); // cnpj|year -> field(+code) -> value
-  const dmplSeen = new Set<string>(); // cnpj|year|consolidated with a DMPL
+  const dvaSeen = new Set<string>(); // cnpj|year|consolidated with a DVA
   let kind: Kind = 'DRE';
   let consolidated = true;
   let head: Record<string, number> | null = null;
@@ -199,10 +199,10 @@ export function dfpReader(companies?: ReadonlySet<string>) {
       }
       // Lines of ~700 MB of text pass here: a company or an account not read is left out before splitting the line.
       if (companies && !companies.has(text.slice(0, text.indexOf(';')))) return;
-      if (kind === 'DMPL') {
-        // A DMPL of the year was filed: without lines of dividends it declared none (0).
+      if (kind === 'DVA') {
+        // A DVA of the year was filed: without lines of dividends or interest on equity it declared none (0).
         const end = head['DT_FIM_EXERC'] ?? 10;
-        dmplSeen.add(`${text.slice(0, text.indexOf(';'))}|${Number(text.split(';', end + 1)[end]?.slice(0, 4))}|${consolidated}`);
+        dvaSeen.add(`${text.slice(0, text.indexOf(';'))}|${Number(text.split(';', end + 1)[end]?.slice(0, 4))}|${consolidated}`);
       }
       if (!WANTED_LINE[kind].test(text)) return;
       const c = text.split(';');
@@ -213,11 +213,11 @@ export function dfpReader(companies?: ReadonlySet<string>) {
       const key = `${get('CNPJ_CIA')}|${year}`;
       const refer = get('DT_REFER');
       const value = num(get('VL_CONTA'));
-      if (kind === 'DMPL') {
+      if (kind === 'DVA') {
         const desc = get('DS_CONTA');
-        if (!code.startsWith('5.04.') || !(desc.includes('Dividendo') || desc.includes('Juros sobre Capital'))) return;
-        // Every column and line of dividends/JCP of the year add up: one slot per column and code.
-        keep(key, `dividends|${get('COLUNA_DF')}|${code}|${consolidated}`, { value: value ?? 0, refer, consolidated });
+        if (!/^7\.\d\d\.04\.0[12]$/.test(code) || !(desc.startsWith('Dividendos') || desc.startsWith('Juros sobre o Capital'))) return;
+        // Interest on equity and dividends of the year add up: one slot per code.
+        keep(key, `dividends|${code}|${consolidated}`, { value: value ?? 0, refer, consolidated });
         return;
       }
       const field = fieldOf(kind, code, get('DS_CONTA'));
@@ -233,9 +233,9 @@ export function dfpReader(companies?: ReadonlySet<string>) {
           const parts = PARTS[f]!.map((code) => m.get(`${f}|${code}`));
           return parts.every(Boolean) ? parts.reduce((t, p) => t + p!.value, 0) : null;
         };
-        // Dividends: the consolidated DMPL when there is one, else the individual; a DMPL without them = 0.
+        // Dividends: the consolidated DVA when there is one, else the individual; a DVA without them = 0.
         const fromDmpl = (cons: boolean) =>
-          dmplSeen.has(`${key}|${cons}`) ? [...m.entries()].filter(([s]) => s.startsWith('dividends|') && s.endsWith(`|${cons}`)).reduce((t, [, c]) => t + c.value, 0) : null;
+          dvaSeen.has(`${key}|${cons}`) ? [...m.entries()].filter(([s]) => s.startsWith('dividends|') && s.endsWith(`|${cons}`)).reduce((t, [, c]) => t + c.value, 0) : null;
         out.push({
           cnpj,
           year: Number(y),
@@ -250,8 +250,8 @@ export function dfpReader(companies?: ReadonlySet<string>) {
           epsPn: one('epsPn'),
         });
       }
-      // Companies seen only in a DMPL still get their year.
-      for (const seen of dmplSeen) {
+      // Companies seen only in a DVA still get their year.
+      for (const seen of dvaSeen) {
         const [cnpj, y] = seen.split('|') as [string, string];
         if (!cells.has(`${cnpj}|${y}`)) out.push({ cnpj, year: Number(y), revenue: null, ebit: null, netIncome: null, equity: null, loans: null, cash: null, dividends: 0, epsOn: null, epsPn: null });
       }
