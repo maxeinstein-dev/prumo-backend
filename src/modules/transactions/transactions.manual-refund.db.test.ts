@@ -168,4 +168,41 @@ describe.skipIf(!adminUrl)('manual refund on a real database', () => {
     expect([recap.summary.income, recap.summary.expenses]).toEqual([0, 70]);
     expect(recap.categoryBreakdown.find((c) => c.categoryName === 'CLOTHING')?.total).toBe(70);
   });
+  // ---- a refund without its purchase in the same month: a category total is never negative (it is left out) ----
+
+  it('a refund in July of a June purchase leaves no negative category, no top category and no negative spending', async () => {
+    await post({ accountId: checkingId, type: 'EXPENSE', categoryName: 'HEALTHCARE', amount: 100, description: 'consulta', date: '2026-04-10' });
+    await post({ accountId: checkingId, type: 'INCOME', categoryName: 'HEALTHCARE', amount: 30, description: 'devolucao', date: '2026-05-11', isRefund: true });
+
+    const recap = await svc.getMonthlyRecap({ householdId, month: '2026-05' });
+    expect(recap.summary.expenses).toBe(0);
+    expect(recap.topCategory).toBeNull();
+    expect(recap.categoryBreakdown.filter((c) => c.total < 0)).toEqual([]);
+
+    const june = await svc.getMonthlyRecap({ householdId, month: '2026-06' });
+    expect(june.comparison.prevExpenses).toBeGreaterThanOrEqual(0);
+    expect(june.comparison.prevBalance).toBe(june.comparison.prevIncome - june.comparison.prevExpenses);
+
+    const byCategory = await svc.getSpendingByCategory({ householdId, month: '2026-05' } as never);
+    expect(byCategory.filter((c) => c.total <= 0)).toEqual([]);
+    expect(byCategory.find((c) => c.categoryName === 'HEALTHCARE')).toBeUndefined();
+
+    const summary = await svc.getTransactionSummary({ householdId, month: '2026-05' } as never);
+    expect(summary.expenses).toBe(0);
+  });
+
+  it('the spending by category is ordered by the net total, not by the gross', async () => {
+    await post({ accountId: checkingId, type: 'EXPENSE', categoryName: 'TRANSPORTATION', amount: 100, description: 'viagem', date: '2026-03-10' });
+    await post({ accountId: checkingId, type: 'INCOME', categoryName: 'TRANSPORTATION', amount: 90, description: 'devolucao', date: '2026-03-11', isRefund: true });
+    await post({ accountId: checkingId, type: 'EXPENSE', categoryName: 'EDUCATION', amount: 50, description: 'curso', date: '2026-03-12' });
+    await post({ accountId: checkingId, type: 'EXPENSE', categoryName: 'ONLINE_SHOPPING', amount: 200, description: 'loja', date: '2026-03-13' });
+    await post({ accountId: checkingId, type: 'INCOME', categoryName: 'ONLINE_SHOPPING', amount: 120, description: 'devolucao', date: '2026-03-14', isRefund: true });
+
+    const byCategory = await svc.getSpendingByCategory({ householdId, month: '2026-03' } as never);
+    expect(byCategory.map((c) => [c.categoryName, c.total])).toEqual([
+      ['ONLINE_SHOPPING', 80],
+      ['EDUCATION', 50],
+      ['TRANSPORTATION', 10],
+    ]);
+  });
 });

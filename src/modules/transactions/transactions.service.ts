@@ -1806,6 +1806,9 @@ export async function getTransactionSummary(query: TransactionSummaryQuery) {
     }
   }
 
+  // A refund of a purchase from an earlier month can leave the month's spending below zero: it is shown as 0.
+  expenses = Math.max(0, expenses);
+
   return {
     income,
     expenses,
@@ -1851,13 +1854,10 @@ export async function getSpendingByCategory(query: TransactionSummaryQuery) {
       amount: true,
     },
     _count: true,
-    orderBy: {
-      _sum: {
-        amount: 'asc', // Most negative (highest spending) first
-      },
-    },
   });
 
+  // Net of the refunds; a category given back in full (or only refunded, which never gets a row here) is left out, and
+  // the order is by the net total, highest first.
   return result.map((r) => {
     if (!r.categoryName) return null;
     const color = isCustomCategoryName(r.categoryName)
@@ -1869,7 +1869,9 @@ export async function getSpendingByCategory(query: TransactionSummaryQuery) {
       total: Math.abs(r._sum?.amount?.toNumber() || 0) - (refundOf.get(r.categoryName) ?? 0),
       count: r._count,
     };
-  }).filter((r): r is { categoryName: string; categoryColor: string; total: number; count: number } => r !== null);
+  })
+    .filter((r): r is { categoryName: string; categoryColor: string; total: number; count: number } => r !== null && r.total > 0)
+    .sort((a, b) => b.total - a.total);
 }
 
 /**
@@ -1975,6 +1977,12 @@ export async function getMonthlyRecap(query: { householdId: string; month?: stri
     }
   }
 
+  // A refund of a purchase from an earlier month can leave the month's spending, and each category, below zero: shown as 0.
+  expenses = Math.max(0, expenses);
+  for (const [name, data] of categoryTotals.entries()) {
+    if (data.total <= 0) categoryTotals.delete(name);
+  }
+
   // Calculate previous month stats for comparison
   let prevIncome = 0;
   let prevExpenses = 0;
@@ -1994,6 +2002,8 @@ export async function getMonthlyRecap(query: { householdId: string; month?: stri
       prevExpenses += Math.abs(amount);
     }
   }
+
+  prevExpenses = Math.max(0, prevExpenses);
 
   // Get custom categories for color mapping
   const customExpense = await prisma.category.findMany({
