@@ -42,3 +42,24 @@ describe('add_fii_data migration (carteira L19)', () => {
     expect(modelBlock('FiiMonthly')).toMatch(/@@id\(\[ticker, month\]\)/);
   });
 });
+
+// Carteira L19b: the administration fee of each month and the largest asset of the latest informe trimestral (funds without properties).
+describe('add_fii_asset_and_fee migration (carteira L19b)', () => {
+  const all = readdirSync(migrationsDir).filter((n) => /^\d{14}_/.test(n));
+  const folder = all.find((n) => n.endsWith('_add_fii_asset_and_fee'));
+
+  it('exists, runs after the one of L19 and only adds optional columns', () => {
+    expect(folder).toBeDefined();
+    expect(folder! > all.find((n) => n.endsWith('_add_fii_data'))!).toBe(true);
+    const sql = readFileSync(new URL(`${folder}/migration.sql`, migrationsDir), 'utf8');
+    expect(sql).not.toMatch(/^\s*(DROP|UPDATE|DELETE|TRUNCATE)\b|\b(DROP|RENAME) (COLUMN|TABLE|CONSTRAINT)\b|SET NOT NULL|CREATE TABLE/im);
+    expect(sql).toMatch(/ALTER TABLE "fii_monthly" ADD COLUMN "admin_fee" DECIMAL\(14,10\);/);
+    expect(sql).toMatch(/ALTER TABLE "fii_funds" ADD COLUMN "asset_quarter_end" DATE,\s*ADD COLUMN "top_asset_pct" DECIMAL\(9,4\);/);
+  });
+
+  it('the schema matches', () => {
+    expect(modelBlock('FiiMonthly')).toMatch(/adminFee\s+Decimal\?\s+@map\("admin_fee"\)/);
+    expect(modelBlock('FiiFund')).toMatch(/topAssetPct\s+Decimal\?\s+@map\("top_asset_pct"\)/);
+    expect(modelBlock('FiiFund')).toMatch(/assetQuarterEnd\s+DateTime\?\s+@map\("asset_quarter_end"\)/);
+  });
+});

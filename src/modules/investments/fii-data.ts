@@ -23,6 +23,9 @@ export const INDICATORS = [
   'HOLDERS', // número de cotistas (latest informe)
   'EQUITY_RETURN_12M', // rentabilidade patrimonial acumulada nos 12 últimos informes, %
   'TOP_PROPERTY_REVENUE', // maior imóvel, em % da receita do fundo (último informe trimestral)
+  'ADMIN_FEE_12M', // despesa com taxa de administração nos 12 últimos informes, % do patrimônio (soma dos meses)
+  'DY_MIN_OVER_AVG_12M', // menor dividend yield dos 12 últimos informes, em % da média deles
+  'CONCENTRATION_BY_TYPE', // com imóveis: maior imóvel em % da receita; sem imóveis: maior ativo em % dos ativos
 ] as const;
 export type Indicator = (typeof INDICATORS)[number];
 export const OPS = ['>=', '<=', '>', '<'] as const;
@@ -49,6 +52,10 @@ export interface FiiFund {
   liquidityMonth: string | null;
   /** Traded volume over the trading days of that month, in reais. */
   avgDailyLiquidity: number | null;
+  /** The latest informe trimestral with assets (carteira L19b), 'YYYY-MM-DD'; null with none. */
+  assetQuarterEnd: string | null;
+  /** Its largest asset in % of the sum of its assets (same informe); null when a value is blank. */
+  topAssetPct: number | null;
 }
 
 /** One informe mensal of a fund. Fractions as the CVM files them (0.008 = 0.8%). Blank = null. */
@@ -61,6 +68,8 @@ export interface FiiMonth {
   navPerShare: number | null;
   dividendYield: number | null;
   equityReturn: number | null;
+  /** Percentual_Despesas_Taxa_Administracao of the month (L19b). */
+  adminFee: number | null;
 }
 
 export type Missing = 'no_data' | 'not_filled' | 'missing_months' | 'no_quote';
@@ -70,6 +79,8 @@ export interface AutoAnswer {
   /** The informe (or file) the value comes from: 'YYYY-MM', or the end of the quarter 'YYYY-MM-DD'. */
   ref: string | null;
   missing: Missing | null;
+  /** CONCENTRATION_BY_TYPE only: which measure answered (by the properties in the latest informe trimestral). */
+  basis?: 'property_revenue' | 'asset_share';
 }
 
 // ----------------------------------------------------------------------------------------------------- reading files
@@ -78,7 +89,7 @@ type Row = Record<string, string>;
 
 const KEY_COLUMNS = ['CNPJ_Fundo_Classe', 'Data_Referencia', 'Versao'];
 const GERAL_COLUMNS = ['Data_Funcionamento', 'Codigo_ISIN', 'Mercado_Negociacao_Bolsa'];
-const COMPLEMENTO_COLUMNS = ['Patrimonio_Liquido', 'Total_Numero_Cotistas', 'Valor_Patrimonial_Cotas', 'Percentual_Dividend_Yield_Mes', 'Percentual_Rentabilidade_Patrimonial_Mes'];
+const COMPLEMENTO_COLUMNS = ['Patrimonio_Liquido', 'Total_Numero_Cotistas', 'Valor_Patrimonial_Cotas', 'Percentual_Dividend_Yield_Mes', 'Percentual_Rentabilidade_Patrimonial_Mes', 'Percentual_Despesas_Taxa_Administracao'];
 
 /**
  * The rows of a CVM csv (';', no quotes) with only the columns asked for: the files have dozens of columns and the
@@ -198,7 +209,14 @@ export function cotahistReader(): { push(piece: Buffer): void; result(): Cotahis
  * The funds traded on the exchange and their informes mensais, from the csv files of the CVM (one complemento per
  * year read), and, when given, the largest property of the latest informe trimestral and the liquidity of the B3.
  */
-export function fiiDataFromCvm(input: { geral: string[]; complemento: string[]; imovel?: string; cotahist?: CotahistLiquidity }): { funds: FiiFund[]; months: FiiMonth[] } {
+export function fiiDataFromCvm(input: {
+  geral: string[];
+  complemento: string[];
+  imovel?: string;
+  /** inf_trimestral_fii_ativo (L19b): the financial assets of each fund, with their value. */
+  ativoTrimestral?: string;
+  cotahist?: CotahistLiquidity;
+}): { funds: FiiFund[]; months: FiiMonth[] } {
   // The latest informe geral of each fund.
   const general = new Map<string, Row>();
   for (const csv of input.geral) {
@@ -212,6 +230,13 @@ export function fiiDataFromCvm(input: { geral: string[]; complemento: string[]; 
     const list = properties.get(row.CNPJ_Fundo_Classe!) ?? [];
     list.push(row);
     properties.set(row.CNPJ_Fundo_Classe!, list);
+  }
+
+  const assets = new Map<string, Row[]>();
+  for (const row of input.ativoTrimestral ? cvmRowsMany(input.ativoTrimestral, ['Valor']) : []) {
+    const list = assets.get(row.CNPJ_Fundo_Classe!) ?? [];
+    list.push(row);
+    assets.set(row.CNPJ_Fundo_Classe!, list);
   }
 
   const funds: FiiFund[] = [];
@@ -233,6 +258,15 @@ export function fiiDataFromCvm(input: { geral: string[]; complemento: string[]; 
       const shares = rows.filter((r) => r.Data_Referencia === quarterEnd).map((r) => num(r.Percentual_Receitas_FII));
       if (shares.every((s) => s !== null) && shares.some((s) => s! > 0)) top = Math.max(...(shares as number[])) * 100;
     }
+    // L19b: the largest asset of the latest quarter over the sum of the assets of that quarter, every value filed.
+    const own = assets.get(cnpj) ?? [];
+    const assetQuarterEnd = own.reduce<string | null>((max, r) => (!max || r.Data_Referencia! > max ? r.Data_Referencia! : max), null);
+    let topAsset: number | null = null;
+    if (assetQuarterEnd) {
+      const values = own.filter((r) => r.Data_Referencia === assetQuarterEnd).map((r) => num(r.Valor));
+      const sum = values.reduce<number>((t, v) => t + (v ?? 0), 0);
+      if (values.every((v) => v !== null && v >= 0) && sum > 0) topAsset = (Math.max(...(values as number[])) / sum) * 100;
+    }
     const tradingDays = input.cotahist?.tradingDays ?? 0;
     funds.push({
       ticker,
@@ -243,6 +277,8 @@ export function fiiDataFromCvm(input: { geral: string[]; complemento: string[]; 
       topPropertyRevenuePct: top,
       liquidityMonth: traded && tradingDays > 0 ? input.cotahist!.month : null,
       avgDailyLiquidity: traded && tradingDays > 0 ? Math.round((traded.volume / tradingDays) * 100) / 100 : null,
+      assetQuarterEnd,
+      topAssetPct: topAsset === null ? null : Math.round(topAsset * 10000) / 10000,
     });
   }
 
@@ -265,6 +301,7 @@ export function fiiDataFromCvm(input: { geral: string[]; complemento: string[]; 
         navPerShare: num(r.Valor_Patrimonial_Cotas),
         dividendYield: num(r.Percentual_Dividend_Yield_Mes),
         equityReturn: num(r.Percentual_Rentabilidade_Patrimonial_Mes),
+        adminFee: num(r.Percentual_Despesas_Taxa_Administracao),
       });
     }
   }
@@ -361,6 +398,32 @@ export function evaluateRule(rule: QuestionRule, data: RuleData): AutoAnswer {
     case 'AVG_DAILY_LIQUIDITY': {
       if (!data.fund?.liquidityMonth || data.fund.avgDailyLiquidity === null) return pending(data.fund ? 'not_filled' : 'no_data');
       return answer(data.fund.avgDailyLiquidity, data.fund.liquidityMonth);
+    }
+    case 'ADMIN_FEE_12M': {
+      if (!latest) return pending('no_data');
+      const window = twelve();
+      if (!window) return pending('missing_months', latest.month);
+      if (window.some((m) => m.adminFee === null) || window.every((m) => m.adminFee === 0)) return pending('not_filled', latest.month);
+      return answer(Math.round(window.reduce((t, m) => t + m.adminFee!, 0) * 100 * 1e8) / 1e8, latest.month);
+    }
+    case 'DY_MIN_OVER_AVG_12M': {
+      if (!latest) return pending('no_data');
+      const window = twelve();
+      if (!window) return pending('missing_months', latest.month);
+      if (window.some((m) => m.dividendYield === null) || window.every((m) => m.dividendYield === 0)) return pending('not_filled', latest.month);
+      const yields = window.map((m) => m.dividendYield!);
+      const average = yields.reduce((t, v) => t + v, 0) / yields.length;
+      return answer(Math.round((Math.min(...yields) / average) * 100 * 1e8) / 1e8, latest.month);
+    }
+    case 'CONCENTRATION_BY_TYPE': {
+      // The type comes from the latest informe trimestral: properties in it -> by revenue; none -> by assets.
+      const fund = data.fund;
+      const quarter = [fund?.quarterEnd ?? null, fund?.assetQuarterEnd ?? null].reduce<string | null>((m, q) => (q && (!m || q > m) ? q : m), null);
+      if (!fund || !quarter) return pending('no_data');
+      const basis = fund.quarterEnd === quarter ? 'property_revenue' : 'asset_share';
+      const value = basis === 'property_revenue' ? fund.topPropertyRevenuePct : fund.topAssetPct;
+      if (value === null) return { ...pending('not_filled', quarter), basis };
+      return { ...answer(value, quarter), basis };
     }
     case 'TOP_PROPERTY_REVENUE': {
       if (!data.fund?.quarterEnd) return pending('no_data');
