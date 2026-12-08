@@ -11,7 +11,7 @@ describe('refund marker validation', () => {
     expect(() => assertValidRefund(true, 'INCOME')).not.toThrow();
     expect(() => assertValidRefund(false, 'EXPENSE')).not.toThrow();
     for (const type of ['EXPENSE', 'TRANSFER', 'ALLOCATION']) {
-      expect(() => assertValidRefund(true, type), type).toThrow(/isRefund only applies to INCOME/);
+      expect(() => assertValidRefund(true, type), type).toThrow(/Estorno só vale para receita/);
     }
   });
 

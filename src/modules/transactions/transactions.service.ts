@@ -49,7 +49,7 @@ export {
 /** A refund is an income row that cancels an expense: no other type carries the marker. */
 export function assertValidRefund(isRefund: boolean, type: string): void {
   if (isRefund && type !== TransactionType.INCOME) {
-    throw new BadRequestError('isRefund only applies to INCOME transactions');
+    throw new BadRequestError('Estorno só vale para receita. Lance como receita ou desmarque "É estorno".');
   }
 }
 
@@ -1790,7 +1790,9 @@ export async function getTransactionSummary(query: TransactionSummaryQuery) {
     
     const amount = t.amount.toNumber();
     // Check by transaction type first (new system)
-    if (t.type === TransactionType.INCOME) {
+    if (t.type === TransactionType.INCOME && t.isRefund) {
+      expenses -= Math.abs(amount); // A refund cancels an expense: it is not income
+    } else if (t.type === TransactionType.INCOME) {
       income += amount;
     } else if (t.type === TransactionType.EXPENSE) {
       expenses += Math.abs(amount);
@@ -1803,6 +1805,9 @@ export async function getTransactionSummary(query: TransactionSummaryQuery) {
       }
     }
   }
+
+  // A refund of a purchase from an earlier month can leave the month's spending below zero: it is shown as 0.
+  expenses = Math.max(0, expenses);
 
   return {
     income,
@@ -1829,24 +1834,30 @@ export async function getSpendingByCategory(query: TransactionSummaryQuery) {
   const expenseCategoryNames = [...expenseSystem, ...customExpense.map((c) => toCustomCategoryName(c.id))];
   const customColorMap = new Map(customExpense.map((c) => [toCustomCategoryName(c.id), c.color ?? '#64748B']));
 
+  // A refund (income marked isRefund, in the category of the purchase) takes its amount off that category.
+  const refunds = await prisma.transaction.groupBy({
+    by: ['categoryName'],
+    where: { householdId, ...periodWhere, categoryName: { in: expenseCategoryNames }, type: TransactionType.INCOME, isRefund: true },
+    _sum: { amount: true },
+  });
+  const refundOf = new Map(refunds.map((r) => [r.categoryName, r._sum?.amount?.toNumber() || 0]));
+
   const result = await prisma.transaction.groupBy({
     by: ['categoryName'],
     where: {
       householdId,
       ...periodWhere,
       categoryName: { in: expenseCategoryNames },
+      NOT: { type: TransactionType.INCOME, isRefund: true },
     },
     _sum: {
       amount: true,
     },
     _count: true,
-    orderBy: {
-      _sum: {
-        amount: 'asc', // Most negative (highest spending) first
-      },
-    },
   });
 
+  // Net of the refunds; a category given back in full (or only refunded, which never gets a row here) is left out, and
+  // the order is by the net total, highest first.
   return result.map((r) => {
     if (!r.categoryName) return null;
     const color = isCustomCategoryName(r.categoryName)
@@ -1855,10 +1866,12 @@ export async function getSpendingByCategory(query: TransactionSummaryQuery) {
     return {
       categoryName: r.categoryName,
       categoryColor: color,
-      total: Math.abs(r._sum?.amount?.toNumber() || 0),
+      total: Math.abs(r._sum?.amount?.toNumber() || 0) - (refundOf.get(r.categoryName) ?? 0),
       count: r._count,
     };
-  }).filter((r): r is { categoryName: string; categoryColor: string; total: number; count: number } => r !== null);
+  })
+    .filter((r): r is { categoryName: string; categoryColor: string; total: number; count: number } => r !== null && r.total > 0)
+    .sort((a, b) => b.total - a.total);
 }
 
 /**
@@ -1929,7 +1942,15 @@ export async function getMonthlyRecap(query: { householdId: string; month?: stri
     
     const amount = t.amount.toNumber();
     
-    if (t.type === TransactionType.INCOME) {
+    if (t.type === TransactionType.INCOME && t.isRefund) {
+      // A refund cancels an expense (its own category): it is not income
+      const absAmount = Math.abs(amount);
+      expenses -= absAmount;
+      if (t.categoryName) {
+        const current = categoryTotals.get(t.categoryName) || { total: 0, count: 0 };
+        categoryTotals.set(t.categoryName, { total: current.total - absAmount, count: current.count });
+      }
+    } else if (t.type === TransactionType.INCOME) {
       income += amount;
     } else if (t.type === TransactionType.EXPENSE) {
       const absAmount = Math.abs(amount);
@@ -1956,6 +1977,12 @@ export async function getMonthlyRecap(query: { householdId: string; month?: stri
     }
   }
 
+  // A refund of a purchase from an earlier month can leave the month's spending, and each category, below zero: shown as 0.
+  expenses = Math.max(0, expenses);
+  for (const [name, data] of categoryTotals.entries()) {
+    if (data.total <= 0) categoryTotals.delete(name);
+  }
+
   // Calculate previous month stats for comparison
   let prevIncome = 0;
   let prevExpenses = 0;
@@ -1967,12 +1994,16 @@ export async function getMonthlyRecap(query: { householdId: string; month?: stri
       continue;
     }
     const amount = t.amount.toNumber();
-    if (t.type === TransactionType.INCOME) {
+    if (t.type === TransactionType.INCOME && t.isRefund) {
+      prevExpenses -= Math.abs(amount);
+    } else if (t.type === TransactionType.INCOME) {
       prevIncome += amount;
     } else if (t.type === TransactionType.EXPENSE) {
       prevExpenses += Math.abs(amount);
     }
   }
+
+  prevExpenses = Math.max(0, prevExpenses);
 
   // Get custom categories for color mapping
   const customExpense = await prisma.category.findMany({
