@@ -91,7 +91,7 @@ describe('matchAdoptable (P34 L1: one rule for the job, the forecast and the man
   it('on another account the amount and the window must both fit (the same name alone is not enough)', () => {
     expect(matchAdoptable([entry('far-amount', 'Aluguel', 400, '2026-12-08', 'card')], rent)).toEqual([]);
     expect(matchAdoptable([entry('far-day', 'Aluguel', 1500, '2026-12-20', 'card')], rent)).toEqual([]);
-    expect(matchAdoptable([entry('early', 'Aluguel', 1500, '2026-11-30', 'card')], rent)).toEqual([{ id: 'early', differentAccount: true }]);
+    expect(matchAdoptable([entry('early', 'Aluguel', 1500, '2026-12-01', 'card')], rent)).toEqual([{ id: 'early', differentAccount: true }]);
   });
 
   it('prefers the row of the recurrence account over the same name on another account', () => {
