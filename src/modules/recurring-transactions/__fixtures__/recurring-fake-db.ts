@@ -33,6 +33,8 @@ const SPECS: Record<string, { unique: string[][]; defaults: () => Record<string,
   recurringTransactionShare: { unique: [['recurringTransactionId', 'personId']], defaults: () => ({ percent: null, amount: null }) },
   // P34: how an entry became an occurrence, and the pairs the user undid
   recurringLinkMark: { unique: [['recurringTransactionId', 'transactionId']], defaults: () => ({ competenceFilled: false, rejected: false }) },
+  // P34 L3: the occurrences the user skipped (history shown on the list)
+  recurringSkip: { unique: [['recurringTransactionId', 'dueDate']], defaults: () => ({}) },
 };
 
 type Store = Record<string, Row[]>;
@@ -244,6 +246,7 @@ export const fakePrisma = {
   transactionShare: table('transactionShare'),
   recurringTransactionShare: table('recurringTransactionShare'),
   recurringLinkMark: table('recurringLinkMark'),
+  recurringSkip: table('recurringSkip'),
   /** External refs (card statement import) do not exist in these scenarios: nothing is linked. */
   transactionExternalRef: {
     findMany: vi.fn(async () => []),
