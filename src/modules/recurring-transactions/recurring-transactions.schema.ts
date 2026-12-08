@@ -186,6 +186,16 @@ export const payNextOccurrenceSchema = z.object({
 
 export type PayNextOccurrenceInput = z.infer<typeof payNextOccurrenceSchema>;
 
+/** Skip the next occurrence (POST /recurring-transactions/:id/skip): `dueDate` guards against a second tap. */
+export const skipOccurrenceSchema = z.object({
+  dueDate: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, 'dueDate must be YYYY-MM-DD').optional(),
+});
+
+/** Link an entry that already exists as the next occurrence (POST /recurring-transactions/:id/link-transaction). */
+export const linkOccurrenceSchema = z.object({
+  transactionId: z.string().uuid(),
+});
+
 /**
  * Detect recurring expenses (POST /recurring-transactions/detect) and apply the chosen candidates
  * (POST /recurring-transactions/detect/apply). Caps keep the work bounded.
