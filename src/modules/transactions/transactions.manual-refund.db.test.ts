@@ -110,4 +110,62 @@ describe.skipIf(!adminUrl)('manual refund on a real database', () => {
     ).rejects.toThrow(/Estorno só vale para receita/);
     expect(await prisma.transaction.count({ where: { householdId } })).toBe(before);
   });
+
+  // ---- a refund keeps the expense category of the purchase: everything that reads it must take it off the spending ----
+
+  it('on a card the refund (income type, purchase category) lowers every figure of the invoice and of the next one', async () => {
+    const card = (
+      await prisma.account.create({
+        data: { householdId, name: 'Cartao Estorno', type: 'CREDIT', closingDay: 25, dueDay: 5, creditLimit: 5000, totalLimit: 5000, availableLimit: 5000 },
+      })
+    ).id;
+    await post({ accountId: card, type: 'EXPENSE', categoryName: 'FOOD', amount: 200, description: 'compra', date: '2026-08-10' });
+    await post({ accountId: card, type: 'INCOME', categoryName: 'FOOD', amount: 50, description: 'devolucao', date: '2026-08-11', isRefund: true });
+    const inv = await import('./credit-card-invoice.service.js');
+
+    const august = (await inv.calculateCreditCardInvoice(card, '2026-08', householdId)).data;
+    expect(
+      [august.total, august.invoiceAmount, august.remainingToPay, august.statementTotal, august.currentExpenses, august.debtTotal].map(cents),
+    ).toEqual([15000, 15000, 15000, 15000, 15000, 15000]);
+
+    const september = (await inv.calculateCreditCardInvoice(card, '2026-09', householdId)).data;
+    expect(cents(september.previousOpenAmount)).toBe(15000);
+
+    const { openingDebtFromMovements } = await import('./credit-card-opening-debt.js');
+    const moves = await prisma.transaction.findMany({ where: { accountId: card } });
+    const balance = (await prisma.account.findUniqueOrThrow({ where: { id: card } })).balance;
+    expect(openingDebtFromMovements(balance, moves as never, card)).toBe(0);
+  });
+
+  it('the budget spending of the category takes the refund off', async () => {
+    const { budgetSpendingWhere, sumSpending } = await import('../budgets/budget-spending.js');
+    await post({ accountId: checkingId, type: 'EXPENSE', categoryName: 'ENTERTAINMENT', amount: 100, description: 'cinema', date: '2026-07-10' });
+    await post({ accountId: checkingId, type: 'INCOME', categoryName: 'ENTERTAINMENT', amount: 30, description: 'devolucao', date: '2026-07-11', isRefund: true });
+    const rows = await prisma.transaction.findMany({
+      where: budgetSpendingWhere({ householdId, categoryName: 'ENTERTAINMENT', type: 'EXPENSE' }, {}),
+    });
+    expect(Math.round(sumSpending(rows) * 100)).toBe(7000);
+  });
+
+  const clothing = async () => {
+    await post({ accountId: checkingId, type: 'EXPENSE', categoryName: 'CLOTHING', amount: 100, description: 'camisa', date: '2026-06-10' });
+    await post({ accountId: checkingId, type: 'INCOME', categoryName: 'CLOTHING', amount: 30, description: 'devolucao', date: '2026-06-11', isRefund: true });
+  };
+
+  it('the month summary counts the refund as less spending, never as income', async () => {
+    await clothing();
+    const summary = await svc.getTransactionSummary({ householdId, month: '2026-06' } as never);
+    expect([summary.income, summary.expenses, summary.balance]).toEqual([0, 70, -70]);
+  });
+
+  it('the spending by category takes the refund off its category', async () => {
+    const byCategory = await svc.getSpendingByCategory({ householdId, month: '2026-06' } as never);
+    expect(byCategory.find((c) => c.categoryName === 'CLOTHING')?.total).toBe(70);
+  });
+
+  it('the monthly recap counts the refund as less spending, never as income', async () => {
+    const recap = await svc.getMonthlyRecap({ householdId, month: '2026-06' });
+    expect([recap.summary.income, recap.summary.expenses]).toEqual([0, 70]);
+    expect(recap.categoryBreakdown.find((c) => c.categoryName === 'CLOTHING')?.total).toBe(70);
+  });
 });

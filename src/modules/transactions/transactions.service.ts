@@ -1790,7 +1790,9 @@ export async function getTransactionSummary(query: TransactionSummaryQuery) {
     
     const amount = t.amount.toNumber();
     // Check by transaction type first (new system)
-    if (t.type === TransactionType.INCOME) {
+    if (t.type === TransactionType.INCOME && t.isRefund) {
+      expenses -= Math.abs(amount); // A refund cancels an expense: it is not income
+    } else if (t.type === TransactionType.INCOME) {
       income += amount;
     } else if (t.type === TransactionType.EXPENSE) {
       expenses += Math.abs(amount);
@@ -1829,12 +1831,21 @@ export async function getSpendingByCategory(query: TransactionSummaryQuery) {
   const expenseCategoryNames = [...expenseSystem, ...customExpense.map((c) => toCustomCategoryName(c.id))];
   const customColorMap = new Map(customExpense.map((c) => [toCustomCategoryName(c.id), c.color ?? '#64748B']));
 
+  // A refund (income marked isRefund, in the category of the purchase) takes its amount off that category.
+  const refunds = await prisma.transaction.groupBy({
+    by: ['categoryName'],
+    where: { householdId, ...periodWhere, categoryName: { in: expenseCategoryNames }, type: TransactionType.INCOME, isRefund: true },
+    _sum: { amount: true },
+  });
+  const refundOf = new Map(refunds.map((r) => [r.categoryName, r._sum?.amount?.toNumber() || 0]));
+
   const result = await prisma.transaction.groupBy({
     by: ['categoryName'],
     where: {
       householdId,
       ...periodWhere,
       categoryName: { in: expenseCategoryNames },
+      NOT: { type: TransactionType.INCOME, isRefund: true },
     },
     _sum: {
       amount: true,
@@ -1855,7 +1866,7 @@ export async function getSpendingByCategory(query: TransactionSummaryQuery) {
     return {
       categoryName: r.categoryName,
       categoryColor: color,
-      total: Math.abs(r._sum?.amount?.toNumber() || 0),
+      total: Math.abs(r._sum?.amount?.toNumber() || 0) - (refundOf.get(r.categoryName) ?? 0),
       count: r._count,
     };
   }).filter((r): r is { categoryName: string; categoryColor: string; total: number; count: number } => r !== null);
@@ -1929,7 +1940,15 @@ export async function getMonthlyRecap(query: { householdId: string; month?: stri
     
     const amount = t.amount.toNumber();
     
-    if (t.type === TransactionType.INCOME) {
+    if (t.type === TransactionType.INCOME && t.isRefund) {
+      // A refund cancels an expense (its own category): it is not income
+      const absAmount = Math.abs(amount);
+      expenses -= absAmount;
+      if (t.categoryName) {
+        const current = categoryTotals.get(t.categoryName) || { total: 0, count: 0 };
+        categoryTotals.set(t.categoryName, { total: current.total - absAmount, count: current.count });
+      }
+    } else if (t.type === TransactionType.INCOME) {
       income += amount;
     } else if (t.type === TransactionType.EXPENSE) {
       const absAmount = Math.abs(amount);
@@ -1967,7 +1986,9 @@ export async function getMonthlyRecap(query: { householdId: string; month?: stri
       continue;
     }
     const amount = t.amount.toNumber();
-    if (t.type === TransactionType.INCOME) {
+    if (t.type === TransactionType.INCOME && t.isRefund) {
+      prevExpenses -= Math.abs(amount);
+    } else if (t.type === TransactionType.INCOME) {
       prevIncome += amount;
     } else if (t.type === TransactionType.EXPENSE) {
       prevExpenses += Math.abs(amount);
