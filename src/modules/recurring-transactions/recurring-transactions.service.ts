@@ -13,6 +13,7 @@ import { addMonthsClamped, anchorDayOf, dayString, localDate, monthBoundsUtc } f
 import { normalizeDescription } from './detect.js';
 import { recurrenceNameKeys } from './recurring-aliases.js';
 import { adoptWindowStart, rankAdoptable } from './recurring-adopt-match.js';
+import { loadAdoptCandidates, loadForeignNames } from './recurring-equivalent.js';
 import { FOLLOW_LOOKAHEAD_DAYS, followLastAmountInTx, plusDays } from './recurring-follow.js';
 import { applyDefaultSharesInTx, assertDefaultSharesUsable, loadDefaultShares, replaceDefaultSharesInTx } from './recurring-default-shares.js';
 import type {
@@ -675,37 +676,23 @@ export async function executeRecurringTransaction(
 
       // The month holds no occurrence of this recurrence, but another path may already have entered the charge without
       // the link (a confirmed notification capture, the card statement, the sheet, or a hand-typed row). Adopt it
-      // instead of creating a duplicate: same household and account, same type, unlinked, dated from a few days before
-      // the due day (even in the previous month) to the end of its month, and the same name or a similar one with a
-      // close amount (rules in recurring-adopt-match.ts). The row is not changed apart from the link and its planned amount (the
-      // forecast of the month; its amount stays what was paid). The link is
+      // instead of creating a duplicate: same household and type, unlinked, dated from a few days before the due day
+      // (even in the previous month) to the end of its month, on the recurrence's account or (a service registered on
+      // one account and charged on another) on any other with the same name, a close amount and the day window (rules in
+      // recurring-adopt-match.ts, the same ones the forecasts and the manual entry use). The row is not changed apart
+      // from the link and its planned amount (the forecast of the month; its amount stays what was paid). The link is
       // conditional (still unlinked): a writer that does not take this lock cannot be adopted twice, and the next
       // candidate is tried.
       const names = recurrenceNameKeys(recurring.description, recurring.aliases);
       if (names.size > 0) {
         const dueDay = dayString(transactionDate);
-        const rows = await tx.transaction.findMany({
-          where: {
-            householdId,
-            accountId: recurring.accountId,
-            type: transactionType,
-            recurringTransactionId: null,
-            date: { gte: new Date(`${adoptWindowStart(dueDay)}T00:00:00.000Z`), lt: end },
-          },
-          orderBy: [{ date: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-          select: { id: true, description: true, amount: true, date: true },
-        });
-        const others = rows.length
-          ? await tx.recurringTransaction.findMany({
-              where: { householdId, isActive: true, id: { not: recurring.id } },
-              select: { description: true, aliases: true },
-            })
-          : [];
+        const rows = await loadAdoptCandidates(tx, { householdId, from: adoptWindowStart(dueDay), toInclusive: dueDay, type: transactionType });
+        const others = rows.length ? await loadForeignNames(tx, householdId, recurring.id) : [];
         const foreignNames = new Set<string>();
-        for (const other of others) for (const key of recurrenceNameKeys(other.description, other.aliases)) if (!names.has(key)) foreignNames.add(key);
+        for (const other of others) for (const key of other.keys) if (!names.has(key)) foreignNames.add(key);
         const ranked = rankAdoptable(
-          rows.map((r) => ({ id: r.id, description: r.description, amount: Number(r.amount.toString()), date: dayString(r.date) })),
-          { names, expectedAmounts: [fullAmount, occurrenceAmount], dueDay, foreignNames },
+          rows.map((r) => ({ id: r.id, description: r.description, amount: Number(r.amount.toString()), date: dayString(r.date), accountId: r.accountId })),
+          { names, expectedAmounts: [fullAmount, occurrenceAmount], dueDay, foreignNames, accountId: recurring.accountId },
         );
         for (const candidateId of ranked) {
           const linked = await tx.transaction.updateMany({

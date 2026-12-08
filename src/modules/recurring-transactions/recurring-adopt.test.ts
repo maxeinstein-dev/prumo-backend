@@ -84,10 +84,11 @@ describe('executeRecurringTransaction adopts an imported transaction of the mont
     expect(rowById('transaction', tx.id).recurringTransactionId).toBeNull();
   });
 
-  it('does not adopt another account, a row too early or in the next month, a row already linked or another household', async () => {
+  it('does not adopt another account with a far amount, a row too early or in the next month, a row already linked or another household', async () => {
     const rec = seedRecurrence({ householdId: HH, accountId: ACC, description: 'Seguro Alfa', amount: 90, nextRunAt: '2026-10-05' });
     const other = seedRecurrence({ householdId: HH, accountId: ACC, description: 'Outro', amount: 1, nextRunAt: '2026-12-01' });
-    const elsewhere = imported({ description: 'Seguro Alfa', sourceRef: 'ofx:2', accountId: OTHER_ACC });
+    // another account is adopted only when the amount and the days fit too (P34 L1): here the amount is far from 90
+    const elsewhere = imported({ description: 'Seguro Alfa', sourceRef: 'ofx:2', accountId: OTHER_ACC, amount: 400 });
     const tooEarly = imported({ description: 'Seguro Alfa', sourceRef: 'ofx:3', date: '2026-09-27' });
     const nextMonth = imported({ description: 'Seguro Alfa', sourceRef: 'ofx:4', date: '2026-11-01' });
     const taken = imported({ description: 'Seguro Alfa', sourceRef: 'ofx:5', recurringTransactionId: other.id });
@@ -96,6 +97,15 @@ describe('executeRecurringTransaction adopts an imported transaction of the mont
     expect(result.skipped).toBe(false);
     for (const t of [elsewhere, tooEarly, nextMonth, foreign]) expect(rowById('transaction', t.id).recurringTransactionId).toBeNull();
     expect(rowById('transaction', taken.id).recurringTransactionId).toBe(other.id);
+  });
+
+  it('adopts the same service charged on another account (same name, close amount, inside the window) and keeps its account', async () => {
+    const rec = seedRecurrence({ householdId: HH, accountId: ACC, description: 'Seguro Alfa', amount: 90, nextRunAt: '2026-10-05' });
+    const onOther = imported({ description: 'Seguro Alfa', sourceRef: 'ofx:2', accountId: OTHER_ACC });
+    const result = await run(rec.id);
+    expect(result.skipped).toBe(true);
+    expect(rowsOf('transaction')).toHaveLength(1);
+    expect(rowById('transaction', onOther.id)).toMatchObject({ recurringTransactionId: rec.id, accountId: OTHER_ACC });
   });
 
   it('with several candidates adopts only the oldest and creates nothing', async () => {
