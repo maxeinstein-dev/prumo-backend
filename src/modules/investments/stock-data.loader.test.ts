@@ -135,8 +135,17 @@ describe('refreshStockData', () => {
       [2024, 104],
       [2025, 105],
     ]);
+    // The ITR of the year before only matters while this year's does not exist (its quarters are older than the DFP).
+    expect(calls.some((u) => u.includes('itr_cia_aberta_2025'))).toBe(false);
     // L21b: twelve months up to September 2026 = 2025 (105) − Jan–Sep 2025 (80) + Jan–Sep 2026 (90).
     expect(state.ttm).toEqual([expect.objectContaining({ cnpj: A, periodEnd: new Date('2026-09-30T00:00:00Z'), netIncome: 115 })]);
+  });
+
+  it('in the first months of the year, without the ITR of the year yet, reads the one of the year before', async () => {
+    const { db } = fakeDb();
+    const { fetch, calls } = fakeFetch({ missing: ['dfp_cia_aberta_2027', 'itr_cia_aberta_2027'] });
+    await refreshStockData({ fetch, db, today: () => '2027-02-10' });
+    expect(calls).toEqual(expect.arrayContaining([expect.stringContaining('itr_cia_aberta_2027.zip'), expect.stringContaining('itr_cia_aberta_2026.zip')]));
   });
 
   it('takes the liquidity already read by the FII job instead of downloading the COTAHIST again', async () => {
