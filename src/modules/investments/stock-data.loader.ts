@@ -18,6 +18,11 @@ import { companiesFromFca, dfpReader, itrReader, ttmOf, type ItrQuarter, type St
  */
 
 const MAX_AGE_MS = 8 * 86_400_000;
+/**
+ * Wednesdays at 06:30 UTC: a day of its own, never right after the sectors and the FIIs (Mondays), so the memory of the
+ * three loads never adds up in the server. It reads the COTAHIST itself.
+ */
+export const STOCK_DATA_CRON = '30 6 * * 3';
 const BASE = 'https://dados.cvm.gov.br/dados/CIA_ABERTA/DOC';
 const fcaUrl = (y: number) => `${BASE}/FCA/DADOS/fca_cia_aberta_${y}.zip`;
 const dfpUrl = (y: number) => `${BASE}/DFP/DADOS/dfp_cia_aberta_${y}.zip`;
@@ -164,11 +169,9 @@ async function readDfp(zip: ZipArchive, y: number, reader: ReturnType<typeof dfp
   }
 }
 
-/**
- * At boot, fills the tables when empty or older than eight days; after that the FII job refreshes them every week with
- * the COTAHIST it already read (app.ts).
- */
+/** Schedules the weekly refresh (its own day) and, at boot, fills the tables when empty or older than eight days. */
 export async function startStockData(opts: {
+  schedule?: (expression: string, task: () => void | Promise<void>) => unknown;
   refresh?: () => Promise<StockRefreshResult>;
   db?: Pick<typeof prisma, 'stockCompany' | 'stockTtm'>;
   now?: () => number;
@@ -177,6 +180,11 @@ export async function startStockData(opts: {
   const refresh = opts.refresh ?? (() => refreshStockData());
   const log = opts.log ?? ((m: string) => console.log(m));
   const db = opts.db ?? prisma;
+  const run = async (why: string) => {
+    const r = await refresh();
+    log(`[stock-data] ${why}: ${r.ok ? `${r.companies} tickers, ${r.years} years` : 'kept the tables'}${r.warnings.length ? ` (${r.warnings.join('; ')})` : ''}`);
+  };
+  opts.schedule?.(STOCK_DATA_CRON, () => run('weekly refresh').catch((e: unknown) => log(`[stock-data] weekly refresh failed: ${messageOf(e)}`)));
   try {
     const stats = (await db.stockCompany.aggregate({ _count: { _all: true }, _max: { updatedAt: true } })) as { _count: { _all: number }; _max: { updatedAt: Date | null } };
     const newest = stats._max.updatedAt?.getTime() ?? 0;
@@ -185,8 +193,7 @@ export async function startStockData(opts: {
     const why =
       stats._count._all === 0 ? 'table empty' : ttm._count._all === 0 ? 'twelve months empty' : (opts.now ?? Date.now)() - newest > MAX_AGE_MS ? 'table older than eight days' : null;
     if (!why) return;
-    const r = await refresh();
-    log(`[stock-data] ${why}: ${r.ok ? `${r.companies} tickers, ${r.years} years` : 'kept the tables'}${r.warnings.length ? ` (${r.warnings.join('; ')})` : ''}`);
+    await run(why);
   } catch (e) {
     log(`[stock-data] could not check the tables: ${messageOf(e)}`);
   }

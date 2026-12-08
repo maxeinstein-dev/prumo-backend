@@ -298,12 +298,6 @@ export async function startServer(): Promise<void> {
             import('./modules/investments/fii-data.loader.js'),
             import('./modules/investments/stock-data.loader.js'),
           ]);
-          // Carteira L21: the companies load right after the FIIs, with the COTAHIST those already read.
-          const withStocks = async (r: Awaited<ReturnType<typeof refreshFiiData>>) => {
-            const s = await refreshStockData({ liquidity: r.cotahist });
-            console.log(`[stock-data] after the FIIs: ${s.ok ? `${s.companies} tickers, ${s.years} years` : 'kept the tables'}${s.warnings.length ? ` (${s.warnings.join('; ')})` : ''}`);
-            return r;
-          };
           const schedule = (expression: string, task: () => void) => cron.schedule(expression, task, { timezone: 'UTC' });
           // Carteira L19: the numbers of the FIIs (answers of the rating) ride on the informe the sector job downloads;
           // a daily check fills them on its own only when they are empty or older than eight days.
@@ -314,14 +308,15 @@ export async function startServer(): Promise<void> {
               let mensal: { year: number; zip: ZipArchive } | null = null;
               const sectors = await refreshSectorSuggestions({ onInformeMensal: async (year, zip) => void (mensal = { year, zip }) });
               if (mensal) {
-                const r = await refreshFiiData({ mensal }).then(withStocks);
+                const r = await refreshFiiData({ mensal });
                 console.log(`[fii-data] with the sectors: ${r.ok ? `${r.funds} FIIs, ${r.months} informes` : 'kept the tables'}${r.warnings.length ? ` (${r.warnings.join('; ')})` : ''}`);
               }
               return sectors;
             },
           })
-            .then(() => startFiiData({ schedule, refresh: () => refreshFiiData().then(withStocks) }))
-            .then(() => startStockData({}));
+            .then(() => startFiiData({ schedule }))
+            // Carteira L21: the companies on a day of their own (stock-data.loader.ts), never stacked on the FIIs.
+            .then(() => startStockData({ schedule, refresh: () => refreshStockData() }));
         }
       } catch (error) {
         console.error('⚠️  Database connection failed:', error);

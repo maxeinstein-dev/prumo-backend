@@ -182,7 +182,9 @@ describe('startStockData', () => {
   it('runs on its own day of the week (never right after the sectors and the FIIs, to keep the memory low)', async () => {
     const schedule = vi.fn();
     const weekly = ok();
-    await startStockData({ schedule, refresh: weekly, db: fakeDb([{ ticker: 'TEST3', updatedAt: new Date(NOW) }]).db, now: () => NOW });
+    const filled = fakeDb([{ ticker: 'TEST3', updatedAt: new Date(NOW) }]);
+    filled.state.ttm.push({ cnpj: A, updatedAt: new Date(NOW) }); // fresh: nothing to load at boot
+    await startStockData({ schedule, refresh: weekly, db: filled.db, now: () => NOW });
     expect(STOCK_DATA_CRON).toBe('30 6 * * 3'); // Wednesdays at 06:30 UTC; the FIIs ride on Mondays
     expect(schedule).toHaveBeenCalledWith(STOCK_DATA_CRON, expect.any(Function));
     await (schedule.mock.calls[0]![1] as () => Promise<void>)();
