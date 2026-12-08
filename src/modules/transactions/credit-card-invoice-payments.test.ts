@@ -263,24 +263,25 @@ describe('calculateCreditCardInvoice payments by invoice tag', () => {
     expect((await invoice('2026-10')).previousBalance).toBeCloseTo(4793.57, 2);
   });
 
-  it('counts a payment dated today and, by default, uses the UTC date of now', async () => {
+  it('counts a payment dated today and, by default, uses the Sao Paulo day of now (not the UTC day)', async () => {
     seedSepAndOct();
     store.rows.push(payment('2026-09-02', 4793.57, '2026-09'), payment('2026-10-06', 100, '2026-10'));
     vi.useFakeTimers();
     try {
-      // 2026-10-06 22:00 in UTC-3 is already 2026-10-07 01:00 UTC: payment of the 6th is in the past either way
+      // 2026-10-06 22:00 in UTC-3 is already 2026-10-07 01:00 UTC: the payment of the 6th is in the past either way
       vi.setSystemTime(new Date('2026-10-06T22:00:00-03:00'));
       const oct = (await calculateCreditCardInvoice(CARD.id, '2026-10', CARD.householdId, { limit: 5 })).data;
       expect(oct.currentPayments).toBe(100);
 
-      // 2026-10-05 21:00 in UTC-3 is 2026-10-06 00:00 UTC: the payment dated the 6th (UTC date-only) counts
+      // 2026-10-05 21:00 in UTC-3 is 2026-10-06 00:00 UTC, but it is still the 5th here: a payment dated the 6th is the future
       vi.setSystemTime(new Date('2026-10-05T21:00:00-03:00'));
       const early = (await calculateCreditCardInvoice(CARD.id, '2026-10', CARD.householdId, { limit: 5 })).data;
-      expect(early.currentPayments).toBe(100);
+      expect(early.currentPayments).toBe(0);
 
-      vi.setSystemTime(new Date('2026-10-05T20:59:00-03:00'));
-      const before = (await calculateCreditCardInvoice(CARD.id, '2026-10', CARD.householdId, { limit: 5 })).data;
-      expect(before.currentPayments).toBe(0);
+      // At midnight in Sao Paulo the 6th begins and the payment counts
+      vi.setSystemTime(new Date('2026-10-06T00:00:00-03:00'));
+      const dawn = (await calculateCreditCardInvoice(CARD.id, '2026-10', CARD.householdId, { limit: 5 })).data;
+      expect(dawn.currentPayments).toBe(100);
     } finally {
       vi.useRealTimers();
     }

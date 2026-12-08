@@ -4,7 +4,7 @@ import { invoicePaymentCardId, invoicePaymentOfCardWhere, isInvoicePayment, with
 import { dayString } from '../recurring-transactions/recurring-dates.js';
 import { buildFgtsForecast } from '../payroll/payroll-events.js';
 import { employmentInclude, toEmploymentData } from '../payroll/payroll.links.js';
-import { utcToday } from '../transactions/transactions.service.js';
+import { saoPauloTodayDate } from '../../shared/utils/sao-paulo-today.js';
 import { listPositions, loadAccount } from '../investments/investments.service.js';
 import {
   buildNetWorth,
@@ -68,7 +68,7 @@ export function effectOn(row: Row, accountId: string): number | null {
 
 export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResponse> {
   const { householdId } = params;
-  const today = dayString(params.today ?? utcToday());
+  const today = dayString(params.today ?? saoPauloTodayDate());
   const months = monthsEndingAt(today.slice(0, 7), params.months);
   const first = months[0]!;
   const last = months[months.length - 1]!;

@@ -29,6 +29,7 @@ import { AppError } from '../shared/errors/index.js';
 import { anchorDayOf } from '../modules/recurring-transactions/recurring-dates.js';
 import { calculateNextRunDate, executeRecurringTransaction, occurrenceDateFor } from '../modules/recurring-transactions/recurring-transactions.service.js';
 import { utcToday } from '../modules/transactions/transactions.service.js';
+import { saoPauloTodayDate } from '../shared/utils/sao-paulo-today.js';
 
 /** Raised after the loop when some recurrences failed; carries only their ids (never names or amounts). */
 export class RecurrenceRunError extends Error {
@@ -42,7 +43,7 @@ export class RecurrenceRunError extends Error {
  * Process all due recurring transactions
  */
 export async function processDueRecurringTransactions() {
-  const today = utcToday(); // UTC day, the same "today" the rest of the API uses
+  const today = saoPauloTodayDate(); // the Sao Paulo day (the same "today" the rest of the API uses), as a UTC-midnight date
 
   console.log(`[CronJob] Starting processing at ${today.toISOString().split('T')[0]}`);
 

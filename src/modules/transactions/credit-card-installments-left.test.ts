@@ -12,9 +12,9 @@ const db = vi.hoisted(() => ({
 const invoices = vi.hoisted(() => new Map<string, { state: string; installments: number; ids: string[] }>());
 
 vi.mock('../../shared/db/prisma.js', () => ({ prisma: db }));
+vi.mock('../../shared/utils/sao-paulo-today.js', () => ({ saoPauloTodayDate: () => new Date(Date.UTC(2026, 10, 13)) }));
 vi.mock('./transactions.service.js', async (orig) => ({
   ...(await orig<object>()),
-  utcToday: () => new Date(Date.UTC(2026, 10, 13)),
   calculateCreditCardInvoice: vi.fn(async (_account: string, month: string) => {
     const inv = invoices.get(month) ?? { state: 'open', installments: 0, ids: [] };
     return {

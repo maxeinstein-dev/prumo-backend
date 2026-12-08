@@ -10,7 +10,7 @@ import { pickEffectiveBudgets, monthStartOf } from '../budgets/budget-effective.
 import { effectiveLimitCents } from '../budgets/budget-income-share.js';
 import { loadIncomeBasesFor } from '../budgets/income-base.loader.js';
 import { expectedIncomeByMonth } from '../transactions/credit-card-commitment.js';
-import { utcToday } from '../transactions/transactions.service.js';
+import { saoPauloTodayDate } from '../../shared/utils/sao-paulo-today.js';
 import { recurrenceEvents } from './cash-flow.loader.js';
 import { AVERAGE_MONTHS, buildPurchaseSimulation, splitInstallmentCents, type PurchaseSimulation } from './purchase-simulation.js';
 
@@ -53,7 +53,7 @@ function add(map: Map<string, Map<string, number>>, month: string, category: str
  */
 export async function loadPurchaseSimulation(params: PurchaseSimulationParams): Promise<PurchaseSimulation> {
   const { householdId, totalAmount, installments } = params;
-  const today = dayString(params.today ?? utcToday());
+  const today = dayString(params.today ?? saoPauloTodayDate());
   const currentMonth = today.slice(0, 7);
   const parts = splitInstallmentCents(Math.round(totalAmount * 100), installments);
 

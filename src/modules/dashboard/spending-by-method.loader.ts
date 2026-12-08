@@ -6,7 +6,7 @@ import { storedToCents } from '../people/money.js';
 import { loadTheirShares, signedOwnCents } from '../people/own-share.js';
 import { dayString } from '../recurring-transactions/recurring-dates.js';
 import { addMonthKey } from '../transactions/credit-card-commitment.js';
-import { utcToday } from '../transactions/transactions.service.js';
+import { saoPauloTodayDate } from '../../shared/utils/sao-paulo-today.js';
 
 /**
  * How the spending of each month was paid: on a credit card or from the other accounts (checking, cash, savings).
@@ -68,7 +68,7 @@ async function monthCents(householdId: string, month: string, creditIds: Readonl
 /** The last `months` months up to `to` (default: the month of today), oldest first, and the totals of the period. */
 export async function loadSpendingByMethod(params: { householdId: string; months: number; to?: string; today?: Date }): Promise<SpendingByMethod> {
   const { householdId } = params;
-  const to = params.to ?? dayString(params.today ?? utcToday()).slice(0, 7);
+  const to = params.to ?? dayString(params.today ?? saoPauloTodayDate()).slice(0, 7);
   const keys = Array.from({ length: params.months }, (_, i) => addMonthKey(to, i - params.months + 1));
   // Closed cards too: their past purchases were still made on credit.
   const accounts = await prisma.account.findMany({ where: { householdId }, select: { id: true, type: true } });
