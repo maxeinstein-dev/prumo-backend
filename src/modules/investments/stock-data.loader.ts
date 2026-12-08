@@ -89,7 +89,7 @@ export async function refreshStockData(
   const wanted = new Set(companies.map((c) => c.cnpj));
 
   // The DFP of this year (it exists once a company closes its fiscal year) and the five before, one at a time.
-  const reader = dfpReader();
+  const reader = dfpReader(wanted);
   for (let y = year; y >= year - 5; y--) {
     try {
       const zip = await zipOf(fetchFn, dfpUrl(y), DFP_LIMITS);

@@ -160,7 +160,15 @@ const PARTS: Partial<Record<Field, string[]>> = { loans: ['2.01.04', '2.02.01'],
  * each file (its first line is the header). A value seen in two files keeps the one of the newer DFP (DT_REFER); the
  * consolidated statement wins over the individual.
  */
-export function dfpReader() {
+/** The accounts each statement is read for: a line without one of them is skipped before it is split. */
+const WANTED_LINE: Record<Kind, RegExp> = {
+  DRE: /;3\.(01|05|11|99\.01\.\d\d);/,
+  BPA: /;1\.01\.0[12];/,
+  BPP: /;2\.\d\d(\.0[14])?;/,
+  DMPL: /;5\.04\.\d\d;/,
+};
+
+export function dfpReader(companies?: ReadonlySet<string>) {
   type Cell = { value: number; refer: string; consolidated: boolean };
   const cells = new Map<string, Map<string, Cell>>(); // cnpj|year -> field(+code) -> value
   const dmplSeen = new Set<string>(); // cnpj|year|consolidated with a DMPL
@@ -185,11 +193,19 @@ export function dfpReader() {
     line(line: string) {
       const text = line.replace(/\r$/, '');
       if (text.trim() === '') return;
-      const c = text.split(';');
       if (!head) {
-        head = Object.fromEntries(c.map((h, i) => [h, i]));
+        head = Object.fromEntries(text.split(';').map((h, i) => [h, i]));
         return;
       }
+      // Lines of ~700 MB of text pass here: a company or an account not read is left out before splitting the line.
+      if (companies && !companies.has(text.slice(0, text.indexOf(';')))) return;
+      if (kind === 'DMPL') {
+        // A DMPL of the year was filed: without lines of dividends it declared none (0).
+        const end = head['DT_FIM_EXERC'] ?? 10;
+        dmplSeen.add(`${text.slice(0, text.indexOf(';'))}|${Number(text.split(';', end + 1)[end]?.slice(0, 4))}|${consolidated}`);
+      }
+      if (!WANTED_LINE[kind].test(text)) return;
+      const c = text.split(';');
       const get = (name: string) => (head![name] === undefined ? '' : (c[head![name]!] ?? '').trim());
       const code = get('CD_CONTA');
       const year = Number(get('DT_FIM_EXERC').slice(0, 4));
@@ -198,7 +214,6 @@ export function dfpReader() {
       const refer = get('DT_REFER');
       const value = num(get('VL_CONTA'));
       if (kind === 'DMPL') {
-        dmplSeen.add(`${key}|${consolidated}`);
         const desc = get('DS_CONTA');
         if (!code.startsWith('5.04.') || !(desc.includes('Dividendo') || desc.includes('Juros sobre Capital'))) return;
         // Every column and line of dividends/JCP of the year add up: one slot per column and code.
