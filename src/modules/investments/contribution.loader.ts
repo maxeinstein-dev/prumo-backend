@@ -3,6 +3,7 @@ import { PLANNABLE_CLASSES, type PlannableClass } from './allocation.js';
 import { planContribution, type ContributionClass } from './contribution.js';
 import { loadPortfolio } from './portfolio.loader.js';
 import { ratingsOf } from './ratings.service.js';
+import { listStudyAssets } from './study.service.js';
 
 /** The local day of the server, which runs in the household's zone (America/Sao_Paulo). */
 function localToday(): string {
@@ -26,7 +27,11 @@ export async function loadContribution(opts: { householdId: string; ownerUserId:
   const all = portfolio.groups.flatMap((g) => g.classes);
   // The rating of each open asset of the person (typed, or from their own questions; carteira L16b).
   const planned = all.filter((c) => (PLANNABLE_CLASSES as readonly string[]).includes(c.assetClass));
-  const ratings = await ratingsOf(opts.householdId, opts.ownerUserId, planned.flatMap((c) => c.positions.map((p) => ({ id: p.id, assetClass: c.assetClass }))));
+  const [ratings, study] = await Promise.all([
+    ratingsOf(opts.householdId, opts.ownerUserId, planned.flatMap((c) => c.positions.map((p) => ({ id: p.id, assetClass: c.assetClass })))),
+    // Carteira L20: the assets of the person's study list (planContribution keeps only the rated ones).
+    listStudyAssets(opts.householdId, opts.ownerUserId),
+  ]);
   const classes = PLANNABLE_CLASSES.map((assetClass: PlannableClass) => {
     const c = all.find((x) => x.assetClass === assetClass);
     return {
@@ -40,7 +45,11 @@ export async function loadContribution(opts: { householdId: string; ownerUserId:
         rating: ratings.get(p.id)?.rating ?? null,
         pendingAnswers: ratings.get(p.id)?.pending ?? 0,
         priceCents: p.lastQuote ? Math.round(p.lastQuote.price * 100) : null,
-      })),
+      })).concat(
+        study.assets
+          .filter((a) => a.assetClass === assetClass)
+          .map((a) => ({ positionId: a.positionId, ticker: a.ticker, name: a.name, rating: a.rating, pendingAnswers: a.pending, priceCents: a.priceCents, study: true })),
+      ),
     };
   });
   const otherValueCents = all.filter((c) => c.assetClass === 'OTHER').reduce((s, c) => s + c.valueCents, 0);

@@ -197,7 +197,8 @@ async function detail(db: Db | typeof prisma, positionId: string, withValue = fa
 export async function listPositions(account: AccountRow, opts: { includeClosed?: boolean; asOf?: string }) {
   assertInvestmentAccount(account, false);
   const positions = (await prisma.investmentPosition.findMany({
-    where: { accountId: account.id, ...(opts.includeClosed ? {} : { closedAt: null }) },
+    // Carteira L20: the assets of the study list are not held and stay out of the account.
+    where: { accountId: account.id, study: false, ...(opts.includeClosed ? {} : { closedAt: null }) },
     orderBy: [{ createdAt: 'asc' }],
     include: { account: true },
   })) as unknown as PositionRow[];
@@ -332,17 +333,25 @@ export async function createPosition(account: AccountRow, input: CreatePositionI
   }
   assertAssetClassFitsKind(input.kind, input.assetClass);
   await assertGoal(account.householdId, input.savingsGoalId);
+  let studied: string | null = null;
   if (input.ticker) {
     const twin = await prisma.investmentPosition.findFirst({
       where: { accountId: account.id, ticker: input.ticker, closedAt: null },
-      select: { id: true },
+      select: { id: true, study: true },
     });
-    if (twin) throw new ConflictError('There is already an open position with this ticker in the account');
+    // Carteira L20: a ticker of the study list is taken over (its rating and answers stay) instead of refused.
+    if (twin?.study) studied = twin.id;
+    else if (twin) throw new ConflictError('There is already an open position with this ticker in the account');
   }
   const opening = input.opening ? buildMovement(input.kind, { type: 'OPENING', ...input.opening }) : null;
 
   const id = await prisma.$transaction(async (tx) => {
-    const created = await tx.investmentPosition.create({
+    const created = studied
+      ? await tx.investmentPosition.update({
+          where: { id: studied },
+          data: { study: false, kind: input.kind, assetClass: input.assetClass ?? null, name: input.name, savingsGoalId: input.savingsGoalId ?? null },
+        })
+      : await tx.investmentPosition.create({
       data: {
         householdId: account.householdId,
         accountId: account.id,
@@ -416,6 +425,9 @@ async function insertMovement(tx: Db, position: PositionRow, built: MovementData
   const created = (await tx.investmentMovement.create({
     data: { ...data, householdId: position.householdId, positionId: position.id },
   })) as unknown as MovementRow;
+  // Carteira L20: the first movement of an asset of the study list (Registrar compras, a capture, one typed) makes it held;
+  // its rating, answers and sector stay.
+  await tx.investmentPosition.updateMany({ where: { id: position.id, study: true }, data: { study: false } });
   return { movement: movementView(created), position: positionView(position, [...existing, created]) };
 }
 

@@ -127,7 +127,8 @@ export async function readPortfolioRows(opts: PortfolioScope) {
 
   const accountIds = accounts.map((a) => a.id);
   const positions = (await prisma.investmentPosition.findMany({
-    where: { accountId: { in: accountIds } },
+    // Carteira L20: the assets of the study list are not held; they count in nothing of the portfolio.
+    where: { accountId: { in: accountIds }, study: false },
     orderBy: [{ createdAt: 'asc' }],
   })) as unknown as PositionRow[];
   const movements = (await prisma.investmentMovement.findMany({

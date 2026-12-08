@@ -22,7 +22,7 @@ export interface SnapshotResult {
 
 export async function recordAccountSnapshots(asOf: string): Promise<SnapshotResult> {
   const holders = (await prisma.investmentPosition.findMany({
-    where: { account: { isActive: true, type: 'INVESTMENT' } },
+    where: { account: { isActive: true, type: 'INVESTMENT' }, study: false }, // carteira L20: the study list holds nothing
     select: { accountId: true },
     distinct: ['accountId'],
   })) as Array<{ accountId: string }>;
