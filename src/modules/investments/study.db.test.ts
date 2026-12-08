@@ -80,6 +80,7 @@ describe.skipIf(!adminUrl)('study list (carteira L20), on a real database', () =
     expect(created).toMatchObject({ ticker: 'ESTU11', name: 'ESTU11', assetClass: 'REAL_ESTATE_FUND', accountId: brokerId });
     const list = await study.listStudyAssets(householdId, userId);
     expect(list.assets.map((a) => [a.ticker, a.priceCents, a.rating, a.pending])).toEqual([['ESTU11', 1_000, null, 0]]);
+    expect(list.accounts).toEqual([{ id: brokerId, name: 'Corretora Teste' }]);
 
     expect(tickersOf(await portfolio.loadPortfolio({ householdId, ownerUserId: userId }))).not.toContain('ESTU11');
     const account = await prisma.account.findUniqueOrThrow({ where: { id: brokerId } });

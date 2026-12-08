@@ -49,10 +49,12 @@ export async function createStudyAsset(
   return { positionId: created.id, ticker: asset.ticker, name: asset.name, assetClass: asset.assetClass, accountId };
 }
 
-/** The list of a person: each asset with its rating, the questions still to answer and its last quote (or null). */
+/** The list of a person: each asset with its rating, the questions still to answer and its last quote (or null), and their investment accounts. */
 export async function listStudyAssets(householdId: string, ownerUserId: string) {
   const accounts = await accountsOf(householdId, ownerUserId);
-  if (accounts.length === 0) return { ownerUserId, assets: [] };
+  // The accounts go along: with more than one, the screen asks in which the new asset goes.
+  const accountList = accounts.map((a) => ({ id: a.id, name: a.name }));
+  if (accounts.length === 0) return { ownerUserId, accounts: accountList, assets: [] };
   const rows = await prisma.investmentPosition.findMany({
     where: { accountId: { in: accounts.map((a) => a.id) }, study: true, closedAt: null },
     orderBy: [{ createdAt: 'asc' }],
@@ -78,7 +80,7 @@ export async function listStudyAssets(householdId: string, ownerUserId: string) 
       };
     }),
   );
-  return { ownerUserId, assets };
+  return { ownerUserId, accounts: accountList, assets };
 }
 
 /** "Tirar da lista": deletes an asset of the study list (its answers go with it). A held asset is refused. */
