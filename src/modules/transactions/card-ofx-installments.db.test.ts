@@ -50,7 +50,7 @@ const SEPTEMBER = (trns: Trn[]) => ofx(trns, '20260902', '20261001');
 const OCTOBER = (trns: Trn[]) => ofx(trns, '20261002', '20261101');
 
 describe.skipIf(!adminUrl)('card OFX installments on a real database', () => {
-  const scratch = `recta_test_ofxinst_${Date.now()}`;
+  const scratch = `prumo_test_ofxinst_${Date.now()}`;
   const admin = new pg.Client({ connectionString: adminUrl });
 
   let prisma: typeof import('../../shared/db/prisma.js').prisma;
