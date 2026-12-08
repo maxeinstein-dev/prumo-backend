@@ -1433,6 +1433,40 @@ model FiiMonthly {
   @@map("fii_monthly")
 }
 
+// Carteira L21: a stock traded on the exchange, from the FCA of the CVM and the COTAHIST of the B3 (stock-data.ts).
+model StockCompany {
+  ticker            String    @id @db.VarChar(12)
+  cnpj              String    @db.VarChar(20)
+  shareClass        String?   @map("share_class") @db.VarChar(4)
+  segment           String?   @db.VarChar(80)
+  listingStart      DateTime? @map("listing_start") @db.Date
+  fcaRef            DateTime  @map("fca_ref") @db.Date
+  liquidityMonth    String?   @map("liquidity_month") @db.VarChar(7)
+  avgDailyLiquidity Decimal?  @map("avg_daily_liquidity") @db.Decimal(20, 2)
+  updatedAt         DateTime  @default(now()) @map("updated_at")
+
+  @@map("stock_companies")
+}
+
+// Carteira L21: one fiscal year of a company, from its DFP (amounts in the scale of the DFP; only ratios are used).
+model StockYear {
+  cnpj      String   @db.VarChar(20)
+  year      Int
+  revenue   Decimal? @db.Decimal(22, 2)
+  ebit      Decimal? @db.Decimal(22, 2)
+  netIncome Decimal? @map("net_income") @db.Decimal(22, 2)
+  equity    Decimal? @db.Decimal(22, 2)
+  loans     Decimal? @db.Decimal(22, 2)
+  cash      Decimal? @db.Decimal(22, 2)
+  dividends Decimal? @db.Decimal(22, 2)
+  epsOn     Decimal? @map("eps_on") @db.Decimal(18, 8)
+  epsPn     Decimal? @map("eps_pn") @db.Decimal(18, 8)
+  updatedAt DateTime @default(now()) @map("updated_at")
+
+  @@id([cnpj, year])
+  @@map("stock_years")
+}
+
 // The allocation plan of one person of a household (carteira L4): the share of the portfolio wanted in each asset class,
 // adding up to 100 (checked by the service). OTHER is never planned. A plan, not a recommendation.
 model AllocationTarget {

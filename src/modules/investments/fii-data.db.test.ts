@@ -75,7 +75,7 @@ describe.skipIf(!adminUrl)('automatic answers of the rating (carteira L19), on a
     await admin.end().catch(() => undefined);
   });
 
-  it('a rule is saved with its question and read back; a rule on a type without public data is refused', async () => {
+  it('a rule is saved with its question and read back; a rule of FIIs on stocks is refused', async () => {
     const saved = await ratings.replaceRatingQuestions(householdId, userId, 'REAL_ESTATE_FUND', [
       { text: 'Patrimônio acima de R$ 1 bilhão?', rule: { indicator: 'NET_WORTH', op: '>', limit: 1_000_000_000 } },
       { text: 'P/VP até 1,05?', rule: { indicator: 'PRICE_TO_BOOK', op: '<=', limit: 1.05 } },
@@ -89,7 +89,7 @@ describe.skipIf(!adminUrl)('automatic answers of the rating (carteira L19), on a
       { indicator: 'HOLDERS', op: '>', limit: 20000 },
     ]);
     expect((await ratings.getRatingQuestions(householdId, userId)).classes[0]!.questions[0]!.rule).toEqual({ indicator: 'NET_WORTH', op: '>', limit: 1_000_000_000 });
-    await expect(ratings.replaceRatingQuestions(householdId, userId, 'STOCK', [{ text: 'Lucro?', rule: { indicator: 'NET_WORTH', op: '>', limit: 1 } }])).rejects.toThrow(/FII/);
+    await expect(ratings.replaceRatingQuestions(householdId, userId, 'STOCK', [{ text: 'Lucro?', rule: { indicator: 'NET_WORTH', op: '>', limit: 1 } }])).rejects.toThrow(/indicator for this type/); // L21: stocks take only their own indicators
   });
 
   it('the rating comes from the data without the user answering; the manual question is still pending', async () => {

@@ -4,6 +4,7 @@ import { BadRequestError, NotFoundError } from '../../shared/errors/index.js';
 import { PLANNABLE_CLASSES, type PlannableClass } from './allocation.js';
 import { answerQuestions, validateRule, type QuestionRule } from './fii-data.js';
 import { loadRuleData } from './fii-data.loader.js';
+import { loadStockRuleData } from './stock-data.loader.js';
 import { effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
 import { createMovementInTx, loadPosition } from './investments.service.js';
 import { effectiveRating, pendingAnswers, planPurchases, registeredSourceRef, validateQuestions, type QuestionInput } from './ratings.js';
@@ -33,8 +34,8 @@ function ruleOf(q: { ruleIndicator: string | null; ruleOp: string | null; ruleLi
   return { indicator: q.ruleIndicator as QuestionRule['indicator'], op: q.ruleOp as QuestionRule['op'], limit: Number(q.ruleLimit) };
 }
 
-/** Only FIIs have public data to answer a rule (specs fase 2, section 8d: stocks are out). */
-const RULE_CLASSES: readonly AssetClass[] = ['REAL_ESTATE_FUND'];
+/** The types with public data to answer a rule: FIIs (L19) and stocks (L21), each with its own indicators. */
+const RULE_CLASSES: readonly AssetClass[] = ['REAL_ESTATE_FUND', 'STOCK'];
 
 const todayUtc = (): string => new Date().toISOString().slice(0, 10);
 
@@ -48,13 +49,19 @@ async function answersOf(
   items: ReadonlyArray<{ id: string; ticker: string | null; questions: readonly Question[] }>,
   answers: ReadonlyArray<{ questionId: string; positionId: string; yes: boolean; autoRef: string | null }>,
 ) {
-  const tickers = items.filter((i) => i.ticker && i.questions.some((q) => ruleOf(q))).map((i) => i.ticker!);
-  const data = tickers.length ? await loadRuleData(tickers).catch(() => new Map()) : new Map();
+  // The class of an asset is the one of its questions: FIIs read the funds, stocks the companies (L21).
+  const isStock = (i: (typeof items)[number]) => i.questions[0]?.assetClass === 'STOCK';
+  const tickersOf = (stock: boolean) => items.filter((i) => isStock(i) === stock && i.ticker && i.questions.some((q) => ruleOf(q))).map((i) => i.ticker!);
+  const [fiis, stocks] = [tickersOf(false), tickersOf(true)];
+  const [fiiData, stockData] = await Promise.all([
+    fiis.length ? loadRuleData(fiis).catch(() => new Map()) : new Map(),
+    stocks.length ? loadStockRuleData(stocks).catch(() => new Map()) : new Map(),
+  ]);
   const today = todayUtc();
   return new Map(
     items.map((i) => {
       const manual = new Map(answers.filter((a) => a.positionId === i.id).map((a) => [a.questionId, { yes: a.yes, autoRef: a.autoRef }]));
-      const d = i.ticker ? data.get(i.ticker.trim().toUpperCase()) : undefined;
+      const d = i.ticker ? (isStock(i) ? stockData : fiiData).get(i.ticker.trim().toUpperCase()) : undefined;
       const qs = i.questions.map((q) => ({ id: q.id, rule: ruleOf(q) }));
       return [i.id, answerQuestions(qs, manual, d ? { ...d, today } : null)];
     }),
@@ -78,8 +85,8 @@ export async function getRatingQuestions(householdId: string, ownerUserId: strin
 export async function replaceRatingQuestions(householdId: string, ownerUserId: string, assetClass: PlannableClass, input: readonly QuestionInput[]) {
   const questions = validateQuestions(input).map((q) => {
     if (!q.rule) return { ...q, rule: null };
-    if (!RULE_CLASSES.includes(assetClass)) throw new BadRequestError('Only the questions of FIIs can be answered from public data');
-    return { ...q, rule: validateRule(q.rule) };
+    if (!RULE_CLASSES.includes(assetClass)) throw new BadRequestError('Only the questions of FIIs and stocks can be answered from public data');
+    return { ...q, rule: validateRule(q.rule, assetClass as 'REAL_ESTATE_FUND' | 'STOCK') };
   });
   const member = await prisma.householdMember.findFirst({ where: { householdId, userId: ownerUserId }, select: { id: true } });
   if (!member) throw new BadRequestError('The questions must belong to a member of the household');
