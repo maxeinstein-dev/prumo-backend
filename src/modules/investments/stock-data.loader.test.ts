@@ -184,8 +184,18 @@ describe('startStockData', () => {
     await startStockData({ refresh: empty, db: fakeDb().db, now: () => NOW });
     expect(empty).toHaveBeenCalledTimes(1);
     const fresh = ok();
-    await startStockData({ refresh: fresh, db: fakeDb([{ ticker: 'TEST3', updatedAt: new Date(NOW - 2 * 86_400_000) }]).db, now: () => NOW });
+    const withTtm = fakeDb([{ ticker: 'TEST3', updatedAt: new Date(NOW - 2 * 86_400_000) }]);
+    withTtm.state.ttm.push({ cnpj: A, updatedAt: new Date(NOW - 2 * 86_400_000) });
+    await startStockData({ refresh: fresh, db: withTtm.db, now: () => NOW });
     expect(fresh).not.toHaveBeenCalled();
+  });
+
+  it('also fills them when the twelve months (L21b) are still empty, as right after the deploy that adds them', async () => {
+    const noTtm = ok();
+    const { db, state } = fakeDb([{ ticker: 'TEST3', updatedAt: new Date(NOW - 2 * 86_400_000) }]);
+    expect(state.ttm).toEqual([]);
+    await startStockData({ refresh: noTtm, db, now: () => NOW });
+    expect(noTtm).toHaveBeenCalledTimes(1);
   });
 });
 
