@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { ADOPT_DAYS_AFTER, ADOPT_DAYS_BEFORE, adoptWindowStart, rankAdoptable, similarName } from './recurring-adopt-match.js';
+import { ADOPT_DAYS_AFTER, ADOPT_DAYS_BEFORE, adoptWindowStart, matchAdoptable, rankAdoptable, similarName } from './recurring-adopt-match.js';
 import { recurrenceNameKeys } from './recurring-aliases.js';
 
 // Invented data only.
@@ -68,5 +68,38 @@ describe('rankAdoptable', () => {
       base,
     );
     expect(ranked).toEqual(['close', 'far', 'similar', 'similar-off']);
+  });
+});
+
+describe('matchAdoptable (P34 L1: one rule for the job, the forecast and the manual entry)', () => {
+  const rent = { names: recurrenceNameKeys('Aluguel', []), expectedAmounts: [1500], dueDay: '2026-12-08', foreignNames: new Set<string>(), accountId: 'checking' };
+  const entry = (id: string, description: string, amount: number, date: string, accountId: string) => ({ id, description, amount, date, accountId });
+
+  it('matches the rent typed by hand on 08/12 with the recurrence of 08/12', () => {
+    expect(matchAdoptable([entry('manual', 'Aluguel', 1500, '2026-12-08', 'checking')], rent)).toEqual([{ id: 'manual', differentAccount: false }]);
+  });
+
+  it('does not match a row of another account with another name', () => {
+    expect(matchAdoptable([entry('gym', 'Mensalidade Academia', 1500, '2026-12-08', 'card')], rent)).toEqual([]);
+  });
+
+  it('matches the same service charged on another account and says the account differs', () => {
+    expect(matchAdoptable([entry('card-row', 'Aluguel', 1500, '2026-12-09', 'card')], rent)).toEqual([{ id: 'card-row', differentAccount: true }]);
+    expect(matchAdoptable([entry('card-row', 'Pg *Aluguel Digital', 1480, '2026-12-05', 'card')], rent)).toEqual([{ id: 'card-row', differentAccount: true }]);
+  });
+
+  it('on another account the amount and the window must both fit (the same name alone is not enough)', () => {
+    expect(matchAdoptable([entry('far-amount', 'Aluguel', 400, '2026-12-08', 'card')], rent)).toEqual([]);
+    expect(matchAdoptable([entry('far-day', 'Aluguel', 1500, '2026-12-20', 'card')], rent)).toEqual([]);
+    expect(matchAdoptable([entry('early', 'Aluguel', 1500, '2026-11-30', 'card')], rent)).toEqual([{ id: 'early', differentAccount: true }]);
+  });
+
+  it('prefers the row of the recurrence account over the same name on another account', () => {
+    const rows = [entry('other', 'Aluguel', 1500, '2026-12-08', 'card'), entry('own', 'Aluguel', 1500, '2026-12-08', 'checking')];
+    expect(matchAdoptable(rows, rent).map((m) => m.id)).toEqual(['own', 'other']);
+  });
+
+  it('keeps the old contract: rankAdoptable without account data matches as before', () => {
+    expect(rankAdoptable([{ id: 'a', description: 'Aluguel', amount: 10, date: '2026-12-02' }], { ...rent, accountId: undefined })).toEqual(['a']);
   });
 });
