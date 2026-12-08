@@ -94,3 +94,16 @@ describe('the log of installment differences', () => {
     expect(log.findMany).not.toHaveBeenCalled();
   });
 });
+
+describe('GET /open-finance/cards language', () => {
+  it('passes the locale of the account to the check (the "blocked" text follows it)', async () => {
+    vi.mocked(requireHouseholdMember).mockImplementation(async (request) => {
+      (request as { userLocale?: string }).userLocale = 'en-US';
+      return {} as never;
+    });
+    const res = await app.inject({ method: 'GET', url: `/open-finance/cards?householdId=${HH}`, headers: AUTH });
+    expect(res.statusCode).toBe(200);
+    expect(vi.mocked(checkCards).mock.calls[0][0]).toMatchObject({ locale: 'en-US' });
+  });
+});
+

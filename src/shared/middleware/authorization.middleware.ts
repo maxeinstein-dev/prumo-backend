@@ -5,6 +5,7 @@ import { ForbiddenError, NotFoundError, InsufficientRoleError, UnauthorizedError
 import { getAuthUser } from './auth.middleware.js';
 import { isLocalAuth } from '../config/env.js';
 import * as householdsService from '../../modules/households/households.service.js';
+import { resolveLocale } from '../i18n/locale.js';
 
 /**
  * Household membership context
@@ -166,6 +167,8 @@ export async function requireHouseholdMember(
 ): Promise<HouseholdMembership> {
   const authUser = getAuthUser(request);
   const user = await getUserByFirebaseUid(authUser.uid, authUser.email);
+  // The language of the account, for the texts the route writes for this person
+  request.userLocale = resolveLocale(user.locale);
 
   // Verify household exists
   const household = await prisma.household.findUnique({

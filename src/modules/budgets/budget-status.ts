@@ -5,6 +5,8 @@
  * (reached) and above it (exceeded), each sent once per budget and month.
  */
 
+import { DEFAULT_LOCALE, type AppLocale } from '../../shared/i18n/locale.js';
+
 export type BudgetStatus = 'ok' | 'warning' | 'reached' | 'exceeded';
 export type BudgetAlertKind = 'warning' | 'reached' | 'exceeded';
 
@@ -54,30 +56,55 @@ export function budgetAlertKind(spent: number, limit: number, sent: ReadonlyArra
 }
 
 export interface BudgetAlertCopyInput {
+  /** Display name of the budget, already in the language of the alert. */
   name: string;
   spending: number;
   limit: number;
-  /** " (sua parte)" when the budget is measured by the own share, else empty. */
-  ownNote: string;
+  /** The budget is measured by the own share: the message says the amounts are "your share". */
+  ownShare: boolean;
 }
 
-export function budgetAlertCopy(kind: BudgetAlertKind, input: BudgetAlertCopyInput): { title: string; message: string } {
-  const { name, spending, limit, ownNote } = input;
+/** Title and message of a budget alert, in Portuguese unless the account reads English. */
+export function budgetAlertCopy(
+  kind: BudgetAlertKind,
+  input: BudgetAlertCopyInput,
+  locale: AppLocale = DEFAULT_LOCALE,
+): { title: string; message: string } {
+  const { name, spending, limit } = input;
+  const en = locale === 'en-US';
+  const ownNote = input.ownShare ? (en ? ' (your share)' : ' (sua parte)') : '';
   if (kind === 'exceeded') {
-    return {
-      title: `Orçamento ${name} excedido!`,
-      message: `Você excedeu o orçamento de ${name} em ${(spending - limit).toFixed(2)} este mês. O limite era ${limit.toFixed(2)} e você gastou ${spending.toFixed(2)}${ownNote}.`,
-    };
+    const over = (spending - limit).toFixed(2);
+    return en
+      ? {
+          title: `${name} budget exceeded!`,
+          message: `You went over the ${name} budget by ${over} this month. The limit was ${limit.toFixed(2)} and you spent ${spending.toFixed(2)}${ownNote}.`,
+        }
+      : {
+          title: `Orçamento ${name} excedido!`,
+          message: `Você excedeu o orçamento de ${name} em ${over} este mês. O limite era ${limit.toFixed(2)} e você gastou ${spending.toFixed(2)}${ownNote}.`,
+        };
   }
   if (kind === 'reached') {
-    return {
-      title: `Orçamento ${name} atingido`,
-      message: `Você usou todo o limite do orçamento de ${name} este mês: ${limit.toFixed(2)}${ownNote}. Qualquer gasto a mais passa do limite.`,
-    };
+    return en
+      ? {
+          title: `${name} budget reached`,
+          message: `You used the whole ${name} budget this month: ${limit.toFixed(2)}${ownNote}. Any further spending goes over the limit.`,
+        }
+      : {
+          title: `Orçamento ${name} atingido`,
+          message: `Você usou todo o limite do orçamento de ${name} este mês: ${limit.toFixed(2)}${ownNote}. Qualquer gasto a mais passa do limite.`,
+        };
   }
-  const percentage = limit > 0 ? (spending / limit) * 100 : 0;
-  return {
-    title: `Orçamento ${name} atingiu 75%`,
-    message: `Você já gastou ${(Math.round(percentage * 100) / 100).toFixed(2)}% do orçamento de ${name} este mês${ownNote}. Restam ${(limit - spending).toFixed(2)} para o final do mês.`,
-  };
+  const percentage = (Math.round((limit > 0 ? (spending / limit) * 100 : 0) * 100) / 100).toFixed(2);
+  const left = (limit - spending).toFixed(2);
+  return en
+    ? {
+        title: `${name} budget reached 75%`,
+        message: `You have spent ${percentage}% of the ${name} budget this month${ownNote}. ${left} left until the end of the month.`,
+      }
+    : {
+        title: `Orçamento ${name} atingiu 75%`,
+        message: `Você já gastou ${percentage}% do orçamento de ${name} este mês${ownNote}. Restam ${left} para o final do mês.`,
+      };
 }

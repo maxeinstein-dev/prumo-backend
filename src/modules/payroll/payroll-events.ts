@@ -33,6 +33,7 @@ import { offDayChecker, type HolidayConfig } from './payroll-holidays.js';
 import { birthdayWithdrawalCents, selectBirthdayTable } from './payroll-fgts-birthday.js';
 import { computeThirteenth, countThirteenthAvos, type InstallmentSchedule, type Thirteenth } from './payroll-thirteenth.js';
 import { computeVacation, resolveVacationPeriod, vacationDaysInMonth, type Vacation } from './payroll-vacation.js';
+import type { AppLocale } from '../../shared/i18n/locale.js';
 
 export interface DatedAmount {
   /** 'YYYY-MM-DD': the value is in force from this day until the next entry. */
@@ -541,9 +542,11 @@ export interface ExtraPayrollEvent {
 }
 
 /** The 13th, vacation and birthday-withdrawal events as plain dated amounts (what the cash flow and the card commitment consume). */
-export function extraPayrollEvents(data: EmploymentData, options: EventOptions): ExtraPayrollEvent[] {
+export function extraPayrollEvents(data: EmploymentData, options: EventOptions & { locale?: AppLocale }): ExtraPayrollEvent[] {
   // Cash flow and card income only want what is still to come: the past flag never applies here.
-  const ev = buildPayrollEvents(data, { ...options, includePast: false });
+  const { locale, ...eventOptions } = options;
+  const en = locale === 'en-US';
+  const ev = buildPayrollEvents(data, { ...eventOptions, includePast: false });
   const id = data.employmentId;
   const out: ExtraPayrollEvent[] = [
     ...ev.thirteenth.map(
@@ -551,16 +554,16 @@ export function extraPayrollEvents(data: EmploymentData, options: EventOptions):
         employmentId: id,
         kind: t.installment === 1 ? 'thirteenth_first' : 'thirteenth_second',
         date: t.date,
-        description: `13º salário (${t.installment}ª parcela)`,
+        description: en ? `13th salary, installment ${t.installment}` : `13º salário (${t.installment}ª parcela)`,
         netCents: t.netCents,
         estimated: t.estimated,
       }),
     ),
     ...ev.vacations.map(
-      (v): ExtraPayrollEvent => ({ employmentId: id, kind: 'vacation', date: v.paymentDate, description: 'Férias', netCents: v.netCents, estimated: v.estimated }),
+      (v): ExtraPayrollEvent => ({ employmentId: id, kind: 'vacation', date: v.paymentDate, description: en ? 'Vacation' : 'Férias', netCents: v.netCents, estimated: v.estimated }),
     ),
     ...ev.birthdayWithdrawals.map(
-      (b): ExtraPayrollEvent => ({ employmentId: id, kind: 'fgts_birthday', date: b.date, description: 'Saque-aniversário FGTS', netCents: b.amountCents, estimated: true }),
+      (b): ExtraPayrollEvent => ({ employmentId: id, kind: 'fgts_birthday', date: b.date, description: en ? 'FGTS birthday withdrawal' : 'Saque-aniversário FGTS', netCents: b.amountCents, estimated: true }),
     ),
   ];
   return out.filter((e) => e.netCents !== 0).sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind));

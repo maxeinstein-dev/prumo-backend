@@ -11,6 +11,7 @@ import { analyzeOpenFinance, ymd, type AnalyzeDb } from './open-finance.analyze.
 import type { BankLine } from './open-finance.classify.js';
 import { splitYields } from './open-finance.savings.js';
 import type { PluggyClient } from './pluggy.client.js';
+import type { AppLocale } from '../../shared/i18n/locale.js';
 
 export const CHECK_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -61,6 +62,8 @@ export async function checkOpenFinance(input: {
   client: PluggyClient;
   now?: Date;
   ignoredSavings: readonly string[];
+  /** Language of the account asking, for the "blocked" text; Portuguese when absent (the daily job). */
+  locale?: AppLocale;
 }): Promise<CheckReport> {
   const now = input.now ?? new Date();
   const { from, to, links, items, lines, savings, result, cardsNotChecked, investmentsNotChecked } = await analyzeOpenFinance({
@@ -70,6 +73,7 @@ export async function checkOpenFinance(input: {
     from: ymd(new Date(now.getTime() - CHECK_DAYS * DAY_MS)),
     to: ymd(now),
     ignoredSavings: input.ignoredSavings,
+    locale: input.locale,
   });
 
   const accounts: AccountCheck[] = links

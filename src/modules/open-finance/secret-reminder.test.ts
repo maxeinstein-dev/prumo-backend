@@ -9,11 +9,11 @@ const USER_A = 'aaaaaaaa-1111-4111-8111-111111111111';
 const USER_B = 'bbbbbbbb-1111-4111-8111-111111111111';
 const KEYS = { PLUGGY_CLIENT_ID: 'cid-inventado', PLUGGY_CLIENT_SECRET: 'pluggy_sk_inventado_nunca_aparece' };
 
-function fakeDb(options: { existing?: boolean; households?: string[]; members?: string[] } = {}) {
+function fakeDb(options: { existing?: boolean; households?: string[]; members?: string[]; locales?: Record<string, string> } = {}) {
   const created: Array<{ data: Record<string, unknown> }> = [];
   const db = {
     openFinanceLink: { findMany: vi.fn(async () => (options.households ?? [HH_1, HH_2]).map((householdId) => ({ householdId }))) },
-    householdMember: { findMany: vi.fn(async () => (options.members ?? [USER_A, USER_B, USER_A]).map((userId) => ({ userId }))) },
+    householdMember: { findMany: vi.fn(async () => (options.members ?? [USER_A, USER_B, USER_A]).map((userId) => ({ userId, user: { locale: options.locales?.[userId] ?? null } }))) },
     notification: {
       findFirst: vi.fn(async () => (options.existing ? { id: 'n-1' } : null)),
       create: vi.fn(async (args: { data: Record<string, unknown> }) => {
@@ -146,3 +146,40 @@ describe('runPluggySecretCheck', () => {
     expect(raw.householdMember.findMany).not.toHaveBeenCalled();
   });
 });
+
+// Each member reads the reminder in the language of their account (fase 5 do inglês); the key that stops repeats is
+// the same for both languages.
+describe('runPluggySecretCheck in English', () => {
+  it('a member with an English account gets the reminder in English, the other in Portuguese', async () => {
+    const { db, raw, created } = fakeDb({ locales: { [USER_A]: 'en-US' } });
+
+    await runPluggySecretCheck({
+      env: { ...KEYS, PLUGGY_SECRET_CREATED_AT: '2026-11-26' },
+      today: '2027-04-25',
+      db,
+      checkCredentials: async () => 'ok',
+    });
+
+    expect(raw.householdMember.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ select: { userId: true, user: { select: { locale: true } } } }),
+    );
+    const [en, pt] = created.map((c) => c.data);
+    expect(en!.title).toBe('Renew the Pluggy secret');
+    expect(en!.message).toContain('May 25, 2027');
+    expect(en!.message).toContain('30 days left');
+    expect(en!.message).not.toMatch(/segredo|Gere/);
+    expect(pt!.title).toBe('Renove o segredo da Pluggy');
+    expect(en!.metadata).toEqual(pt!.metadata);
+  });
+
+  it('refused and expired in English', async () => {
+    const refused = fakeDb({ households: [HH_1], members: [USER_A], locales: { [USER_A]: 'en' } });
+    await runPluggySecretCheck({ env: { ...KEYS, PLUGGY_SECRET_CREATED_AT: '2026-11-26' }, today: '2027-01-10', db: refused.db, checkCredentials: async () => 'refused' });
+    expect(refused.created[0]!.data.title).toBe('Pluggy refused the secret');
+
+    const expired = fakeDb({ households: [HH_1], members: [USER_A], locales: { [USER_A]: 'en-US' } });
+    await runPluggySecretCheck({ env: { ...KEYS, PLUGGY_SECRET_CREATED_AT: '2026-11-26' }, today: '2027-06-10', db: expired.db, checkCredentials: async () => 'ok' });
+    expect(expired.created[0]!.data.title).toBe('The Pluggy secret expired');
+  });
+});
+

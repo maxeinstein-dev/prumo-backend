@@ -124,7 +124,18 @@ describe('recurring detect routes', () => {
       expect(m.apply).toHaveBeenCalledWith({
         householdId: HH,
         items: [{ id: 'rc_abc', amount: 49.9, dayOfMonth: 12, description: 'Plano', followLastAmount: false }],
+        locale: 'pt-BR',
       });
+    });
+
+    it('passes the language of the account, so the warnings come in it (fase 5 do inglês)', async () => {
+      m.editor.mockImplementationOnce(async (request: { userLocale?: string }) => {
+        request.userLocale = 'en-US';
+        return {} as never;
+      });
+      const res = await post('/recurring-transactions/detect/apply', { householdId: HH, items: [{ id: 'rc_abc' }] });
+      expect(res.statusCode).toBe(201);
+      expect(m.apply).toHaveBeenCalledWith(expect.objectContaining({ locale: 'en-US' }));
     });
 
     it('caps and validates the items', async () => {

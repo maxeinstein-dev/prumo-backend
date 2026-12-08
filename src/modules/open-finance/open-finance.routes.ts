@@ -19,6 +19,7 @@ import { listSavings, replaceSavings, type SavingsDb } from './open-finance.savi
 import { addItem, listLinks, removeItem, replaceAccountLinks, replaceItem, type LinksDb } from './open-finance.links.js';
 import { previewOpenFinance, type PreviewDb } from './open-finance.preview.js';
 import { createPluggyClient, PluggyError } from './pluggy.client.js';
+import { requestLocale } from '../../shared/i18n/locale.js';
 
 const previewQuerySchema = z.object({ householdId: z.string().uuid().optional() });
 const householdQuerySchema = previewQuerySchema;
@@ -237,7 +238,7 @@ export async function openFinanceRoutes(app: FastifyInstance) {
     await requireHouseholdMember(request, householdId);
     const ignoredSavings = (query.ignoreSavings ?? '').split(',').map((name) => name.trim()).filter(Boolean);
     const data = await withPluggyErrors(() =>
-      checkOpenFinance({ householdId, db: prisma as unknown as CheckDb, client: clientFromEnv(), ignoredSavings }),
+      checkOpenFinance({ householdId, db: prisma as unknown as CheckDb, client: clientFromEnv(), ignoredSavings, locale: requestLocale(request) }),
     );
     return reply.send({ success: true, data });
   });
@@ -339,7 +340,7 @@ export async function openFinanceRoutes(app: FastifyInstance) {
       };
     };
     const accounts = await withPluggyErrors(() =>
-      checkInvestments({ householdId, db: prisma as unknown as InvestmentsDb, client: clientFromEnv(), loadPortfolio }),
+      checkInvestments({ householdId, db: prisma as unknown as InvestmentsDb, client: clientFromEnv(), loadPortfolio, locale: requestLocale(request) }),
     );
     return reply.send({ success: true, data: { accounts } });
   });
@@ -361,7 +362,7 @@ export async function openFinanceRoutes(app: FastifyInstance) {
     const householdId = query.householdId ?? await ensurePersonalHousehold(request);
     await requireHouseholdMember(request, householdId);
     const data = await withPluggyErrors(() =>
-      checkIncomes({ householdId, db: prisma as unknown as IncomeCheckDb, client: clientFromEnv(), today: todayString() }),
+      checkIncomes({ householdId, db: prisma as unknown as IncomeCheckDb, client: clientFromEnv(), today: todayString(), locale: requestLocale(request) }),
     );
     return reply.send({ success: true, data });
   });
@@ -423,6 +424,7 @@ export async function openFinanceRoutes(app: FastifyInstance) {
         loadInvoice,
         // The installment differences are kept, to be looked at after the next invoice OFX makes them go away
         record: (accountId, check) => recordInstallmentCheck(prisma as unknown as InstallmentLogDb, { householdId, accountId, check }),
+        locale: requestLocale(request),
       }),
     );
     return reply.send({ success: true, data: { cards } });

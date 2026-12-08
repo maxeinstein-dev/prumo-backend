@@ -281,6 +281,17 @@ describe('extra events', () => {
   });
 });
 
+// The cash flow shows these descriptions as they come: in English for an English account (fase 5 do inglês).
+describe('extra events in English', () => {
+  it('13th, vacation and FGTS birthday withdrawal described in the language asked for', () => {
+    const data = base({ vacations: [{ id: 'v1', month: '2027-01', sellDays: 0, items: [] }] });
+    const extras = extraPayrollEvents(data, { from: '2026-11-11', to: '2027-02-28', today: '2026-11-11', locale: 'en-US' });
+    expect(extras.map((e) => e.description)).toEqual(['13th salary, installment 2', 'Vacation']);
+    const pt = extraPayrollEvents(data, { from: '2026-11-11', to: '2027-02-28', today: '2026-11-11' });
+    expect(pt.map((e) => e.description)).toEqual(['13º salário (2ª parcela)', 'Férias']);
+  });
+});
+
 describe('FGTS', () => {
   const simple = (over: Partial<EmploymentData> = {}) =>
     base({ admissionDate: '2026-01-01', salaries: [{ startDate: '2026-01-01', amountCents: 300000 }], ...over });

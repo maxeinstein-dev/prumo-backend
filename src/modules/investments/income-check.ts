@@ -17,6 +17,7 @@ import { blockedText } from '../open-finance/open-finance.analyze.js';
 import type { PluggyClient, PluggyTransaction } from '../open-finance/pluggy.client.js';
 import { NotFoundError } from '../../shared/errors/index.js';
 import { createMovement, loadPosition } from './investments.service.js';
+import type { AppLocale } from '../../shared/i18n/locale.js';
 
 export const INCOME_WINDOW_DAYS = 90;
 const DATE_TOLERANCE_DAYS = 3;
@@ -192,6 +193,8 @@ interface CheckInput {
   client: Client;
   /** 'YYYY-MM-DD' */
   today: string;
+  /** Language of the account asking, for the "blocked" text; Portuguese when absent (the daily job). */
+  locale?: AppLocale;
 }
 
 const toCents = (amount: unknown): number => Math.round(Number(amount) * 100);
@@ -223,7 +226,7 @@ async function readAccounts(input: CheckInput) {
     const account = accounts.find((a) => a.id === link.accountId && a.type === 'INVESTMENT');
     if (!account) continue;
     const item = await input.client.getItem(link.pluggyItemId);
-    const blocked = blockedText(item.status, item.executionStatus);
+    const blocked = blockedText(item.status, item.executionStatus, input.locale);
     if (blocked) {
       read.push({ view: { prumoAccountId: account.id, accountName: account.name, blocked }, positions: [] });
       continue;

@@ -8,6 +8,7 @@ const db = vi.hoisted(() => ({
   inviteFindFirst: vi.fn(),
   inviteCreate: vi.fn(),
   householdFindUnique: vi.fn(),
+  notificationCreate: vi.fn(),
 }));
 
 vi.mock('../../shared/db/prisma.js', () => ({
@@ -16,7 +17,7 @@ vi.mock('../../shared/db/prisma.js', () => ({
     householdMember: { findUnique: db.memberFindUnique, count: db.memberCount },
     householdInvite: { findFirst: db.inviteFindFirst, create: db.inviteCreate },
     household: { findUnique: db.householdFindUnique },
-    notification: { create: vi.fn().mockResolvedValue({}) },
+    notification: { create: db.notificationCreate },
   },
 }));
 
@@ -31,6 +32,7 @@ beforeEach(() => {
   db.householdFindUnique.mockResolvedValue({ id: 'hh-1', name: 'Home' });
   db.userFindUnique.mockResolvedValue({ id: 'inviter-1', email: 'ana@example.com', displayName: null });
   db.inviteCreate.mockImplementation(async ({ data }) => ({ id: 'inv-1', ...data }));
+  db.notificationCreate.mockResolvedValue({});
 });
 
 describe('inviteMember', () => {
@@ -55,3 +57,29 @@ describe('inviteMember', () => {
     await expect(inviteMember('hh-1', 'inviter-1', { email: 'nobody@example.com', role: 'EDITOR' } as never)).rejects.toMatchObject({ statusCode: 404 });
   });
 });
+
+// The invite notification is written in the language of the invited person's account (fase 5 do inglês).
+describe('invite notification language', () => {
+  const sent = () => db.notificationCreate.mock.calls[0]![0].data as { title: string; message: string };
+
+  it('in English for an invitee whose account is in English', async () => {
+    db.userFindFirst.mockResolvedValue({ id: 'user-2', email: 'carol@example.com', locale: 'en-US' });
+    db.userFindUnique.mockResolvedValue({ id: 'inviter-1', email: 'ana@example.com', displayName: 'Ana' });
+
+    await inviteMember('hh-1', 'inviter-1', { email: 'carol@example.com', role: 'VIEWER' } as never);
+
+    expect(sent().title).toBe('Invitation to Home');
+    expect(sent().message).toBe('Ana invited you to join the household "Home" as Viewer');
+  });
+
+  it('in Portuguese otherwise', async () => {
+    db.userFindFirst.mockResolvedValue({ id: 'user-2', email: 'carol@example.com', locale: 'pt-BR' });
+    db.userFindUnique.mockResolvedValue({ id: 'inviter-1', email: 'ana@example.com', displayName: 'Ana' });
+
+    await inviteMember('hh-1', 'inviter-1', { email: 'carol@example.com', role: 'EDITOR' } as never);
+
+    expect(sent().title).toBe('Convite para Home');
+    expect(sent().message).toBe('Ana convidou você para participar da household "Home" como Editor');
+  });
+});
+

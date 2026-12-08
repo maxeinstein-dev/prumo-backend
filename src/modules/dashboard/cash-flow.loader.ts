@@ -14,6 +14,7 @@ import { allocatedCentsByAccount, plannedContributions } from '../savings-goals/
 import { planGoalOf, type GoalRow } from '../savings-goals/savings-goals.contributions.js';
 import { goalIdsWithOpenPositions } from '../investments/investments.goals.js';
 import { addDays, buildCashFlow, type CashFlowEventInput, type CashFlowProjection, type UnassignedInvoiceInput } from './cash-flow.js';
+import type { AppLocale } from '../../shared/i18n/locale.js';
 
 /** Account types the projection is about: where the household's money sits. Cards and investments are left out. */
 const CASH_TYPES = ['CHECKING', 'SAVINGS', 'CASH'] as const;
@@ -125,6 +126,8 @@ export interface CashFlowParams {
   accountId?: string;
   days: number;
   today?: Date;
+  /** Language of the account asking: the payroll descriptions are written in it (Portuguese when absent). */
+  locale?: AppLocale;
 }
 
 /**
@@ -175,7 +178,7 @@ export async function loadCashFlow(params: CashFlowParams): Promise<CashFlowProj
     const payroll = await loadPayrollLinks(householdId);
     events.push(...(await pendingEvents(householdId, [...scopeIds], endUtc, today)));
     events.push(...(await recurrenceEvents(householdId, [...scopeIds], today, end, payroll)));
-    events.push(...payrollEvents(payroll, scopeIds, today, end));
+    events.push(...payrollEvents(payroll, scopeIds, today, end, params.locale));
     const invoices = await invoiceEvents(householdId, accounts, scopeIds, today, end);
     events.push(...invoices.events);
     unassignedInvoices.push(...invoices.unassigned);
@@ -330,12 +333,18 @@ export async function recurrenceEvents(
  * from today on (what already happened is not forecast), on the account that receives them (when it is in the set);
  * plus the own events of the per-business-day benefits.
  */
-export function payrollEvents(links: readonly PayrollLink[], scopeIds: ReadonlySet<string>, today: string, end: string): CashFlowEventInput[] {
+export function payrollEvents(
+  links: readonly PayrollLink[],
+  scopeIds: ReadonlySet<string>,
+  today: string,
+  end: string,
+  locale?: AppLocale,
+): CashFlowEventInput[] {
   const events: CashFlowEventInput[] = [];
   for (const link of links) {
     const receiving = link.receivingAccountId;
     if (link.recurrenceActive && receiving && scopeIds.has(receiving)) {
-      for (const e of extraPayrollEvents(link.data, { from: today, to: end, today })) {
+      for (const e of extraPayrollEvents(link.data, { from: today, to: end, today, locale })) {
         events.push({
           date: e.date,
           description: e.description,

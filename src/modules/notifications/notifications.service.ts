@@ -2,6 +2,7 @@ import { prisma } from '../../shared/db/prisma.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { NotificationType, NotificationStatus, type ListNotificationsQuery, type UpdateNotificationStatusInput } from './notifications.schema.js';
 import { NotFoundError } from '../../shared/errors/index.js';
+import type { AppLocale } from '../../shared/i18n/locale.js';
 
 /**
  * Create a notification for a user
@@ -44,12 +45,17 @@ export async function createHouseholdInviteNotification(params: {
   inviterName: string;
   role: string;
   expiresAt: Date;
+  /** Language of the invited person's account: the notification is written in it. */
+  locale?: AppLocale;
 }) {
   const { inviteId, inviteeId, householdId, householdName, inviterName, role, expiresAt } = params;
 
-  const roleLabel = role === 'EDITOR' ? 'Editor' : 'Visualizador';
-  const title = `Convite para ${householdName}`;
-  const message = `${inviterName} convidou você para participar da household "${householdName}" como ${roleLabel}`;
+  const en = params.locale === 'en-US';
+  const roleLabel = role === 'EDITOR' ? 'Editor' : en ? 'Viewer' : 'Visualizador';
+  const title = en ? `Invitation to ${householdName}` : `Convite para ${householdName}`;
+  const message = en
+    ? `${inviterName} invited you to join the household "${householdName}" as ${roleLabel}`
+    : `${inviterName} convidou você para participar da household "${householdName}" como ${roleLabel}`;
   const deepLink = `/app/notifications?inviteId=${inviteId}`;
 
   return await createNotification({

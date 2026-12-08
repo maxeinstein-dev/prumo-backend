@@ -6,7 +6,8 @@ import { budgetSpendingWhere, measureOf, measuredAmount, ownSpentOf, sumSpending
 import { pickEffectiveBudgets } from '../budgets/budget-effective.js';
 import { loadTheirShares } from '../people/own-share.js';
 import { Prisma } from '../../generated/prisma/client.js';
-import { CategoryName, CATEGORY_NAME_DISPLAY, GENERAL_BUDGET_CATEGORY } from '../../shared/enums/index.js';
+import { GENERAL_BUDGET_CATEGORY } from '../../shared/enums/index.js';
+import { categoryLabel, resolveLocale, type AppLocale } from '../../shared/i18n/locale.js';
 import { isCustomCategoryName, toCustomCategoryId } from '../../shared/utils/categoryHelpers.js';
 import { budgetAlertCopy, budgetAlertKind } from '../budgets/budget-status.js';
 import { effectiveLimitCents } from '../budgets/budget-income-share.js';
@@ -14,16 +15,18 @@ import { loadIncomeBasesFor } from '../budgets/income-base.loader.js';
 
 type BudgetRow = { id: string; categoryName: string; type: string; measure?: string | null; monthlyLimit: Prisma.Decimal; incomeSharePercent?: Prisma.Decimal | null };
 
-/** Display name of a budget category: "Geral" for the General budget, the custom name, or the system name. */
-async function categoryDisplayNameOf(categoryName: string): Promise<string> {
-  if (categoryName === GENERAL_BUDGET_CATEGORY) return 'Geral';
+/**
+ * Display name of a budget category in a language: "Geral"/"General" for the General budget, the custom name (the same
+ * in every language), or the system name.
+ */
+async function categoryDisplayNameOf(categoryName: string, locale: AppLocale): Promise<string> {
   if (isCustomCategoryName(categoryName)) {
     const customId = toCustomCategoryId(categoryName);
     if (!customId) return categoryName;
     const customCategory = await prisma.category.findUnique({ where: { id: customId }, select: { name: true } });
     return customCategory?.name || categoryName;
   }
-  return CATEGORY_NAME_DISPLAY[categoryName as CategoryName] || categoryName;
+  return categoryLabel(categoryName, locale);
 }
 
 /**
@@ -79,7 +82,7 @@ export async function checkBudgetThresholds(
   // Get household members to notify (all members should receive budget alerts)
   const members = await prisma.householdMember.findMany({
     where: { householdId },
-    include: { user: { select: { id: true } } },
+    include: { user: { select: { id: true, locale: true } } },
   });
 
   // Check if we've already sent notifications for this threshold
@@ -139,15 +142,24 @@ export async function checkBudgetThresholds(
     }
     const roundedPercentage = Math.round((spending / limit) * 10000) / 100;
 
-    const categoryDisplayName = await categoryDisplayNameOf(budget.categoryName);
     const deepLink = `/app/budgets?budgetId=${budget.id}`;
     // A budget measured separately says so: the amounts in the message are the own share, not the full spending
-    const ownNote = measure === 'OWN_SHARE' ? ' (sua parte)' : '';
-    const { title, message } = budgetAlertCopy(kind, { name: categoryDisplayName, spending, limit, ownNote });
+    const ownShare = measure === 'OWN_SHARE';
+    // Each member reads the alert in the language of their own account
+    const copies = new Map<AppLocale, { title: string; message: string }>();
+    const copyFor = async (locale: AppLocale) => {
+      let copy = copies.get(locale);
+      if (!copy) {
+        copy = budgetAlertCopy(kind, { name: await categoryDisplayNameOf(budget.categoryName, locale), spending, limit, ownShare }, locale);
+        copies.set(locale, copy);
+      }
+      return copy;
+    };
 
     for (const member of members) {
       if (member.user) {
         try {
+          const { title, message } = await copyFor(resolveLocale(member.user.locale));
           const notification = await createNotification({
             userId: member.user.id,
             type: NotificationType.BUDGET_ALERT,

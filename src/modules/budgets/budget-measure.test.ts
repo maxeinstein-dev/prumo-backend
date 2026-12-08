@@ -9,8 +9,9 @@ const store = vi.hoisted(() => ({
   transactions: [] as Array<Record<string, unknown>>,
   shares: [] as Array<Record<string, unknown>>,
   budgets: [] as Array<Record<string, unknown>>,
-  created: [] as Array<{ metadata: Record<string, unknown>; title: string; message: string }>,
+  created: [] as Array<{ userId?: string; metadata: Record<string, unknown>; title: string; message: string }>,
   existing: [] as Array<{ metadata: Record<string, unknown> }>,
+  members: null as null | Array<{ userId: string; user: { id: string; locale?: string | null } }>,
 }));
 const dec = (n: number) => ({ toNumber: () => n, valueOf: () => n });
 
@@ -46,7 +47,7 @@ vi.mock('../../shared/db/prisma.js', () => {
           return found ? budgetRow(found) : null;
         }),
       },
-      householdMember: { findMany: vi.fn(async () => [{ userId: 'u1', user: { id: 'u1' } }]) },
+      householdMember: { findMany: vi.fn(async () => store.members ?? [{ userId: 'u1', user: { id: 'u1' } }]) },
       notification: { findMany: vi.fn(async () => store.existing) },
       category: { findMany: vi.fn(async () => []), findUnique: vi.fn(async () => null) },
     },
@@ -79,6 +80,7 @@ beforeEach(() => {
   store.budgets.length = 0;
   store.created.length = 0;
   store.existing.length = 0;
+  store.members = null;
   seq = 0;
 });
 
@@ -237,3 +239,23 @@ describe('request schemas', () => {
     expect(createBudgetSchema.parse({ ...base, categoryName: 'SALARY', type: 'INCOME' }).measure).toBe('WHOLE');
   });
 });
+
+// Each member gets the alert in the language of their own account (fase 5 do inglês).
+describe('the alert follows the language of each member', () => {
+  it('one member in English and one in Portuguese: the same alert, each in their language', async () => {
+    store.members = [
+      { userId: 'u-en', user: { id: 'u-en', locale: 'en-US' } },
+      { userId: 'u-pt', user: { id: 'u-pt', locale: 'pt-BR' } },
+    ];
+    budget({ categoryName: 'GENERAL', monthlyLimit: 100, measure: 'OWN_SHARE' });
+    share(tx({ amount: -120 }), 10);
+    await alert();
+    const byUser = Object.fromEntries(store.created.map((n) => [n.userId, n]));
+    expect(byUser['u-en']!.title).toBe('General budget exceeded!');
+    expect(byUser['u-en']!.message).toContain('(your share)');
+    expect(byUser['u-pt']!.title).toBe('Orçamento Geral excedido!');
+    expect(byUser['u-pt']!.message).toContain('(sua parte)');
+    expect(byUser['u-en']!.metadata).toEqual(byUser['u-pt']!.metadata);
+  });
+});
+

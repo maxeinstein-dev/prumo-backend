@@ -10,6 +10,7 @@ import { classifyAccount, matchWithPrumo, MATCH_DAYS, pairOwnTransfers, type Ban
 import { ignoredSavingsNames, type SavingsConfig } from './open-finance.savings.js';
 import { listSavings } from './open-finance.savings.service.js';
 import { PluggyError, type PluggyClient } from './pluggy.client.js';
+import { DEFAULT_LOCALE, type AppLocale } from '../../shared/i18n/locale.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -44,11 +45,15 @@ export interface AnalyzeDb {
 
 export const ymd = (date: Date): string => date.toISOString().slice(0, 10);
 
-export function blockedText(status: string, executionStatus: string | null): string | null {
+/** Why a bank cannot be read now, in the language of the account asking (Portuguese for the daily job). */
+export function blockedText(status: string, executionStatus: string | null, locale: AppLocale = DEFAULT_LOCALE): string | null {
+  const en = locale === 'en-US';
   if (executionStatus === 'USER_AUTHORIZATION_EXPIRED' || status === 'LOGIN_ERROR') {
-    return 'A autorização deste banco venceu: reconecte no Meu Pluggy.';
+    return en ? "This bank's authorization expired: reconnect it in Meu Pluggy." : 'A autorização deste banco venceu: reconecte no Meu Pluggy.';
   }
-  if (status === 'WAITING_USER_INPUT') return 'O banco espera uma ação no Meu Pluggy antes de atualizar.';
+  if (status === 'WAITING_USER_INPUT') {
+    return en ? 'The bank is waiting for an action in Meu Pluggy before it updates.' : 'O banco espera uma ação no Meu Pluggy antes de atualizar.';
+  }
   return null;
 }
 
@@ -63,6 +68,8 @@ export async function analyzeOpenFinance(input: {
   ignoredSavings?: readonly string[];
   handled?: (line: BankLine) => boolean;
   takenTransactionIds?: ReadonlySet<string>;
+  /** Language of the account asking, for the "blocked" text; Portuguese when absent (the daily job). */
+  locale?: AppLocale;
 }) {
   const { from, to } = input;
   const links = (
@@ -97,7 +104,7 @@ export async function analyzeOpenFinance(input: {
     let accounts;
     try {
       const item = await input.client.getItem(itemId);
-      const blocked = blockedText(item.status, item.executionStatus);
+      const blocked = blockedText(item.status, item.executionStatus, input.locale);
       items.push({ itemId, status: item.status, blocked });
       if (blocked) continue;
       accounts = await input.client.listAccounts(itemId);
