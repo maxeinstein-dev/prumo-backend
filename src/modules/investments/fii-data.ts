@@ -1,4 +1,5 @@
 import { BadRequestError } from '../../shared/errors/index.js';
+import { evaluateStockRule, STOCK_INDICATORS, type StockIndicator, type StockRuleData } from './stock-data.js';
 
 /**
  * Carteira L19 (specs/investimentos-carteira-fase2.md, section 8d): the yes/no questions of the rating (L16) answered
@@ -35,7 +36,8 @@ export const OPS = ['>=', '<=', '>', '<'] as const;
 export type Op = (typeof OPS)[number];
 
 export interface QuestionRule {
-  indicator: Indicator;
+  /** An indicator of FIIs (this file) or, for a question of stocks, of stocks (stock-data.ts, carteira L21). */
+  indicator: Indicator | StockIndicator;
   op: Op;
   limit: number;
 }
@@ -75,7 +77,7 @@ export interface FiiMonth {
   adminFee: number | null;
 }
 
-export type Missing = 'no_data' | 'not_filled' | 'missing_months' | 'no_quote' | 'split';
+export type Missing = 'no_data' | 'not_filled' | 'missing_months' | 'no_quote' | 'split' | 'missing_years' | 'not_applicable';
 export interface AutoAnswer {
   yes: boolean | null;
   value: number | null;
@@ -83,7 +85,8 @@ export interface AutoAnswer {
   ref: string | null;
   missing: Missing | null;
   /** CONCENTRATION_BY_TYPE only: which measure answered (by the properties in the latest informe trimestral). */
-  basis?: 'property_revenue' | 'asset_share';
+  /** loss: PE_WITH_PROFIT of a company with a loss (stock-data.ts), answered "no". */
+  basis?: 'property_revenue' | 'asset_share' | 'loss';
 }
 
 // ----------------------------------------------------------------------------------------------------- reading files
@@ -155,6 +158,8 @@ export interface CotahistLiquidity {
   tradingDays: number;
   /** ISIN -> ticker and the volume of the month, in reais. */
   byIsin: Map<string, { ticker: string; volume: number }>;
+  /** Carteira L21: stocks (round lot, BDI 02) by ticker -> volume of the month, in reais. */
+  stocks: Map<string, number>;
 }
 
 /**
@@ -175,6 +180,7 @@ export function liquidityFromCotahist(file: Buffer): CotahistLiquidity {
 export function cotahistReader(): { push(piece: Buffer): void; result(): CotahistLiquidity } {
   const days = new Set<string>();
   const byIsin = new Map<string, { ticker: string; volume: number }>();
+  const stocks = new Map<string, number>();
   let carry: Buffer = Buffer.alloc(0);
 
   const line = (file: Buffer, start: number, end: number) => {
@@ -186,6 +192,9 @@ export function cotahistReader(): { push(piece: Buffer): void; result(): Cotahis
       const volume = Number(text.slice(170, 188)) / 100;
       const prev = byIsin.get(isin);
       byIsin.set(isin, { ticker: prev?.ticker ?? text.slice(12, 24).trim(), volume: (prev?.volume ?? 0) + volume });
+    } else if (text.slice(24, 27) === '010' && text.slice(10, 12) === '02') {
+      const ticker = text.slice(12, 24).trim();
+      stocks.set(ticker, (stocks.get(ticker) ?? 0) + Number(text.slice(170, 188)) / 100);
     }
   };
 
@@ -203,7 +212,7 @@ export function cotahistReader(): { push(piece: Buffer): void; result(): Cotahis
       if (carry.length) line(carry, 0, carry.length);
       carry = Buffer.alloc(0);
       const first = [...days].sort()[0] ?? '';
-      return { month: first ? `${first.slice(0, 4)}-${first.slice(4, 6)}` : '', tradingDays: days.size, byIsin };
+      return { month: first ? `${first.slice(0, 4)}-${first.slice(4, 6)}` : '', tradingDays: days.size, byIsin, stocks };
     },
   };
 }
@@ -314,9 +323,11 @@ export function fiiDataFromCvm(input: {
 
 // ------------------------------------------------------------------------------------------------------------ rules
 
-export function validateRule(rule: unknown): QuestionRule {
+/** A rule of a question of FIIs takes an indicator of FIIs; of stocks, one of stocks (carteira L21). */
+export function validateRule(rule: unknown, assetClass: 'REAL_ESTATE_FUND' | 'STOCK' = 'REAL_ESTATE_FUND'): QuestionRule {
   const r = rule as Partial<QuestionRule> | null;
-  if (!r || !INDICATORS.includes(r.indicator as Indicator)) throw new BadRequestError('Unknown indicator');
+  const allowed: readonly string[] = assetClass === 'STOCK' ? STOCK_INDICATORS : INDICATORS;
+  if (!r || !allowed.includes(r.indicator as string)) throw new BadRequestError('Unknown indicator for this type of asset');
   if (!OPS.includes(r.op as Op)) throw new BadRequestError('The comparison is one of >=, <=, >, <');
   if (typeof r.limit !== 'number' || !Number.isFinite(r.limit)) throw new BadRequestError('The limit must be a number');
   return { indicator: r.indicator as Indicator, op: r.op as Op, limit: r.limit };
@@ -396,7 +407,8 @@ export function evaluateRule(rule: QuestionRule, data: RuleData): AutoAnswer {
     return window.length === 12 ? window : null;
   };
 
-  switch (rule.indicator) {
+  if (!(INDICATORS as readonly string[]).includes(rule.indicator)) return pending('no_data');
+  switch (rule.indicator as Indicator) {
     case 'NET_WORTH':
     case 'HOLDERS': {
       if (!latest) return pending('no_data');
@@ -499,10 +511,18 @@ export interface AnsweredQuestion {
 export function answerQuestions(
   questions: ReadonlyArray<{ id: string; rule: QuestionRule | null }>,
   manual: ReadonlyMap<string, { yes: boolean; autoRef: string | null }>,
-  data: RuleData | null,
+  data: RuleData | StockRuleData | null,
 ): AnsweredQuestion[] {
   return questions.map((q) => {
-    const auto = q.rule ? (data ? evaluateRule(q.rule, data) : pending('no_data')) : null;
+    const auto = !q.rule
+      ? null
+      : !data
+        ? pending('no_data')
+        : 'kind' in data && data.kind === 'stock'
+          ? (STOCK_INDICATORS as readonly string[]).includes(q.rule.indicator)
+            ? evaluateStockRule(q.rule as { indicator: StockIndicator; op: Op; limit: number }, data)
+            : pending('no_data')
+          : evaluateRule(q.rule, data as RuleData);
     return { id: q.id, ...resolveAnswer({ auto, manual: manual.get(q.id) ?? null }), auto };
   });
 }
