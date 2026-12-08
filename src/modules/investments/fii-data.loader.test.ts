@@ -10,7 +10,8 @@ import { refreshSectorSuggestions } from './sector-suggestions.loader.js';
 
 const GERAL_HEAD =
   'Tipo_Fundo_Classe;CNPJ_Fundo_Classe;Data_Referencia;Versao;Data_Entrega;Nome_Fundo_Classe;Data_Funcionamento;Publico_Alvo;Codigo_ISIN;Quantidade_Cotas_Emitidas;Fundo_Exclusivo;Cotistas_Vinculo_Familiar;Mandato;Segmento_Atuacao;Tipo_Gestao;Prazo_Duracao;Data_Prazo_Duracao;Encerramento_Exercicio_Social;Mercado_Negociacao_Bolsa';
-const COMP_HEAD = 'CNPJ_Fundo_Classe;Data_Referencia;Versao;Total_Numero_Cotistas;Patrimonio_Liquido;Valor_Patrimonial_Cotas;Percentual_Rentabilidade_Patrimonial_Mes;Percentual_Dividend_Yield_Mes';
+const COMP_HEAD =
+  'CNPJ_Fundo_Classe;Data_Referencia;Versao;Total_Numero_Cotistas;Patrimonio_Liquido;Valor_Patrimonial_Cotas;Percentual_Rentabilidade_Patrimonial_Mes;Percentual_Dividend_Yield_Mes;Percentual_Despesas_Taxa_Administracao';
 const ATIVO_HEAD = 'CNPJ_Fundo_Classe;Data_Referencia;Versao;Total_Investido;Direitos_Bens_Imoveis;CRI';
 const IMOVEL_HEAD = 'CNPJ_Fundo_Classe;Data_Referencia;Versao;Classe;Nome_Imovel;Percentual_Receitas_FII';
 const A = '11.111.111/0001-11';
@@ -18,11 +19,17 @@ const A = '11.111.111/0001-11';
 const mensalZip = (year: number) =>
   buildZip([
     { name: `inf_mensal_fii_geral_${year}.csv`, data: Buffer.from([GERAL_HEAD, `Classe;${A};${year}-10-01;1;x;FUNDO;2015-01-01;GERAL;BRTESTCTF000;1;N;N;;Logística;Ativa;Indeterminado;;31/12;S`].join('\n'), 'latin1') },
-    { name: `inf_mensal_fii_complemento_${year}.csv`, data: Buffer.from([COMP_HEAD, `${A};${year}-10-01;1;12000;1300000000;100;0.01;0.008`].join('\n'), 'latin1') },
+    { name: `inf_mensal_fii_complemento_${year}.csv`, data: Buffer.from([COMP_HEAD, `${A};${year}-10-01;1;12000;1300000000;100;0.01;0.008;0.0007`].join('\n'), 'latin1') },
     { name: `inf_mensal_fii_ativo_passivo_${year}.csv`, data: Buffer.from([ATIVO_HEAD, `${A};${year}-10-01;1;0;100;0`].join('\n'), 'latin1') },
   ]);
 const trimestralZip = (year: number) =>
-  buildZip([{ name: `inf_trimestral_fii_imovel_${year}.csv`, data: Buffer.from([IMOVEL_HEAD, `${A};${year}-09-30;1;Imóveis;Galpão;0.4`].join('\n'), 'latin1') }]);
+  buildZip([
+    { name: `inf_trimestral_fii_imovel_${year}.csv`, data: Buffer.from([IMOVEL_HEAD, `${A};${year}-09-30;1;Imóveis;Galpão;0.4`].join('\n'), 'latin1') },
+    {
+      name: `inf_trimestral_fii_ativo_${year}.csv`,
+      data: Buffer.from(['CNPJ_Fundo_Classe;Data_Referencia;Versao;Tipo;Valor', `${A};${year}-09-30;1;CRI/CRA;350`, `${A};${year}-09-30;1;FII;650`].join('\n'), 'latin1'),
+    },
+  ]);
 function cotahistZip(month: string): Buffer {
   const line = Array(245).fill(' ');
   const put = (from: number, text: string) => text.split('').forEach((c, i) => (line[from - 1 + i] = c));
@@ -99,11 +106,11 @@ describe('refreshFiiData', () => {
       ]),
     );
     expect(state.funds).toEqual([
-      expect.objectContaining({ ticker: 'TEST11', isin: 'BRTESTCTF000', startDate: new Date('2015-01-01T00:00:00Z'), quarterEnd: new Date('2026-09-30T00:00:00Z'), topPropertyRevenuePct: 40, liquidityMonth: '2026-11', avgDailyLiquidity: 2_000_000 }),
+      expect.objectContaining({ ticker: 'TEST11', isin: 'BRTESTCTF000', startDate: new Date('2015-01-01T00:00:00Z'), quarterEnd: new Date('2026-09-30T00:00:00Z'), topPropertyRevenuePct: 40, liquidityMonth: '2026-11', avgDailyLiquidity: 2_000_000, assetQuarterEnd: new Date('2026-09-30T00:00:00Z'), topAssetPct: 65 }),
     ]);
-    expect(state.months.map((m) => [m.ticker, m.month, m.netWorth, m.holders])).toEqual([
-      ['TEST11', '2025-10', 1_300_000_000, 12000],
-      ['TEST11', '2026-10', 1_300_000_000, 12000],
+    expect(state.months.map((m) => [m.ticker, m.month, m.netWorth, m.holders, m.adminFee])).toEqual([
+      ['TEST11', '2025-10', 1_300_000_000, 12000, 0.0007],
+      ['TEST11', '2026-10', 1_300_000_000, 12000, 0.0007],
     ]);
   });
 

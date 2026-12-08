@@ -127,6 +127,35 @@ describe('fiiDataFromCvm', () => {
       expect(run([])).toMatchObject({ quarterEnd: null, topPropertyRevenuePct: null });
     });
   });
+
+  it('reads the administration fee of each month (a blank one stays null)', () => {
+    const out = fiiDataFromCvm({ geral: [geralCsv], complemento: [compCsv] });
+    expect(out.months[0]).toMatchObject({ adminFee: 0.001 });
+    const blank = [COMP_HEAD, comp(A, '2026-10-01').replace(';0.001;', ';;')].join('\n');
+    expect(fiiDataFromCvm({ geral: [geralCsv], complemento: [blank] }).months[0]).toMatchObject({ adminFee: null });
+  });
+
+  describe('the largest asset of a fund without properties, in % of all its assets (same informe trimestral)', () => {
+    const ATIVO_HEAD = 'CNPJ_Fundo_Classe;Data_Referencia;Versao;Tipo;Emissor;Valor';
+    const ativo = (ref: string, valor: string) => `${A};${ref};1;CRI/CRA;SECURITIZADORA TESTE;${valor}`;
+    const run = (rows: string[]) =>
+      fiiDataFromCvm({ geral: [geralCsv], complemento: [compCsv], ativoTrimestral: [ATIVO_HEAD, ...rows].join('\n') }).funds[0]!;
+
+    it('is the largest value over the sum of the values of the latest quarter (an older quarter is never used)', () => {
+      expect(run([ativo('2026-06-30', '900'), ativo('2026-09-30', '250'), ativo('2026-09-30', '500'), ativo('2026-09-30', '250')])).toMatchObject({
+        assetQuarterEnd: '2026-09-30',
+        topAssetPct: 50,
+      });
+    });
+
+    it('an asset without its value: pending', () => {
+      expect(run([ativo('2026-09-30', '250'), ativo('2026-09-30', '')])).toMatchObject({ assetQuarterEnd: '2026-09-30', topAssetPct: null });
+    });
+
+    it('a fund with nothing in the file has none', () => {
+      expect(run([])).toMatchObject({ assetQuarterEnd: null, topAssetPct: null });
+    });
+  });
 });
 
 describe('liquidityFromCotahist', () => {
@@ -174,6 +203,9 @@ describe('validateRule', () => {
       'HOLDERS',
       'EQUITY_RETURN_12M',
       'TOP_PROPERTY_REVENUE',
+      'ADMIN_FEE_12M',
+      'DY_MIN_OVER_AVG_12M',
+      'CONCENTRATION_BY_TYPE',
     ]);
   });
 
@@ -194,6 +226,8 @@ describe('evaluateRule', () => {
     topPropertyRevenuePct: 40,
     liquidityMonth: '2026-11',
     avgDailyLiquidity: 1_500_000,
+    assetQuarterEnd: '2026-09-30',
+    topAssetPct: 25,
   };
   const month = (m: string, o: Partial<FiiMonth> = {}): FiiMonth => ({
     ticker: 'TEST11',
@@ -203,6 +237,7 @@ describe('evaluateRule', () => {
     navPerShare: 100,
     dividendYield: 0.008,
     equityReturn: 0.01,
+    adminFee: 0.0008,
     ...o,
   });
   const series = months12.map((d) => month(d.slice(0, 7)));
@@ -295,6 +330,72 @@ describe('evaluateRule', () => {
     expect(evaluateRule({ indicator: 'TOP_PROPERTY_REVENUE', op: '<=', limit: 30 }, data({ fund: { quarterEnd: null, topPropertyRevenuePct: null } }))).toMatchObject({ yes: null, missing: 'no_data' });
   });
 
+  describe('despesa com taxa de administração em 12 meses (% do patrimônio, soma dos meses)', () => {
+    const rule = { indicator: 'ADMIN_FEE_12M', op: '<=', limit: 1 } as const;
+
+    it('adds the twelve months', () => {
+      const r = evaluateRule(rule, data());
+      expect(r).toMatchObject({ yes: true, ref: '2026-10', missing: null });
+      expect(r.value).toBeCloseTo(0.96, 8);
+      expect(evaluateRule(rule, data({ months: series.map((m) => ({ ...m, adminFee: 0.001 })) })).yes).toBe(false);
+    });
+
+    it('a blank month, zero in every month or fewer than twelve informes: pending', () => {
+      expect(evaluateRule(rule, data({ months: series.map((m, i) => (i === 2 ? { ...m, adminFee: null } : m)) }))).toMatchObject({ yes: null, missing: 'not_filled' });
+      expect(evaluateRule(rule, data({ months: series.map((m) => ({ ...m, adminFee: 0 })) }))).toMatchObject({ yes: null, missing: 'not_filled' });
+      expect(evaluateRule(rule, data({ months: series.slice(2) }))).toMatchObject({ yes: null, missing: 'missing_months' });
+    });
+  });
+
+  describe('menor dividend yield dos 12 meses em % da média do período', () => {
+    const rule = { indicator: 'DY_MIN_OVER_AVG_12M', op: '>=', limit: 80 } as const;
+
+    it('is the lowest month over the average', () => {
+      const months = series.map((m, i) => ({ ...m, dividendYield: i === 0 ? 0.006 : 0.008 })); // average 0.0078333
+      const r = evaluateRule(rule, data({ months }));
+      expect(r.value).toBeCloseTo((0.006 / (0.094 / 12)) * 100, 6);
+      expect(r.yes).toBe(false);
+      expect(evaluateRule(rule, data()).value).toBeCloseTo(100, 8);
+    });
+
+    it('zero in every month or a blank month: pending', () => {
+      expect(evaluateRule(rule, data({ months: series.map((m) => ({ ...m, dividendYield: 0 })) }))).toMatchObject({ yes: null, missing: 'not_filled' });
+      expect(evaluateRule(rule, data({ months: series.map((m, i) => (i === 7 ? { ...m, dividendYield: null } : m)) }))).toMatchObject({ yes: null, missing: 'not_filled' });
+    });
+  });
+
+  describe('concentração conforme o tipo do fundo (informe trimestral)', () => {
+    const rule = { indicator: 'CONCENTRATION_BY_TYPE', op: '<=', limit: 30 } as const;
+
+    it('a fund with properties in the latest quarter: its largest property in % of the revenue', () => {
+      expect(evaluateRule(rule, data({ fund: { quarterEnd: '2026-09-30', topPropertyRevenuePct: 40, assetQuarterEnd: '2026-09-30', topAssetPct: 10 } }))).toEqual({
+        yes: false,
+        value: 40,
+        ref: '2026-09-30',
+        missing: null,
+        basis: 'property_revenue',
+      });
+      expect(evaluateRule(rule, data({ fund: { quarterEnd: '2026-09-30', topPropertyRevenuePct: null } }))).toMatchObject({ yes: null, missing: 'not_filled', basis: 'property_revenue' });
+    });
+
+    it('a fund without properties in the latest quarter: its largest asset in % of all its assets', () => {
+      expect(evaluateRule(rule, data({ fund: { quarterEnd: null, topPropertyRevenuePct: null, assetQuarterEnd: '2026-09-30', topAssetPct: 25 } }))).toEqual({
+        yes: true,
+        value: 25,
+        ref: '2026-09-30',
+        missing: null,
+        basis: 'asset_share',
+      });
+      // Properties only in an older quarter: the fund has none now.
+      expect(evaluateRule(rule, data({ fund: { quarterEnd: '2026-06-30', topPropertyRevenuePct: 90, assetQuarterEnd: '2026-09-30', topAssetPct: 25 } })).value).toBe(25);
+      expect(evaluateRule(rule, data({ fund: { quarterEnd: null, topPropertyRevenuePct: null, assetQuarterEnd: '2026-09-30', topAssetPct: null } }))).toMatchObject({ yes: null, missing: 'not_filled', basis: 'asset_share' });
+    });
+
+    it('nothing in the informe trimestral: pending', () => {
+      expect(evaluateRule(rule, data({ fund: { quarterEnd: null, topPropertyRevenuePct: null, assetQuarterEnd: null, topAssetPct: null } }))).toMatchObject({ yes: null, missing: 'no_data' });
+    });
+  });
+
   it('every comparison', () => {
     const at = (op: '>=' | '<=' | '>' | '<') => evaluateRule({ indicator: 'HOLDERS', op, limit: 12000 }, data()).yes;
     expect([at('>='), at('<='), at('>'), at('<')]).toEqual([true, true, false, false]);
@@ -334,6 +435,7 @@ describe('answerQuestions', () => {
     navPerShare: 100,
     dividendYield: 0.008,
     equityReturn: 0.01,
+    adminFee: 0.001,
   }));
   const data = { fund: null, months, quote: null, today: '2026-12-07' };
   const questions = [
