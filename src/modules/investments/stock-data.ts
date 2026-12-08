@@ -9,6 +9,8 @@ import type { AutoAnswer, CotahistLiquidity, Missing, Op } from './fii-data.js';
  *   - the annual statements of the CVM (DFP): revenue, EBIT, net income, earnings per share, equity, loans, cash and
  *     the dividends and interest on equity of the year (DVA, value added). The consolidated statement when the company files one, the
  *     individual otherwise (a company without subsidiaries files only that one);
+ *   - the quarterly statements of the CVM (ITR, carteira L21b): with the DFP of the year before, the last twelve months
+ *     up to the latest quarter (ttmOf) and the balance at its end;
  *   - the monthly quotes file of the B3 (COTAHIST): traded volume of the round lot, for the daily liquidity.
  *
  * Same rule as the FIIs (fii-data.ts): an answer follows EXACTLY what the question asks. Accounts are matched by code
@@ -18,15 +20,15 @@ import type { AutoAnswer, CotahistLiquidity, Missing, Op } from './fii-data.js';
 
 export const STOCK_INDICATORS = [
   'PROFIT_YEARS_5Y', // anos com lucro líquido positivo entre os 5 últimos exercícios
-  'ROE_LAST_YEAR', // lucro líquido do último exercício ÷ patrimônio líquido no fim dele, %
-  'NET_DEBT_TO_EBIT', // (empréstimos e financiamentos − caixa e aplicações) ÷ EBIT do último exercício, vezes
+  'ROE_12M', // lucro líquido dos últimos 12 meses ÷ patrimônio líquido no fim do período, %
+  'NET_DEBT_TO_EBIT_12M', // (empréstimos e financiamentos − caixa e aplicações) no fim do período ÷ EBIT de 12 meses, vezes
   'DIVIDEND_YEARS_5Y', // anos com dividendos ou JCP declarados entre os 5 últimos exercícios
   'REVENUE_GROWTH_5Y', // receita do último exercício sobre a de 5 anos antes, % de variação
-  'NET_MARGIN', // lucro líquido ÷ receita do último exercício, %
+  'NET_MARGIN_12M', // lucro líquido ÷ receita dos últimos 12 meses, %
   'NOVO_MERCADO', // 1 no segmento Novo Mercado, 0 em outro
   'STOCK_LIQUIDITY', // volume financeiro médio por pregão no último mês, R$ (COTAHIST, lote padrão)
   'LISTED_YEARS', // anos desde o início da listagem
-  'PE_WITH_PROFIT', // cotação ÷ lucro por ação da classe no último exercício; com prejuízo responde "não"
+  'PE_12M_WITH_PROFIT', // cotação ÷ lucro por ação da classe em 12 meses; com prejuízo responde "não"
 ] as const;
 export type StockIndicator = (typeof STOCK_INDICATORS)[number];
 
@@ -59,10 +61,30 @@ export interface StockYear {
   epsPn: number | null;
 }
 
+/**
+ * The last twelve months of a company up to its latest period (carteira L21b): flows of twelve months and the balance at
+ * the end of the period. Built by ttmOf from the DFP and the ITR.
+ */
+export interface StockTtm {
+  cnpj: string;
+  /** 'YYYY-MM-DD': the end of the latest quarter (ITR) or of the latest fiscal year (DFP). */
+  periodEnd: string;
+  revenue: number | null;
+  ebit: number | null;
+  netIncome: number | null;
+  equity: number | null;
+  loans: number | null;
+  cash: number | null;
+  epsOn: number | null;
+  epsPn: number | null;
+}
+
 export interface StockRuleData {
   kind: 'stock';
   company: StockCompany | null;
   years: readonly StockYear[];
+  /** L21b: the last twelve months; null when they do not close exactly. */
+  ttm: StockTtm | null;
   quote: { close: number; date: string } | null;
   /** 'YYYY-MM-DD' */
   today: string;
@@ -261,6 +283,117 @@ export function dfpReader(companies?: ReadonlySet<string>) {
   };
 }
 
+type Flow = 'revenue' | 'ebit' | 'netIncome' | 'epsOn' | 'epsPn';
+const FLOWS: readonly Flow[] = ['revenue', 'ebit', 'netIncome', 'epsOn', 'epsPn'];
+
+/** One quarter of a company in the ITR: its flows by period ('ini|fim') and the balance at the end of the quarter. */
+export interface ItrQuarter {
+  cnpj: string;
+  /** 'YYYY-MM-DD' */
+  end: string;
+  flows: Record<string, Partial<Record<Flow, number>>>;
+  equity: number | null;
+  loans: number | null;
+  cash: number | null;
+}
+
+/**
+ * Reads the ITR csv files (DRE, BPA, BPP) line by line, as dfpReader. Keeps every period of the DRE (the accumulated of
+ * the year, the quarter alone, and the same of the year before) and the balance at the end of each quarter. The
+ * consolidated statement wins over the individual, and a newer version over an older one.
+ */
+export function itrReader(companies?: ReadonlySet<string>) {
+  type Cell = { value: number; rank: string };
+  const cells = new Map<string, Map<string, Cell>>(); // cnpj|end -> slot -> value
+  let kind: Kind = 'DRE';
+  let consolidated = true;
+  let head: Record<string, number> | null = null;
+  return {
+    file(k: Exclude<Kind, 'DVA'>, isConsolidated: boolean) {
+      kind = k;
+      consolidated = isConsolidated;
+      head = null;
+    },
+    line(line: string) {
+      const text = line.replace(/\r$/, '');
+      if (text.trim() === '') return;
+      if (!head) {
+        head = Object.fromEntries(text.split(';').map((h, i) => [h, i]));
+        return;
+      }
+      if (companies && !companies.has(text.slice(0, text.indexOf(';')))) return;
+      if (!WANTED_LINE[kind].test(text)) return;
+      const c = text.split(';');
+      const get = (name: string) => (head![name] === undefined ? '' : (c[head![name]!] ?? '').trim());
+      const field = fieldOf(kind, get('CD_CONTA'), get('DS_CONTA'));
+      const value = num(get('VL_CONTA'));
+      if (!field || value === null) return;
+      const end = get('DT_REFER');
+      const fim = get('DT_FIM_EXERC');
+      // The balance only at the end of the quarter itself (the other column is the end of the year before).
+      if (kind !== 'DRE' && fim !== end) return;
+      const slot = kind === 'DRE' ? `flow|${get('DT_INI_EXERC')}|${fim}|${field}` : PARTS[field] ? `bal|${field}|${get('CD_CONTA')}` : `bal|${field}`;
+      const key = `${get('CNPJ_CIA')}|${end}`;
+      const rank = `${consolidated ? 1 : 0}|${String(Number(get('VERSAO') || 0)).padStart(6, '0')}`;
+      const m = cells.get(key) ?? new Map<string, Cell>();
+      const prev = m.get(slot);
+      if (!prev || rank > prev.rank) m.set(slot, { value, rank });
+      cells.set(key, m);
+    },
+    result(): ItrQuarter[] {
+      const out: ItrQuarter[] = [];
+      for (const [key, m] of cells) {
+        const [cnpj, end] = key.split('|') as [string, string];
+        const flows: ItrQuarter['flows'] = {};
+        for (const [slot, cell] of m) {
+          if (!slot.startsWith('flow|')) continue;
+          const [, ini, fim, field] = slot.split('|') as [string, string, string, Flow];
+          (flows[`${ini}|${fim}`] ??= {})[field] = cell.value;
+        }
+        const both = (f: 'loans' | 'cash') => {
+          const parts = PARTS[f]!.map((code) => m.get(`bal|${f}|${code}`));
+          return parts.every(Boolean) ? parts.reduce((t, p) => t + p!.value, 0) : null;
+        };
+        out.push({ cnpj, end, flows, equity: m.get('bal|equity')?.value ?? null, loans: both('loans'), cash: both('cash') });
+      }
+      return out.sort((a, b) => (a.cnpj === b.cnpj ? a.end.localeCompare(b.end) : a.cnpj.localeCompare(b.cnpj)));
+    },
+  };
+}
+
+const eps8 = (n: number) => Math.round(n * 1e8) / 1e8;
+
+/**
+ * The last twelve months of one company (L21b). When its latest ITR is newer than its latest DFP:
+ *   twelve months = the fiscal year before (DFP) − its accumulated until the same quarter + the accumulated of this year,
+ * every piece from the ITR of the quarter (the accumulated of this year and the same period of the year before) and the
+ * DFP; the balance at the end of the quarter. Otherwise the latest fiscal year. Null when the pieces do not close
+ * exactly: no fiscal year before, no same period of the year before, or a fiscal year that does not start in January.
+ */
+export function ttmOf(years: readonly StockYear[], quarters: readonly ItrQuarter[]): StockTtm | null {
+  const last = years.reduce<StockYear | null>((m, y) => (!m || y.year > m.year ? y : m), null);
+  const q = quarters.reduce<ItrQuarter | null>((m, x) => (!m || x.end > m.end ? x : m), null);
+  const annualEnd = last ? `${last.year}-12-31` : '';
+  if (!q || (last && q.end <= annualEnd)) {
+    if (!last) return null;
+    return { cnpj: last.cnpj, periodEnd: annualEnd, revenue: last.revenue, ebit: last.ebit, netIncome: last.netIncome, equity: last.equity, loans: last.loans, cash: last.cash, epsOn: last.epsOn, epsPn: last.epsPn };
+  }
+  const y = Number(q.end.slice(0, 4));
+  const cur = q.flows[`${y}-01-01|${q.end}`];
+  const prev = q.flows[`${y - 1}-01-01|${y - 1}${q.end.slice(4)}`];
+  const before = years.find((x) => x.year === y - 1);
+  if (!cur || !prev || !before) return null;
+  const twelve = (f: Flow): number | null => {
+    const a = before[f];
+    const p = prev[f];
+    const c = cur[f];
+    if (a === null || p === undefined || c === undefined) return null;
+    return f === 'epsOn' || f === 'epsPn' ? eps8(a - p + c) : a - p + c;
+  };
+  const [revenue, ebit, netIncome, epsOn, epsPn] = FLOWS.map(twelve) as [number | null, number | null, number | null, number | null, number | null];
+  return { cnpj: q.cnpj, periodEnd: q.end, revenue, ebit, netIncome, equity: q.equity, loans: q.loans, cash: q.cash, epsOn, epsPn };
+}
+
 // ------------------------------------------------------------------------------------------------------------ rules
 
 const compare = (value: number, op: Op, limit: number): boolean =>
@@ -285,6 +418,9 @@ export function evaluateStockRule(rule: { indicator: StockIndicator; op: Op; lim
   const last = data.years.reduce<number | null>((m, y) => (m === null || y.year > m ? y.year : m), null);
   const latest = last === null ? null : byYear.get(last)!;
   const ref = last === null ? null : String(last);
+  // L21b: the last twelve months up to the latest quarter (or year).
+  const t = data.ttm ?? null;
+  const tref = t ? t.periodEnd : null;
   /** The five years up to the latest one, or null when one is missing. */
   const five = (): StockYear[] | null => {
     if (last === null) return null;
@@ -302,16 +438,16 @@ export function evaluateStockRule(rule: { indicator: StockIndicator; op: Op; lim
       if (list.some((y) => y[field] === null)) return pending('not_filled', ref);
       return answer(list.filter((y) => (field === 'netIncome' ? y.netIncome! > 0 : y.dividends !== 0)).length, ref);
     }
-    case 'ROE_LAST_YEAR': {
-      if (!latest) return pending('no_data');
-      if (latest.netIncome === null || latest.equity === null) return pending('not_filled', ref);
-      if (latest.equity <= 0) return pending('not_applicable', ref);
-      return answer(round((latest.netIncome / latest.equity) * 100), ref);
+    case 'ROE_12M': {
+      if (!t) return pending('no_data');
+      if (t.netIncome === null || t.equity === null) return pending('not_filled', tref);
+      if (t.equity <= 0) return pending('not_applicable', tref);
+      return answer(round((t.netIncome / t.equity) * 100), tref);
     }
-    case 'NET_DEBT_TO_EBIT': {
-      if (!latest) return pending('no_data');
-      if (latest.loans === null || latest.cash === null || latest.ebit === null || latest.ebit <= 0) return pending('not_applicable', ref);
-      return answer(round((latest.loans - latest.cash) / latest.ebit), ref);
+    case 'NET_DEBT_TO_EBIT_12M': {
+      if (!t) return pending('no_data');
+      if (t.loans === null || t.cash === null || t.ebit === null || t.ebit <= 0) return pending('not_applicable', tref);
+      return answer(round((t.loans - t.cash) / t.ebit), tref);
     }
     case 'REVENUE_GROWTH_5Y': {
       if (!latest || last === null) return pending('no_data');
@@ -320,11 +456,11 @@ export function evaluateStockRule(rule: { indicator: StockIndicator; op: Op; lim
       if (latest.revenue === null || before.revenue === null || before.revenue <= 0) return pending('not_applicable', ref);
       return answer(round((latest.revenue / before.revenue - 1) * 100), ref);
     }
-    case 'NET_MARGIN': {
-      if (!latest) return pending('no_data');
-      if (latest.revenue === null || latest.revenue <= 0) return pending('not_applicable', ref);
-      if (latest.netIncome === null) return pending('not_filled', ref);
-      return answer(round((latest.netIncome / latest.revenue) * 100), ref);
+    case 'NET_MARGIN_12M': {
+      if (!t) return pending('no_data');
+      if (t.revenue === null || t.revenue <= 0) return pending('not_applicable', tref);
+      if (t.netIncome === null) return pending('not_filled', tref);
+      return answer(round((t.netIncome / t.revenue) * 100), tref);
     }
     case 'NOVO_MERCADO': {
       if (!data.company) return pending('no_data');
@@ -341,16 +477,16 @@ export function evaluateStockRule(rule: { indicator: StockIndicator; op: Op; lim
       if (!data.company.listingStart) return pending('not_filled', data.company.fcaRef);
       return answer(Math.round(yearsSince(data.company.listingStart, data.today) * 100) / 100, data.company.fcaRef);
     }
-    case 'PE_WITH_PROFIT': {
-      if (!data.company || !latest) return pending('no_data');
+    case 'PE_12M_WITH_PROFIT': {
+      if (!data.company || !t) return pending('no_data');
       const cls = data.company.shareClass;
-      if (cls !== 'ON' && cls !== 'PN') return pending('not_applicable', ref);
-      const eps = cls === 'ON' ? latest.epsOn : latest.epsPn;
-      if (eps === null) return pending('not_filled', ref);
-      // "Teve lucro e o P/L ...": a loss answers "no" whatever the limit.
-      if (eps <= 0) return { yes: false, value: null, ref, missing: null, basis: 'loss' };
-      if (!data.quote || !(data.quote.close > 0)) return pending('no_quote', ref);
-      return answer(round(data.quote.close / eps), ref);
+      if (cls !== 'ON' && cls !== 'PN') return pending('not_applicable', tref);
+      const eps = cls === 'ON' ? t.epsOn : t.epsPn;
+      if (eps === null) return pending('not_filled', tref);
+      // "Teve lucro nos últimos 12 meses e o P/L ...": a loss answers "no" whatever the limit.
+      if (eps <= 0) return { yes: false, value: null, ref: tref, missing: null, basis: 'loss' };
+      if (!data.quote || !(data.quote.close > 0)) return pending('no_quote', tref);
+      return answer(round(data.quote.close / eps), tref);
     }
   }
 }

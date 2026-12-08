@@ -186,14 +186,16 @@ describe('loadStockRuleData', () => {
       { ticker: 'TEST3', cnpj: A, shareClass: 'ON', segment: 'Novo Mercado', listingStart: new Date('2010-01-04T00:00:00Z'), fcaRef: new Date('2026-01-01T00:00:00Z'), liquidityMonth: '2026-11', avgDailyLiquidity: '12000000.00' },
     ]);
     state.years.push({ cnpj: A, year: 2025, revenue: '1000.00', ebit: '200.00', netIncome: '150.00', equity: '1200.00', loans: null, cash: null, dividends: '-50.00', epsOn: '1.50000000', epsPn: null });
+    state.ttm.push({ cnpj: A, periodEnd: new Date('2026-09-30T00:00:00Z'), revenue: '1100.00', ebit: null, netIncome: '160.00', equity: '1300.00', loans: null, cash: null, epsOn: '1.6000000000', epsPn: null });
     const quotes = { findFirst: vi.fn(async () => ({ close: '18.000000', date: new Date('2026-12-04T00:00:00Z') })) };
     const data = await loadStockRuleData(['TEST3', 'NONE3'], { ...(db as object), assetQuote: quotes } as never);
     expect(data.get('TEST3')).toEqual({
       kind: 'stock',
       company: { ticker: 'TEST3', cnpj: A, shareClass: 'ON', segment: 'Novo Mercado', listingStart: '2010-01-04', fcaRef: '2026-01-01', liquidityMonth: '2026-11', avgDailyLiquidity: 12_000_000 },
       years: [{ cnpj: A, year: 2025, revenue: 1000, ebit: 200, netIncome: 150, equity: 1200, loans: null, cash: null, dividends: -50, epsOn: 1.5, epsPn: null }],
+      ttm: { cnpj: A, periodEnd: '2026-09-30', revenue: 1100, ebit: null, netIncome: 160, equity: 1300, loans: null, cash: null, epsOn: 1.6, epsPn: null },
       quote: { close: 18, date: '2026-12-04' },
     });
-    expect(data.get('NONE3')).toMatchObject({ kind: 'stock', company: null, years: [] });
+    expect(data.get('NONE3')).toMatchObject({ kind: 'stock', company: null, years: [], ttm: null });
   });
 });
