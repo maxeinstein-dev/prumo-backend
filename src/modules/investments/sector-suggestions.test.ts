@@ -137,7 +137,7 @@ const fakeFetch = (opts: { cvmMissingYear?: number; cvm?: FailMode; b3Live?: Fai
 type Row = { code: string; kind: string; sector: string; updatedAt: Date };
 
 /** A stand-in for the sector_suggestions table: replace one kind inside a transaction, stats of one kind, find one. */
-const fakeDb = (rows: Row[] = []) => {
+const fakeDb = (rows: Row[] = [], initialRuns: Array<Record<string, unknown>> = []) => {
   const state = { rows: [...rows] };
   const ofKind = (where?: { kind?: string }) => state.rows.filter((r) => !where?.kind || r.kind === where.kind);
   const table = {
@@ -157,7 +157,7 @@ const fakeDb = (rows: Row[] = []) => {
     findUnique: vi.fn(async ({ where }: { where: { kind_code: { kind: string; code: string } } }) =>
       state.rows.find((r) => r.kind === where.kind_code.kind && r.code === where.kind_code.code) ?? null),
   };
-  const runs: Array<Record<string, unknown>> = [];
+  const runs: Array<Record<string, unknown>> = [...initialRuns];
   const runTable = {
     create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
       runs.push({ ...data, ranAt: new Date(Date.parse('2026-12-07T06:00:00Z') + runs.length) });
@@ -247,11 +247,21 @@ describe('startSectorSuggestions: a daily check that downloads only what is stal
   const NOW = Date.parse('2026-12-07T12:00:00Z');
   const DAY = 86_400_000;
   const ok = () => vi.fn().mockResolvedValue({ ok: true, fii: 0, stocks: 0, sources: { fii: null, stocks: null }, warnings: [] });
-  const both = (ageDays: { fii?: number; stock?: number }) =>
-    fakeDb([
-      ...(ageDays.fii === undefined ? [] : [{ code: 'TSTA11', kind: 'FII', sector: 'Recebíveis', updatedAt: new Date(NOW - ageDays.fii * DAY) }]),
-      ...(ageDays.stock === undefined ? [] : [{ code: 'ABCD', kind: 'STOCK', sector: 'Financeiro', updatedAt: new Date(NOW - ageDays.stock * DAY) }]),
-    ]);
+  const run = (kind: string, source: string, dataDate: string, fallback = false) => ({
+    kind, ok: true, source, fallback, official: kind === 'FII', rows: 1, dataDate: new Date(`${dataDate}T00:00:00Z`), warnings: '', ranAt: new Date(NOW - DAY),
+  });
+  /** Rows of each kind aged as asked, each with the run that wrote it (unless `noRuns`). */
+  const both = (ageDays: { fii?: number; stock?: number }, noRuns: Array<'FII' | 'STOCK'> = []) =>
+    fakeDb(
+      [
+        ...(ageDays.fii === undefined ? [] : [{ code: 'TSTA11', kind: 'FII', sector: 'Recebíveis', updatedAt: new Date(NOW - ageDays.fii * DAY) }]),
+        ...(ageDays.stock === undefined ? [] : [{ code: 'ABCD', kind: 'STOCK', sector: 'Financeiro', updatedAt: new Date(NOW - ageDays.stock * DAY) }]),
+      ],
+      [
+        ...(ageDays.fii === undefined || noRuns.includes('FII') ? [] : [run('FII', 'CVM 2026', '2026-11-01')]),
+        ...(ageDays.stock === undefined || noRuns.includes('STOCK') ? [] : [run('STOCK', 'B3 (ao vivo)', '2026-12-07')]),
+      ],
+    );
 
   it('checks every day; at boot an empty table (first time, or emptied) is filled at once', async () => {
     const schedule = vi.fn();
@@ -286,6 +296,23 @@ describe('startSectorSuggestions: a daily check that downloads only what is stal
     expect(refresh).toHaveBeenCalledTimes(1);
     await (schedule2.mock.calls[0]![1] as () => Promise<void>)();
     expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('rows with no run in the history (written before it existed) have no known source: they are downloaded again', async () => {
+    const refresh = ok();
+    await startSectorSuggestions({ schedule: vi.fn(), refresh, db: both({ fii: 0, stock: 0 }, ['STOCK']).db, now: () => NOW });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    const failedOnly = both({ fii: 0, stock: 0 });
+    // A kind whose only run failed still has no source for its rows.
+    (failedOnly as unknown as { runs: Array<Record<string, unknown>> }).runs.splice(1, 1, { kind: 'STOCK', ok: false, source: null, ranAt: new Date(NOW) });
+    await startSectorSuggestions({ schedule: vi.fn(), refresh, db: failedOnly.db, now: () => NOW });
+    expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('a day with nothing to download still says, in one line, that the check ran and where each kind came from', async () => {
+    const log = vi.fn();
+    await startSectorSuggestions({ schedule: vi.fn(), refresh: ok(), log, db: both({ fii: 1, stock: 1 }).db, now: () => NOW });
+    expect(log).toHaveBeenCalledWith('[sectors] em dia: FIIs de CVM 2026 (dados de 2026-11-01), ações de B3 (ao vivo) (dados de 2026-12-07)');
   });
 });
 

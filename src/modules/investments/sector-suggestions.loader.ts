@@ -236,23 +236,37 @@ export async function lookupSectorSuggestion(p: { ticker: string | null; assetCl
   }
 }
 
-/** The kinds missing from the table or older than a week. */
-async function staleKinds(db: Db, now: number): Promise<Kind[]> {
-  const out: Kind[] = [];
+interface KindState {
+  kind: Kind;
+  stale: boolean;
+  /** The last refresh that wrote this kind: where its rows came from. Null when none is recorded. */
+  lastOk: { source: string | null; dataDate: Date | null } | null;
+}
+
+/**
+ * Each kind and whether it must be downloaded: missing from the table, older than a week, or with no successful run
+ * in the history (rows written before the history existed have no known source, so they are replaced).
+ */
+async function kindStates(db: Db, now: number): Promise<KindState[]> {
+  const out: KindState[] = [];
   for (const kind of KINDS) {
     const stats = (await db.sectorSuggestion.aggregate({ where: { kind }, _count: { _all: true }, _max: { updatedAt: true } })) as {
       _count: { _all: number };
       _max: { updatedAt: Date | null };
     };
+    const lastOk = (await db.sectorSuggestionRun.findFirst({ where: { kind, ok: true }, orderBy: { ranAt: 'desc' } })) as KindState['lastOk'];
     const newest = stats._max.updatedAt?.getTime() ?? 0;
-    if (stats._count._all === 0 || now - newest > MAX_AGE_MS) out.push(kind);
+    out.push({ kind, stale: stats._count._all === 0 || now - newest > MAX_AGE_MS || !lastOk, lastOk });
   }
   return out;
 }
 
+const day = (d: Date | null | undefined): string => (d ? d.toISOString().slice(0, 10) : '?');
+
 /**
- * Starts the daily check and runs it once now. A check downloads only when a kind is missing (first start, or emptied)
- * or older than a week. `schedule` is node-cron's in the server; tests pass a fake.
+ * Starts the daily check and runs it once now. A check downloads only when a kind is missing (first start, or emptied),
+ * older than a week, or without a known source; otherwise it logs where each kind came from. `schedule` is node-cron's in
+ * the server; tests pass a fake.
  */
 export async function startSectorSuggestions(opts: {
   schedule: (expression: string, task: () => void | Promise<void>) => unknown;
@@ -268,8 +282,14 @@ export async function startSectorSuggestions(opts: {
   const now = opts.now ?? Date.now;
   const check = async (): Promise<void> => {
     try {
-      const stale = await staleKinds(db, now());
-      if (stale.length === 0) return;
+      const states = await kindStates(db, now());
+      const stale = states.filter((s) => s.stale).map((s) => s.kind);
+      if (stale.length === 0) {
+        // One line a day, so the log shows the check ran and where each kind came from.
+        const of = (k: Kind) => states.find((s) => s.kind === k)!.lastOk!;
+        log(`[sectors] em dia: FIIs de ${of('FII').source} (dados de ${day(of('FII').dataDate)}), ações de ${of('STOCK').source} (dados de ${day(of('STOCK').dataDate)})`);
+        return;
+      }
       const r = await refresh();
       log(
         `[sectors] ${stale.join(' and ')} stale: FIIs ${r.sources.fii ? `${r.fii} from ${r.sources.fii}` : 'kept'}, ` +
