@@ -1,6 +1,8 @@
 import { prisma } from '../../shared/db/prisma.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
 import { readPortfolioRows } from './portfolio.loader.js';
+import { dy12mOnPricePct } from './fii-data.js';
+import { loadRuleData } from './fii-data.loader.js';
 import { ratingsOf } from './ratings.service.js';
 import { MAX_STUDY_ASSETS, validateStudyAsset, type StudyClass } from './study.js';
 
@@ -10,6 +12,13 @@ import { MAX_STUDY_ASSETS, validateStudyAsset, type StudyClass } from './study.j
  * any position (ratings.service.ts), counts in nothing of the portfolio (the lists skip `study`), and its first movement
  * makes it held (investments.service.ts). The tickers are the user's: nothing here lists or suggests funds.
  */
+
+/** The DY of 12 months on the quote, in %, or null when the data does not give it exactly. */
+function dyOf(d: { months: Parameters<typeof dy12mOnPricePct>[0]; quote: { close: number } | null } | undefined): number | null {
+  if (!d) return null;
+  const v = dy12mOnPricePct(d.months, d.quote);
+  return 'value' in v ? v.value : null;
+}
 
 const todayUtc = (): Date => new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
 
@@ -60,7 +69,12 @@ export async function listStudyAssets(householdId: string, ownerUserId: string) 
     orderBy: [{ createdAt: 'asc' }],
     select: { id: true, accountId: true, ticker: true, name: true, assetClass: true },
   });
-  const ratings = await ratingsOf(householdId, ownerUserId, rows.map((r) => ({ id: r.id, assetClass: r.assetClass ?? 'OTHER' })));
+  const fiis = rows.filter((r) => r.assetClass === 'REAL_ESTATE_FUND' && r.ticker).map((r) => r.ticker!);
+  const [ratings, fiiData] = await Promise.all([
+    ratingsOf(householdId, ownerUserId, rows.map((r) => ({ id: r.id, assetClass: r.assetClass ?? 'OTHER' }))),
+    // The DY of 12 months on the quote, from the informes of the CVM the app keeps (FIIs only).
+    fiis.length ? loadRuleData(fiis).catch(() => new Map()) : Promise.resolve(new Map()),
+  ]);
   const today = todayUtc();
   const assets = await Promise.all(
     rows.map(async (r) => {
@@ -77,6 +91,7 @@ export async function listStudyAssets(householdId: string, ownerUserId: string) 
         pending: ratings.get(r.id)?.pending ?? 0,
         priceCents: quote ? Math.round(Number(quote.close) * 100) : null,
         quoteDate: quote ? quote.date.toISOString().slice(0, 10) : null,
+        dy12mOnPricePct: dyOf(fiiData.get(r.ticker?.toUpperCase() ?? '')),
       };
     }),
   );
