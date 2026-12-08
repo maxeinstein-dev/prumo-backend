@@ -1,0 +1,178 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { buildZip } from '../../shared/xlsx/__fixtures__/build-xlsx.js';
+import { loadStockRuleData, refreshStockData, startStockData } from './stock-data.loader.js';
+
+// Carteira L21: the companies (FCA), their years (DFP of three files, two fiscal years each) and their liquidity
+// (COTAHIST) kept in stock_companies and stock_years. Invented companies only.
+
+const A = '11.111.111/0001-11';
+const FCA_HEAD =
+  'CNPJ_Companhia;Data_Referencia;Versao;ID_Documento;Nome_Empresarial;Valor_Mobiliario;Sigla_Classe_Acao_Preferencial;Classe_Acao_Preferencial;Codigo_Negociacao;Composicao_BDR_Unit;Mercado;Sigla_Entidade_Administradora;Entidade_Administradora;Data_Inicio_Negociacao;Data_Fim_Negociacao;Segmento;Data_Inicio_Listagem;Data_Fim_Listagem';
+const DRE_HEAD = 'CNPJ_CIA;DT_REFER;VERSAO;DENOM_CIA;CD_CVM;GRUPO_DFP;MOEDA;ESCALA_MOEDA;ORDEM_EXERC;DT_INI_EXERC;DT_FIM_EXERC;CD_CONTA;DS_CONTA;VL_CONTA;ST_CONTA_FIXA';
+const dre = (year: number, code: string, desc: string, value: number, refer: number) =>
+  `${A};${refer}-12-31;1;EMPRESA;1;DF Consolidado;REAL;MIL;ÚLTIMO;${year}-01-01;${year}-12-31;${code};${desc};${value};S`;
+
+const fcaZip = (year: number) =>
+  buildZip([
+    {
+      name: `fca_cia_aberta_valor_mobiliario_${year}.csv`,
+      data: Buffer.from([FCA_HEAD, `${A};${year}-01-01;1;1;EMPRESA TESTE;Ações Ordinárias;;;TEST3;;Bolsa;B3;B3;2010-01-01;;Novo Mercado;2010-01-04;`].join('\n'), 'latin1'),
+    },
+  ]);
+const dfpZip = (year: number) =>
+  buildZip([
+    { name: `dfp_cia_aberta_DRE_con_${year}.csv`, data: Buffer.from([DRE_HEAD, dre(year, '3.11', 'Lucro/Prejuízo Consolidado do Período', 100 + year - 2020, year), dre(year - 1, '3.11', 'Lucro/Prejuízo Consolidado do Período', 100 + year - 1 - 2020, year)].join('\n'), 'latin1') },
+    { name: `dfp_cia_aberta_DRE_ind_${year}.csv`, data: Buffer.from([DRE_HEAD].join('\n'), 'latin1') },
+  ]);
+function cotahistZip(month: string): Buffer {
+  const l = Array(245).fill(' ');
+  const put = (from: number, text: string) => text.split('').forEach((c, i) => (l[from - 1 + i] = c));
+  put(1, '01');
+  put(3, `${month.replace('-', '')}03`);
+  put(11, '02');
+  put(13, 'TEST3'.padEnd(12));
+  put(25, '010');
+  put(171, String(1_200_000_000).padStart(18, '0'));
+  put(231, 'BRTESTACNOR1');
+  return buildZip([{ name: `COTAHIST_M${month.slice(5)}${month.slice(0, 4)}.TXT`, data: Buffer.from(l.join(''), 'latin1') }]);
+}
+
+const fakeFetch = (opts: { missing?: string[]; fail?: string[] } = {}) => {
+  const calls: string[] = [];
+  const body = (b: Buffer) => ({ ok: true, status: 200, arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) });
+  const fetch = vi.fn(async (url: string) => {
+    calls.push(url);
+    if (opts.fail?.some((f) => url.includes(f))) throw new Error('network');
+    if (opts.missing?.some((m) => url.includes(m))) return { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) };
+    const fca = /fca_cia_aberta_(\d{4})\.zip/.exec(url);
+    if (fca) return body(fcaZip(Number(fca[1])));
+    const dfp = /dfp_cia_aberta_(\d{4})\.zip/.exec(url);
+    if (dfp) return body(dfpZip(Number(dfp[1])));
+    const c = /COTAHIST_M(\d{2})(\d{4})\.ZIP/.exec(url);
+    if (c) return body(cotahistZip(`${c[2]}-${c[1]}`));
+    return { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) };
+  });
+  return { fetch: fetch as unknown as typeof globalThis.fetch, calls };
+};
+
+const fakeDb = (companies: Array<Record<string, unknown>> = []) => {
+  const state = { companies: [...companies], years: [] as Array<Record<string, unknown>> };
+  const table = (key: 'companies' | 'years') => ({
+    deleteMany: vi.fn(async () => {
+      state[key] = [];
+      return { count: 0 };
+    }),
+    createMany: vi.fn(async ({ data }: { data: Array<Record<string, unknown>> }) => {
+      state[key].push(...data.map((d) => ({ ...d, updatedAt: new Date('2026-12-08T06:00:00Z') })));
+      return { count: data.length };
+    }),
+    aggregate: vi.fn(async () => ({
+      _count: { _all: state[key].length },
+      _max: { updatedAt: state[key].length ? new Date(Math.max(...state[key].map((r) => (r.updatedAt as Date).getTime()))) : null },
+    })),
+    findMany: vi.fn(async ({ where }: { where: Record<string, { in: string[] }> }) => {
+      const [field, cond] = Object.entries(where)[0]!;
+      return state[key].filter((r) => cond.in.includes(r[field] as string));
+    }),
+  });
+  const stockCompany = table('companies');
+  const stockYear = table('years');
+  const db: Record<string, unknown> = { stockCompany, stockYear };
+  db.$transaction = vi.fn(async (fn: unknown) => {
+    if (typeof fn !== 'function') throw new Error('expected an interactive transaction');
+    return fn(db);
+  });
+  return { db: db as never, state, stockCompany };
+};
+
+describe('refreshStockData', () => {
+  it('reads the FCA of the year, the DFP files of this year and the five before (a file has two fiscal years) and the COTAHIST of last month, and replaces both tables', async () => {
+    const { db, state } = fakeDb([{ ticker: 'OLD3', updatedAt: new Date('2026-11-01') }]);
+    const { fetch, calls } = fakeFetch({ missing: ['dfp_cia_aberta_2026'] });
+    const r = await refreshStockData({ fetch, db, today: () => '2026-12-08' });
+    expect(r).toMatchObject({ ok: true, companies: 1, years: 6, warnings: [] });
+    expect(calls).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('FCA/DADOS/fca_cia_aberta_2026.zip'),
+        expect.stringContaining('DFP/DADOS/dfp_cia_aberta_2026.zip'),
+        expect.stringContaining('DFP/DADOS/dfp_cia_aberta_2025.zip'),
+        expect.stringContaining('DFP/DADOS/dfp_cia_aberta_2024.zip'),
+        expect.stringContaining('DFP/DADOS/dfp_cia_aberta_2023.zip'),
+        expect.stringContaining('DFP/DADOS/dfp_cia_aberta_2022.zip'),
+        expect.stringContaining('DFP/DADOS/dfp_cia_aberta_2021.zip'),
+        expect.stringContaining('COTAHIST_M112026.ZIP'),
+      ]),
+    );
+    expect(state.companies).toEqual([
+      expect.objectContaining({ ticker: 'TEST3', cnpj: A, shareClass: 'ON', segment: 'Novo Mercado', listingStart: new Date('2010-01-04T00:00:00Z'), liquidityMonth: '2026-11', avgDailyLiquidity: 12_000_000 }),
+    ]);
+    // Each fiscal year from the newest file that has it (2020 only as the previous year of the 2021 file).
+    expect(state.years.map((y) => [y.year, y.netIncome])).toEqual([
+      [2020, 100],
+      [2021, 101],
+      [2022, 102],
+      [2023, 103],
+      [2024, 104],
+      [2025, 105],
+    ]);
+  });
+
+  it('takes the liquidity already read by the FII job instead of downloading the COTAHIST again', async () => {
+    const { db, state } = fakeDb();
+    const { fetch, calls } = fakeFetch({ missing: ['dfp_cia_aberta_2026'] });
+    await refreshStockData({ fetch, db, today: () => '2026-12-08', liquidity: { month: '2026-11', tradingDays: 2, stocks: new Map([['TEST3', 30_000_000]]) } });
+    expect(calls.some((u) => u.includes('COTAHIST'))).toBe(false);
+    expect(state.companies[0]).toMatchObject({ avgDailyLiquidity: 15_000_000 });
+  });
+
+  it('the FCA failing keeps the tables as they were; an old DFP failing only warns', async () => {
+    const before = [{ ticker: 'OLD3', updatedAt: new Date('2026-11-01') }];
+    const { db, state, stockCompany } = fakeDb(before);
+    const failed = await refreshStockData({ fetch: fakeFetch({ fail: ['FCA'] }).fetch, db, today: () => '2026-12-08' });
+    expect(failed.ok).toBe(false);
+    expect(stockCompany.deleteMany).not.toHaveBeenCalled();
+    expect(state.companies).toEqual(before);
+    const partial = await refreshStockData({ fetch: fakeFetch({ missing: ['dfp_cia_aberta_2026'], fail: ['dfp_cia_aberta_2021'] }).fetch, db, today: () => '2026-12-08' });
+    expect(partial).toMatchObject({ ok: true, years: 5 });
+    expect(partial.warnings).toHaveLength(1);
+  });
+
+  it('writes in pieces of at most 500 rows inside one transaction', async () => {
+    const { db, stockCompany } = fakeDb();
+    await refreshStockData({ fetch: fakeFetch({ missing: ['dfp_cia_aberta_2026'] }).fetch, db, today: () => '2026-12-08' });
+    for (const [arg] of stockCompany.createMany.mock.calls as unknown as Array<[{ data: unknown[] }]>) expect(arg.data.length).toBeLessThanOrEqual(500);
+  });
+});
+
+describe('startStockData', () => {
+  const NOW = Date.parse('2026-12-08T12:00:00Z');
+  const ok = () => vi.fn().mockResolvedValue({ ok: true, companies: 0, years: 0, warnings: [] });
+
+  it('fills the tables at boot when empty or older than eight days', async () => {
+    const empty = ok();
+    await startStockData({ refresh: empty, db: fakeDb().db, now: () => NOW });
+    expect(empty).toHaveBeenCalledTimes(1);
+    const fresh = ok();
+    await startStockData({ refresh: fresh, db: fakeDb([{ ticker: 'TEST3', updatedAt: new Date(NOW - 2 * 86_400_000) }]).db, now: () => NOW });
+    expect(fresh).not.toHaveBeenCalled();
+  });
+});
+
+describe('loadStockRuleData', () => {
+  it('the company of each ticker, its years (numbers) and the latest quote', async () => {
+    const { db, state } = fakeDb([
+      { ticker: 'TEST3', cnpj: A, shareClass: 'ON', segment: 'Novo Mercado', listingStart: new Date('2010-01-04T00:00:00Z'), fcaRef: new Date('2026-01-01T00:00:00Z'), liquidityMonth: '2026-11', avgDailyLiquidity: '12000000.00' },
+    ]);
+    state.years.push({ cnpj: A, year: 2025, revenue: '1000.00', ebit: '200.00', netIncome: '150.00', equity: '1200.00', loans: null, cash: null, dividends: '-50.00', epsOn: '1.50000000', epsPn: null });
+    const quotes = { findFirst: vi.fn(async () => ({ close: '18.000000', date: new Date('2026-12-04T00:00:00Z') })) };
+    const data = await loadStockRuleData(['TEST3', 'NONE3'], { ...(db as object), assetQuote: quotes } as never);
+    expect(data.get('TEST3')).toEqual({
+      kind: 'stock',
+      company: { ticker: 'TEST3', cnpj: A, shareClass: 'ON', segment: 'Novo Mercado', listingStart: '2010-01-04', fcaRef: '2026-01-01', liquidityMonth: '2026-11', avgDailyLiquidity: 12_000_000 },
+      years: [{ cnpj: A, year: 2025, revenue: 1000, ebit: 200, netIncome: 150, equity: 1200, loans: null, cash: null, dividends: -50, epsOn: 1.5, epsPn: null }],
+      quote: { close: 18, date: '2026-12-04' },
+    });
+    expect(data.get('NONE3')).toMatchObject({ kind: 'stock', company: null, years: [] });
+  });
+});

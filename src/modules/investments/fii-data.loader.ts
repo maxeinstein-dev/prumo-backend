@@ -27,13 +27,15 @@ const trimestralUrl = (y: number) => `https://dados.cvm.gov.br/dados/FII/DOC/INF
 const cotahistUrl = (month: string) => `https://bvmf.bmfbovespa.com.br/InstDados/SerHist/COTAHIST_M${month.slice(5, 7)}${month.slice(0, 4)}.ZIP`;
 
 type Db = Pick<typeof prisma, 'fiiFund' | 'fiiMonthly' | '$transaction'>;
-type FetchLike = (url: string, init?: { signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer> }>;
+export type FetchLike = (url: string, init?: { signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer> }>;
 
 export interface FiiRefreshResult {
   ok: boolean;
   funds: number;
   months: number;
   warnings: string[];
+  /** The COTAHIST read, so the stock job (stock-data.loader.ts, carteira L21) does not download it again. */
+  cotahist?: CotahistLiquidity;
 }
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : 'failed');
@@ -57,9 +59,10 @@ const csvOf = (zip: ZipArchive, name: string): string => {
   return new TextDecoder('latin1').decode(part);
 };
 
-async function zipOf(fetchFn: FetchLike, url: string): Promise<ZipArchive | 404> {
+/** limits: a larger ceiling for a file read as a stream (the DFP of the CVM has ~290 MB unzipped, carteira L21). */
+export async function zipOf(fetchFn: FetchLike, url: string, limits = ZIP_LIMITS): Promise<ZipArchive | 404> {
   const body = await download(fetchFn, url);
-  return body === 404 ? 404 : openZip(body, ZIP_LIMITS);
+  return body === 404 ? 404 : openZip(body, limits);
 }
 
 /** The informe mensal of the latest year that has one, and of the year before it. */
@@ -101,7 +104,7 @@ const monthBefore = (month: string): string => {
 };
 
 /** The COTAHIST of the last complete month (or the one before, if the B3 has not published it yet). */
-async function readCotahist(fetchFn: FetchLike, today: string): Promise<CotahistLiquidity> {
+export async function readCotahist(fetchFn: FetchLike, today: string): Promise<CotahistLiquidity> {
   let month = monthBefore(today.slice(0, 7));
   for (let i = 0; i < 2; i++, month = monthBefore(month)) {
     const zip = await zipOf(fetchFn, cotahistUrl(month));
@@ -120,7 +123,7 @@ async function readCotahist(fetchFn: FetchLike, today: string): Promise<Cotahist
 
 const asDate = (day: string | null): Date | null => (day ? new Date(`${day}T00:00:00.000Z`) : null);
 
-function chunks<T>(rows: T[]): T[][] {
+export function chunks<T>(rows: T[]): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < rows.length; i += CHUNK) out.push(rows.slice(i, i + CHUNK));
   return out;
@@ -178,7 +181,7 @@ export async function refreshFiiData(
     warnings.push(`database: ${messageOf(e)}`);
     return { ok: false, funds: 0, months: 0, warnings };
   }
-  return { ok: true, funds: data.funds.length, months: data.months.length, warnings };
+  return { ok: true, funds: data.funds.length, months: data.months.length, warnings, cotahist };
 }
 
 /**

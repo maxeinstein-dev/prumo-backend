@@ -94,13 +94,13 @@ describe('fiiDataFromCvm', () => {
   });
 
   it('takes the ticker the exchange uses for the ISIN, and the liquidity of the last month', () => {
-    const cotahist = { month: '2026-11', tradingDays: 2, byIsin: new Map([['BRTESTCTF000', { ticker: 'TEST11', volume: 3_000_000 }]]) };
+    const cotahist = { month: '2026-11', tradingDays: 2, byIsin: new Map([['BRTESTCTF000', { ticker: 'TEST11', volume: 3_000_000 }]]), stocks: new Map<string, number>() };
     const out = fiiDataFromCvm({ geral: [geralCsv], complemento: [compCsv], cotahist });
     expect(out.funds[0]).toMatchObject({ liquidityMonth: '2026-11', avgDailyLiquidity: 1_500_000 });
   });
 
   it('a fund the exchange did not trade in the month has no liquidity (pending, not zero)', () => {
-    const cotahist = { month: '2026-11', tradingDays: 19, byIsin: new Map() };
+    const cotahist = { month: '2026-11', tradingDays: 19, byIsin: new Map(), stocks: new Map<string, number>() };
     const out = fiiDataFromCvm({ geral: [geralCsv], complemento: [compCsv], cotahist });
     expect(out.funds[0]).toMatchObject({ liquidityMonth: null, avgDailyLiquidity: null });
   });
