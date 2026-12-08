@@ -4,6 +4,7 @@ import {
   evaluateRule,
   fiiDataFromCvm,
   INDICATORS,
+  cotahistReader,
   liquidityFromCotahist,
   resolveAnswer,
   validateRule,
@@ -72,6 +73,14 @@ describe('fiiDataFromCvm', () => {
     expect(months[1]).toMatchObject({ holders: 12000, navPerShare: 100.25, equityReturn: 0.005, dividendYield: 0.008 });
   });
 
+  it('two registrations with the same ISIN make the ticker ambiguous: left out, so its questions stay pending', () => {
+    const twice = [GERAL_HEAD, geral(A, '2026-10-01', '2015-03-10', 'BRTESTCTF000'), geral(B, '2026-10-01', '2020-01-01', 'BRTESTCTF000')].join('\n');
+    const both = [COMP_HEAD, comp(A, '2026-10-01', { pl: '1300' }), comp(B, '2026-10-01', { pl: '900' })].join('\n');
+    const out = fiiDataFromCvm({ geral: [twice], complemento: [both] });
+    expect(out.funds).toEqual([]);
+    expect(out.months).toEqual([]);
+  });
+
   it('a blank field stays null (never a zero that would answer "no")', () => {
     const out = fiiDataFromCvm({ geral: [geralCsv], complemento: [[COMP_HEAD, comp(A, '2026-10-01', { holders: '', pl: '', vp: '', rent: '', dy: '' })].join('\n')] });
     expect(out.months[0]).toMatchObject({ holders: null, netWorth: null, navPerShare: null, equityReturn: null, dividendYield: null });
@@ -135,6 +144,21 @@ describe('liquidityFromCotahist', () => {
     expect(out.tradingDays).toBe(3);
     expect(out.byIsin.get('BRTESTCTF000')).toEqual({ ticker: 'TEST11', volume: 1_500_000 });
     expect(out.byIsin.has('BRABCDACNOR1')).toBe(false); // only FIIs
+  });
+
+  it('gives the same result when the file comes in pieces cut in the middle of the lines (read while it unzips)', () => {
+    const file = Buffer.from(
+      [
+        cotahistLine('2026-11-03', 'TEST11', '010', 100_000_000, 'BRTESTCTF000'),
+        cotahistLine('2026-11-04', 'TEST11', '010', 50_000_000, 'BRTESTCTF000'),
+        cotahistLine('2026-11-05', 'OUTR11', '010', 70_000_000, 'BROUTRCTF000'),
+      ].join('\r\n'),
+      'latin1',
+    );
+    const acc = cotahistReader();
+    for (let i = 0; i < file.length; i += 97) acc.push(file.subarray(i, i + 97));
+    expect(acc.result()).toEqual(liquidityFromCotahist(file));
+    expect(acc.result().tradingDays).toBe(3);
   });
 });
 

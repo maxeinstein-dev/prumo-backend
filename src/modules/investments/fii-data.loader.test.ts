@@ -75,7 +75,12 @@ const fakeDb = (funds: Array<Record<string, unknown>> = []) => {
   });
   const fiiFund = tableOf('funds');
   const fiiMonthly = tableOf('months');
-  const db = { fiiFund, fiiMonthly, $transaction: vi.fn(async (ops: Array<Promise<unknown>>) => Promise.all(ops)) };
+  // Only the interactive form: the rows go in small pieces, one query after the other (the server has little memory).
+  const db: Record<string, unknown> = { fiiFund, fiiMonthly };
+  db.$transaction = vi.fn(async (fn: unknown) => {
+    if (typeof fn !== 'function') throw new Error('expected an interactive transaction');
+    return fn(db);
+  });
   return { db: db as never, state, fiiFund };
 };
 
@@ -100,6 +105,13 @@ describe('refreshFiiData', () => {
       ['TEST11', '2025-10', 1_300_000_000, 12000],
       ['TEST11', '2026-10', 1_300_000_000, 12000],
     ]);
+  });
+
+  it('writes in pieces of at most 500 rows, one after the other, inside one transaction', async () => {
+    const { db, fiiFund } = fakeDb();
+    await refreshFiiData({ fetch: fakeFetch().fetch, db, today: () => '2026-12-07' });
+    expect((db as unknown as { $transaction: { mock: { calls: unknown[] } } }).$transaction.mock.calls).toHaveLength(1);
+    for (const [arg] of fiiFund.createMany.mock.calls as unknown as Array<[{ data: unknown[] }]>) expect(arg.data.length).toBeLessThanOrEqual(500);
   });
 
   it('uses the informe mensal already downloaded by the sector job, without fetching it again', async () => {
