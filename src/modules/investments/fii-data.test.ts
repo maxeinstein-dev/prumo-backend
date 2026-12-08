@@ -254,9 +254,9 @@ describe('evaluateRule', () => {
     const r = evaluateRule({ indicator: 'DY_12M_ON_PRICE', op: '>=', limit: 10 }, data());
     expect(r).toMatchObject({ yes: true, ref: '2026-10', missing: null });
     expect(r.value).toBeCloseTo(10.1052631, 5);
-    // The book value of each month counts: a month at R$ 50 pays half in reais.
-    const months = [month('2025-11', { navPerShare: 50 }), ...series.slice(1)];
-    expect(evaluateRule({ indicator: 'DY_12M_ON_PRICE', op: '>=', limit: 10 }, data({ months })).value).toBeCloseTo(((11 * 0.8 + 0.4) / 95) * 100, 5);
+    // The book value of each month counts: a month at R$ 80 pays 0,8% of R$ 80 in reais.
+    const months = [month('2025-11', { navPerShare: 80 }), ...series.slice(1)];
+    expect(evaluateRule({ indicator: 'DY_12M_ON_PRICE', op: '>=', limit: 10 }, data({ months })).value).toBeCloseTo(((11 * 0.8 + 0.64) / 95) * 100, 5);
   });
 
   it('DY_12M_ON_PRICE stays pending when the quotas were split or grouped: in the 12 informes or after the latest one', () => {
