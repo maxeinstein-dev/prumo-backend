@@ -2,6 +2,7 @@ import type { Prisma } from '../../generated/prisma/client.js';
 import { addMonthsClamped, anchorDayOf, dayString, daysInMonth, localDate } from '../recurring-transactions/recurring-dates.js';
 import { calculateNextRunDate, occurrenceDateFor } from '../recurring-transactions/recurring-transactions.service.js';
 import { forecastBatch, referenceMonthOf } from '../recurring-transactions/recurring-forecast.js';
+import { findEquivalents, markCovered } from '../recurring-transactions/recurring-equivalent.js';
 
 /** Upper bound of occurrences walked per recurrence (a daily one over a month, or a very stale monthly one). */
 const MAX_STEPS = 800;
@@ -216,6 +217,21 @@ export async function loadInvoiceForecast(
     amountOn: (day: string) => batch.expected(r, referenceMonthOf(localDate(day), r.competenceOffsetMonths)).amount,
     sign: signOf(r),
   }));
+  // A monthly occurrence that another path already entered without the link (typed by hand, imported) is not forecast
+  // again (P34: one rule for the job, the forecasts and the manual entry, in recurring-equivalent.ts)
+  const covered = await findEquivalents(client, {
+    householdId,
+    subjects: rows
+      .map((row, i) => ({ row, rec: recurrences[i]! }))
+      .filter(({ row }) => row.frequency === 'MONTHLY')
+      .map(({ row, rec }) => ({
+        row,
+        isIncome: signOf(row) === -1,
+        dueDays: projectRecurrence(rec, dates, today, generated).map((item) => item.date),
+        expectedAmounts: (day: string) => [row.amount.toNumber(), batch.expected(row, referenceMonthOf(localDate(day), row.competenceOffsetMonths)).amount],
+      })),
+  });
+  markCovered(generated, covered);
   return buildForecast(recurrences, generated, dates, today, statementTotalCents);
 }
 
