@@ -639,6 +639,7 @@ model RecurringTransaction {
   employmentItem EmploymentItem?
   defaultShares RecurringTransactionShare[]
   linkMarks    RecurringLinkMark[]
+  skips        RecurringSkip[]
 
   // Indexes
   // REGRA DE NEGÓCIO: Índice em nextRunAt para otimizar busca do cronjob
@@ -647,6 +648,22 @@ model RecurringTransaction {
   @@index([nextRunAt])
   @@index([isActive, nextRunAt])
   @@map("recurring_transactions")
+}
+
+// An occurrence the user chose to skip ("Pular este mês": the service did not charge). The recurrence moves on without
+// creating an entry; this row is its history. One per recurrence and due date.
+model RecurringSkip {
+  id                     String   @id @default(uuid()) @db.Uuid
+  householdId            String   @map("household_id") @db.Uuid
+  recurringTransactionId String   @map("recurring_transaction_id") @db.Uuid
+  dueDate                DateTime @map("due_date") @db.Date
+  createdAt              DateTime @default(now()) @map("created_at")
+
+  recurringTransaction RecurringTransaction @relation(fields: [recurringTransactionId], references: [id], onDelete: Cascade)
+
+  @@unique([recurringTransactionId, dueDate])
+  @@index([householdId])
+  @@map("recurring_skips")
 }
 
 // ============================================================================
