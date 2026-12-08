@@ -73,7 +73,7 @@ describe.skipIf(!adminUrl)('study list (carteira L20), on a real database', () =
     await pool?.end();
     await admin.query(`DROP DATABASE IF EXISTS "${scratch}"`).catch(() => undefined);
     await admin.end().catch(() => undefined);
-  });
+  }, 60_000); // dropping the scratch database waits for the other suites under a full parallel run
 
   it('adds a ticker the user typed to their list, with its last quote, and it counts in nothing of the portfolio', async () => {
     const created = await study.createStudyAsset(householdId, userId, { ticker: 'estu11', assetClass: 'REAL_ESTATE_FUND' });
