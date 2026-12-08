@@ -85,7 +85,7 @@ export interface AutoAnswer {
   ref: string | null;
   missing: Missing | null;
   /** CONCENTRATION_BY_TYPE only: which measure answered (by the properties in the latest informe trimestral). */
-  /** loss: PE_WITH_PROFIT of a company with a loss (stock-data.ts), answered "no". */
+  /** loss: PE_12M_WITH_PROFIT of a company with a loss (stock-data.ts), answered "no". */
   basis?: 'property_revenue' | 'asset_share' | 'loss';
 }
 

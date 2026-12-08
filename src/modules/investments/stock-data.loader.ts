@@ -4,7 +4,7 @@ import { prisma } from '../../shared/db/prisma.js';
 import type { ZipArchive } from '../../shared/xlsx/zip.js';
 import type { CotahistLiquidity } from './fii-data.js';
 import { chunks, readCotahist, zipOf, type FetchLike } from './fii-data.loader.js';
-import { companiesFromFca, dfpReader, type StockCompany, type StockRuleData, type StockYear } from './stock-data.js';
+import { companiesFromFca, dfpReader, itrReader, ttmOf, type ItrQuarter, type StockCompany, type StockRuleData, type StockTtm, type StockYear } from './stock-data.js';
 
 /**
  * Carteira L21: keeps stock_companies and stock_years filled from public data (stock-data.ts says what is read):
@@ -18,14 +18,22 @@ import { companiesFromFca, dfpReader, type StockCompany, type StockRuleData, typ
  */
 
 const MAX_AGE_MS = 8 * 86_400_000;
+/**
+ * Wednesdays at 06:30 UTC: a day of its own, never right after the sectors and the FIIs (Mondays), so the memory of the
+ * three loads never adds up in the server. It reads the COTAHIST itself.
+ */
+export const STOCK_DATA_CRON = '30 6 * * 3';
 const BASE = 'https://dados.cvm.gov.br/dados/CIA_ABERTA/DOC';
 const fcaUrl = (y: number) => `${BASE}/FCA/DADOS/fca_cia_aberta_${y}.zip`;
 const dfpUrl = (y: number) => `${BASE}/DFP/DADOS/dfp_cia_aberta_${y}.zip`;
+const itrUrl = (y: number) => `${BASE}/ITR/DADOS/itr_cia_aberta_${y}.zip`;
+/** L21b: the ITR is read for the balance and the accumulated flows only (its DMPL alone has ~150 MB). */
+const ITR_KINDS = ['DRE', 'BPA', 'BPP'] as const;
 const KINDS = ['DRE', 'BPA', 'BPP', 'DVA'] as const;
 /** The DFP is read as a stream: its ceiling only bounds the zip, never the memory. */
 const DFP_LIMITS = { maxUncompressedBytes: 1024 * 1024 * 1024, maxEntries: 60 };
 
-type Db = Pick<typeof prisma, 'stockCompany' | 'stockYear' | '$transaction'>;
+type Db = Pick<typeof prisma, 'stockCompany' | 'stockYear' | 'stockTtm' | '$transaction'>;
 
 export interface StockRefreshResult {
   ok: boolean;
@@ -102,6 +110,36 @@ export async function refreshStockData(
   }
 
   const years: StockYear[] = reader.result().filter((y) => wanted.has(y.cnpj));
+
+  // L21b: the ITR of this year; the one of the year before only while this year's does not exist yet (January to
+  // May), since otherwise its quarters are older than the DFP of that year. One file, to keep the memory low.
+  const itr = itrReader(wanted);
+  for (const y of [year, year - 1]) {
+    try {
+      const zip = await zipOf(fetchFn, itrUrl(y), DFP_LIMITS);
+      if (zip === 404) {
+        if (y < year) warnings.push(`CVM ITR ${y}: not found`);
+        continue;
+      }
+      for (const kind of ITR_KINDS) {
+        for (const consolidated of [true, false]) {
+          itr.file(kind, consolidated);
+          await eachLine(zip, `itr_cia_aberta_${kind}_${consolidated ? 'con' : 'ind'}_${y}.csv`, (l) => itr.line(l));
+        }
+      }
+      break;
+    } catch (e) {
+      warnings.push(`CVM ITR ${y}: ${messageOf(e)}`);
+    }
+  }
+  const quartersOf = new Map<string, ItrQuarter[]>();
+  for (const q of itr.result()) quartersOf.set(q.cnpj, [...(quartersOf.get(q.cnpj) ?? []), q]);
+  const yearsOf = new Map<string, StockYear[]>();
+  for (const y of years) yearsOf.set(y.cnpj, [...(yearsOf.get(y.cnpj) ?? []), y]);
+  const ttms: StockTtm[] = [...wanted].flatMap((cnpj) => {
+    const t = ttmOf(yearsOf.get(cnpj) ?? [], quartersOf.get(cnpj) ?? []);
+    return t ? [t] : [];
+  });
   try {
     await db.$transaction(
       async (tx) => {
@@ -109,6 +147,8 @@ export async function refreshStockData(
         for (const c of chunks(companies.map((x) => ({ ...x, listingStart: asDate(x.listingStart), fcaRef: asDate(x.fcaRef)! })))) await tx.stockCompany.createMany({ data: c });
         await tx.stockYear.deleteMany({});
         for (const c of chunks(years)) await tx.stockYear.createMany({ data: c });
+        await tx.stockTtm.deleteMany({});
+        for (const c of chunks(ttms.map((t) => ({ ...t, periodEnd: asDate(t.periodEnd)! })))) await tx.stockTtm.createMany({ data: c });
       },
       { maxWait: 10_000, timeout: 120_000 },
     );
@@ -129,26 +169,31 @@ async function readDfp(zip: ZipArchive, y: number, reader: ReturnType<typeof dfp
   }
 }
 
-/**
- * At boot, fills the tables when empty or older than eight days; after that the FII job refreshes them every week with
- * the COTAHIST it already read (app.ts).
- */
+/** Schedules the weekly refresh (its own day) and, at boot, fills the tables when empty or older than eight days. */
 export async function startStockData(opts: {
+  schedule?: (expression: string, task: () => void | Promise<void>) => unknown;
   refresh?: () => Promise<StockRefreshResult>;
-  db?: Pick<typeof prisma, 'stockCompany'>;
+  db?: Pick<typeof prisma, 'stockCompany' | 'stockTtm'>;
   now?: () => number;
   log?: (message: string) => void;
 }): Promise<void> {
   const refresh = opts.refresh ?? (() => refreshStockData());
   const log = opts.log ?? ((m: string) => console.log(m));
   const db = opts.db ?? prisma;
+  const run = async (why: string) => {
+    const r = await refresh();
+    log(`[stock-data] ${why}: ${r.ok ? `${r.companies} tickers, ${r.years} years` : 'kept the tables'}${r.warnings.length ? ` (${r.warnings.join('; ')})` : ''}`);
+  };
+  opts.schedule?.(STOCK_DATA_CRON, () => run('weekly refresh').catch((e: unknown) => log(`[stock-data] weekly refresh failed: ${messageOf(e)}`)));
   try {
     const stats = (await db.stockCompany.aggregate({ _count: { _all: true }, _max: { updatedAt: true } })) as { _count: { _all: number }; _max: { updatedAt: Date | null } };
     const newest = stats._max.updatedAt?.getTime() ?? 0;
-    const why = stats._count._all === 0 ? 'table empty' : (opts.now ?? Date.now)() - newest > MAX_AGE_MS ? 'table older than eight days' : null;
+    // L21b: the twelve months empty (right after the deploy that adds them) also call for a load.
+    const ttm = (await db.stockTtm.aggregate({ _count: { _all: true } })) as { _count: { _all: number } };
+    const why =
+      stats._count._all === 0 ? 'table empty' : ttm._count._all === 0 ? 'twelve months empty' : (opts.now ?? Date.now)() - newest > MAX_AGE_MS ? 'table older than eight days' : null;
     if (!why) return;
-    const r = await refresh();
-    log(`[stock-data] ${why}: ${r.ok ? `${r.companies} tickers, ${r.years} years` : 'kept the tables'}${r.warnings.length ? ` (${r.warnings.join('; ')})` : ''}`);
+    await run(why);
   } catch (e) {
     log(`[stock-data] could not check the tables: ${messageOf(e)}`);
   }
@@ -160,15 +205,16 @@ const day = (v: unknown): string | null => (v instanceof Date ? v.toISOString().
 /** What the rules of stocks need for each ticker: its company, its years and the latest quote the app has. */
 export async function loadStockRuleData(
   tickers: readonly string[],
-  db: Pick<typeof prisma, 'stockCompany' | 'stockYear' | 'assetQuote'> = prisma,
+  db: Pick<typeof prisma, 'stockCompany' | 'stockYear' | 'stockTtm' | 'assetQuote'> = prisma,
 ): Promise<Map<string, Omit<StockRuleData, 'today'>>> {
   const out = new Map<string, Omit<StockRuleData, 'today'>>();
   const list = [...new Set(tickers.map((t) => t.trim().toUpperCase()).filter(Boolean))];
   if (list.length === 0) return out;
   const companies = (await db.stockCompany.findMany({ where: { ticker: { in: list } } })) as Array<Record<string, unknown>>;
   const cnpjs = [...new Set(companies.map((c) => c.cnpj as string))];
-  const [years, quotes] = await Promise.all([
+  const [years, ttms, quotes] = await Promise.all([
     cnpjs.length ? (db.stockYear.findMany({ where: { cnpj: { in: cnpjs } } }) as Promise<Array<Record<string, unknown>>>) : Promise.resolve([]),
+    cnpjs.length ? (db.stockTtm.findMany({ where: { cnpj: { in: cnpjs } } }) as Promise<Array<Record<string, unknown>>>) : Promise.resolve([]),
     Promise.all(list.map((ticker) => db.assetQuote.findFirst({ where: { ticker }, orderBy: { date: 'desc' }, select: { close: true, date: true } }))),
   ]);
   list.forEach((ticker, i) => {
@@ -205,6 +251,22 @@ export async function loadStockRuleData(
               epsPn: n(y.epsPn),
             }))
         : [],
+      ttm: (() => {
+        const t = c ? ttms.find((x) => x.cnpj === c.cnpj) : undefined;
+        if (!t) return null;
+        return {
+          cnpj: t.cnpj as string,
+          periodEnd: day(t.periodEnd)!,
+          revenue: n(t.revenue),
+          ebit: n(t.ebit),
+          netIncome: n(t.netIncome),
+          equity: n(t.equity),
+          loans: n(t.loans),
+          cash: n(t.cash),
+          epsOn: n(t.epsOn),
+          epsPn: n(t.epsPn),
+        };
+      })(),
       quote: q ? { close: Number(q.close), date: day(q.date)! } : null,
     });
   });

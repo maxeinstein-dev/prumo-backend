@@ -56,6 +56,8 @@ describe.skipIf(!adminUrl)('automatic answers of stocks (carteira L21), on a rea
     await prisma.stockYear.createMany({
       data: [2021, 2022, 2023, 2024, 2025].map((year) => ({ cnpj: A, year, revenue: 1000, ebit: 200, netIncome: year === 2023 ? -10 : 150, equity: 1200, dividends: -50, epsOn: 1.5 })),
     });
+    // L21b: the last twelve months up to the latest quarter (loans and cash not in the statements read).
+    await prisma.stockTtm.create({ data: { cnpj: A, periodEnd: new Date('2026-09-30T00:00:00Z'), revenue: 1000, ebit: 200, netIncome: 150, equity: 1200, epsOn: 1.5 } });
     await prisma.assetQuote.create({ data: { ticker: 'TEST3', date: new Date('2026-12-04T00:00:00Z'), close: 18 } });
   }, 180_000);
 
@@ -74,8 +76,8 @@ describe.skipIf(!adminUrl)('automatic answers of stocks (carteira L21), on a rea
     await ratings.replaceRatingQuestions(householdId, userId, 'STOCK', [
       { text: 'Lucro em cada um dos últimos 5 anos?', rule: { indicator: 'PROFIT_YEARS_5Y', op: '>=', limit: 5 } },
       { text: 'Novo Mercado?', rule: { indicator: 'NOVO_MERCADO', op: '>=', limit: 1 } },
-      { text: 'P/L com lucro abaixo de 15?', rule: { indicator: 'PE_WITH_PROFIT', op: '<', limit: 15 } },
-      { text: 'Dívida líquida menor que 2× o EBIT?', rule: { indicator: 'NET_DEBT_TO_EBIT', op: '<', limit: 2 } },
+      { text: 'P/L com lucro abaixo de 15?', rule: { indicator: 'PE_12M_WITH_PROFIT', op: '<', limit: 15 } },
+      { text: 'Dívida líquida menor que 2× o EBIT?', rule: { indicator: 'NET_DEBT_TO_EBIT_12M', op: '<', limit: 2 } },
     ]);
     const r = await ratings.getPositionRating(await service.loadPosition(stock), userId);
     expect(r.questions.map((q) => [q.yes, q.origin])).toEqual([
@@ -85,7 +87,7 @@ describe.skipIf(!adminUrl)('automatic answers of stocks (carteira L21), on a rea
       [null, null], // loans and cash not in the statements read: pending
     ]);
     expect(r.questions[0]!.auto).toMatchObject({ value: 4, ref: '2025' });
-    expect(r.questions[2]!.auto).toMatchObject({ value: 12 });
+    expect(r.questions[2]!.auto).toMatchObject({ value: 12, ref: '2026-09-30' });
     expect(r).toMatchObject({ rating: 5, pending: 1 });
     const map = await ratings.ratingsOf(householdId, userId, [{ id: stock, assetClass: 'STOCK' }]);
     expect(map.get(stock)).toEqual({ rating: 5, pending: 1 });

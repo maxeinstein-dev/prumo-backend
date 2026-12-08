@@ -32,3 +32,21 @@ describe('add_stock_data migration (carteira L21)', () => {
     expect(modelBlock('StockYear')).toMatch(/netIncome\s+Decimal\?\s+@map\("net_income"\)/);
   });
 });
+
+// Carteira L21b: the last twelve months of each company (DFP and ITR), one row per company.
+describe('add_stock_ttm migration (carteira L21b)', () => {
+  const all = readdirSync(migrationsDir).filter((n) => /^\d{14}_/.test(n));
+  const folder = all.find((n) => n.endsWith('_add_stock_ttm'));
+
+  it('exists, runs after the one of L21 and only creates one table', () => {
+    expect(folder).toBeDefined();
+    expect(folder! > all.find((n) => n.endsWith('_add_stock_data'))!).toBe(true);
+    const sql = readFileSync(new URL(`${folder}/migration.sql`, migrationsDir), 'utf8');
+    expect(sql).not.toMatch(/^\s*(DROP|UPDATE|DELETE|TRUNCATE|ALTER)/im);
+    expect(sql).toMatch(/CREATE TABLE "stock_ttm"[\s\S]*PRIMARY KEY \("cnpj"\)/);
+  });
+
+  it('the schema matches', () => {
+    expect(modelBlock('StockTtm')).toMatch(/periodEnd\s+DateTime\s+@map\("period_end"\)/);
+  });
+});
