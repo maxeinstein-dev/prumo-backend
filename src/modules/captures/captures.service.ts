@@ -14,6 +14,7 @@ import { isAllowedGmailSender } from './parsers/gmail.js';
 import { DUPLICATE_WINDOW_MS, GMAIL_PACKAGE, duplicatesToDismiss, isAppOutflow, isEmailOutflow } from './capture-duplicates.js';
 import { confirmCaptureSchema, type AccountRuleInput, type CaptureItemInput, type CaptureStatusValue, type CardRuleInput, type ConfirmCaptureInput, type ConfirmTransferInput } from './captures.schema.js';
 import { readingOf } from './capture-pairing.js';
+import { effectiveClosingDay } from '../accounts/closing-day.js';
 import { captureInstallmentPlanId, captureInstallmentRef, installmentAmountsCents, installmentDates } from './capture-installments.js';
 import { isXpKind } from './capture-xp.js';
 import { loadInvestmentHints, type InvestmentHint } from './captures.xp.js';
@@ -529,7 +530,7 @@ async function confirmInInstallments(
     for (const cents of new Set(amounts)) await checkNewTransactionSplit(prisma, householdId, { type: 'EXPENSE', amountCents: cents }, split, userId);
   }
 
-  const dates = installmentDates(fields.date, installments);
+  const dates = installmentDates(fields.date, installments, effectiveClosingDay(resolved));
   const planId = captureInstallmentPlanId(capture.dedupKey);
   const sourceRef = captureInstallmentRef(capture.dedupKey, 1);
   const extraIds: string[] = [];

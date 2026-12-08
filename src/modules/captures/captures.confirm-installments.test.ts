@@ -174,6 +174,13 @@ describe('confirmCapture in installments', () => {
     expect(extraRows().map((r) => day(r.date))).toEqual(['2027-02-28', '2027-03-31', '2027-04-30']);
   });
 
+  it('a card that closes on the 30th: 3x bought on 29/01/2027 fall one per invoice, the February one inside its window', async () => {
+    state.account = { id: CARD, householdId: HH, type: 'CREDIT', closingDay: 30, dueDay: 7 };
+    await confirm({ installments: 3, date: '2027-01-29' });
+    // The February invoice runs 30/01 to 27/02 (the 28th closes it): 28/02 would be March's, with the third installment.
+    expect(extraRows().map((r) => day(r.date))).toEqual(['2027-02-27', '2027-03-29']);
+  });
+
   it('everything is written together: a failing later installment leaves the capture pending and nothing saved', async () => {
     vi.mocked(createInstallmentRowsInTx).mockRejectedValueOnce(new Error('boom'));
     await expect(confirm({ installments: 3 })).rejects.toThrow('boom');

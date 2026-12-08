@@ -13,6 +13,7 @@ import {
   listTransactionsQuerySchema,
   transactionSummaryQuerySchema,
   batchCreateTransactionsSchema,
+  createInstallmentPurchaseSchema,
   batchDeleteTransactionsSchema,
   payInvoiceSchema,
   creditCardInvoiceParamsSchema,
@@ -378,6 +379,46 @@ export async function transactionRoutes(app: FastifyInstance) {
       success: true,
       data: result,
     });
+  });
+
+  /**
+   * POST /transactions/installments
+   * A purchase in installments (P31 L1): the client sends the TOTAL, the number of installments and the purchase date;
+   * the server divides it (cents), dates the installments and writes them in one database transaction.
+   */
+  app.post('/installments', {
+    schema: {
+      description: 'Create a purchase in installments from its total (EDITOR+)',
+      tags: ['Transactions'],
+      security: [{ bearerAuth: [] }],
+      body: {
+        type: 'object',
+        properties: {
+          accountId: { type: 'string' },
+          categoryName: { type: 'string' },
+          amount: { type: 'number' },
+          installments: { type: 'number' },
+          date: { type: 'string' },
+        },
+      },
+      response: {
+        201: {
+          type: 'object',
+          properties: {
+            success: { type: 'boolean' },
+            data: { type: 'object', additionalProperties: true },
+          },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const input = createInstallmentPurchaseSchema.parse(request.body);
+    const householdId = input.householdId || await ensurePersonalHousehold(request);
+    await requireEditor(request, householdId);
+
+    const result = await transactionsService.createInstallmentPurchase({ ...input, householdId });
+
+    return reply.status(201).send({ success: true, data: result });
   });
 
   /**
