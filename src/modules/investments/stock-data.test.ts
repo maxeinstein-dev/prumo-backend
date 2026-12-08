@@ -170,6 +170,13 @@ describe('dfpReader', () => {
     ]);
   });
 
+  it('reads only the companies asked for (those traded on the exchange), leaving the others out early', () => {
+    const r = dfpReader(new Set([A]));
+    r.file('DRE', true);
+    for (const l of [DRE_HEAD, dre(A, '2025-12-31', 2025, '3.11', 'Lucro/Prejuízo Consolidado do Período', 5), dre(B, '2025-12-31', 2025, '3.11', 'Lucro/Prejuízo Consolidado do Período', 9)]) r.line(l);
+    expect(r.result().map((y) => y.cnpj)).toEqual([A]);
+  });
+
   it('a year in two files (as the previous year of the newer one) takes the newer, restated value', () => {
     const years = read([
       { kind: 'DRE', consolidated: true, lines: [DRE_HEAD, dre(A, '2025-12-31', 2024, '3.11', 'Lucro/Prejuízo Consolidado do Período', 77)] },
