@@ -21,6 +21,7 @@ import {
   cardOfxLineType,
   cardOfxRef,
   classifyCardOfxLine,
+  fitidToken,
   installmentFromMemo,
   merchantFromMemo,
   type CardOfxStatementLine,
@@ -545,11 +546,70 @@ describe('reconcileCardOfx: stored future installments', () => {
     expect(new Set(result.proposals.flatMap((p) => p.refs)).size).toBe(2);
   });
 
-  it('accepts one cent of difference and no more', () => {
+  it('accepts a difference of up to total - 1 cents (the remainder of the split) and no more', () => {
+    // 10x: the remainder is at most 9 cents, 3x: at most 2
     const real = line('fa', 'Loja Alfa - Parcela 4/10', -33.34);
-
     expect(proposalsOf(run({ lines: [real], futures: [futureOf('f', 4, 10, 33.33)] }), 'consume-future')).toHaveLength(1);
-    expect(proposalsOf(run({ lines: [real], futures: [futureOf('f', 4, 10, 33.32)] }), 'consume-future')).toEqual([]);
+    expect(proposalsOf(run({ lines: [real], futures: [futureOf('f', 4, 10, 33.25)] }), 'consume-future')).toHaveLength(1);
+    expect(proposalsOf(run({ lines: [real], futures: [futureOf('f', 4, 10, 33.24)] }), 'consume-future')).toEqual([]);
+    const small = line('fb', 'Loja Alfa - Parcela 2/3', -62.78);
+    expect(proposalsOf(run({ lines: [small], futures: [futureOf('g', 2, 3, 62.80)] }), 'consume-future')).toHaveLength(1);
+    expect(proposalsOf(run({ lines: [small], futures: [futureOf('g', 2, 3, 62.81)] }), 'consume-future')).toEqual([]);
+  });
+
+  // P31 review, revised: a sheet future carries the NAME the user gave the purchase ("Fone sem fio 5/10"), the bank memo
+  // carries the SHOP ("Loja Qualquer*Abc - Parcela 5/10"): they almost never share a word. So a word in common (or the
+  // same series) is required only to CHOOSE between two or more candidates of the same N/M and amount; a lone candidate
+  // is adopted, as before the review.
+  it('adopts the only candidate even when the shop and the name of the purchase share no word', () => {
+    const real = line('fz', 'Loja Qualquer*Abc - Parcela 5/10', -58.19);
+    const future = futureOf('fut-5', 5, 10, 58.19, { description: 'Fone sem fio 5/10' });
+
+    const result = run({ lines: [real], futures: [future] });
+
+    expect(proposalsOf(result, 'consume-future')).toHaveLength(1);
+    expect(proposalsOf(result, 'consume-future')[0]!.target?.id).toBe('fut-5');
+    expect(proposalsOf(result, 'create')).toEqual([]);
+  });
+
+  // The old finding 6 (a lone "Loja Alfa" future against "Padaria Zeta") now adopts: it is the only candidate. The
+  // silent swap of series that the finding was about needs two series, and that case is the two tests below.
+  it('adopts the lone future of another shop (the only candidate)', () => {
+    const other = line('fz', 'Padaria Zeta - Parcela 2/3', -50);
+    const future = futureOf('fut-2', 2, 3, 50, { description: 'Loja Alfa 2/3' });
+
+    const result = run({ lines: [other], futures: [future] });
+
+    expect(proposalsOf(result, 'consume-future')).toHaveLength(1);
+  });
+
+  it('with two candidates of the same N/M and amount, the one that shares a word with the line wins', () => {
+    const real = line('fz', 'Padaria Zeta - Parcela 2/3', -50);
+    const alfa = futureOf('fut-alfa', 2, 3, 50, { description: 'Loja Alfa 2/3', installmentId: 'maxfin:alfa:3' });
+    const zeta = futureOf('fut-zeta', 2, 3, 50, { description: 'Padaria Zeta 2/3', installmentId: 'maxfin:zeta:3' });
+
+    const result = run({ lines: [real], futures: [alfa, zeta] });
+
+    expect(proposalsOf(result, 'consume-future').map((p) => p.target?.id)).toEqual(['fut-zeta']);
+  });
+
+  it('with two candidates and no word in common nor the same series, adopts none and the line is new', () => {
+    const real = line('fz', 'Padaria Zeta - Parcela 2/3', -50);
+    const alfa = futureOf('fut-alfa', 2, 3, 50, { description: 'Loja Alfa 2/3', installmentId: 'maxfin:alfa:3' });
+    const beta = futureOf('fut-beta', 2, 3, 50, { description: 'Mesa Beta 2/3', installmentId: 'maxfin:beta:3' });
+
+    const result = run({ lines: [real], futures: [alfa, beta] });
+
+    expect(proposalsOf(result, 'consume-future')).toEqual([]);
+    expect(proposalsOf(result, 'create')).toHaveLength(1);
+  });
+
+  it('still adopts the future when the shop shares a word, or when the future belongs to its own series', () => {
+    const same = line('fa', 'Loja Alfa Centro - Parcela 2/3', -50);
+    expect(proposalsOf(run({ lines: [same], futures: [futureOf('fut-2', 2, 3, 50, { description: 'Loja Alfa 2/3' })] }), 'consume-future')).toHaveLength(1);
+    const ownFuture = futureOf('fut-own', 2, 3, 50, { description: 'Nome sem relacao 2/3', installmentId: `ofx:${fitidToken('fb')}` });
+    const lines = planLines('fb', 'Padaria Zeta', 2, 2, 3, 50);
+    expect(proposalsOf(run({ lines, futures: [ownFuture] }), 'consume-future')).toHaveLength(1);
   });
 
   it('consumes the futures N+1..N+K of a prepayment and leaves the discount as a new credit', () => {

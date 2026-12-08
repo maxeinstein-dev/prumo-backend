@@ -15,6 +15,7 @@ import {
 } from '../../shared/enums/index.js';
 import { toCustomCategoryName } from '../../shared/utils/categoryHelpers.js';
 import { MAXFIN_SECTION_KEYS } from './parsers/maxfin.types.js';
+import { installmentDates } from './installment-rule.js';
 import { invoicePaymentOfInvoiceWhere, invoicePaymentTag } from './invoice-payment-link.js';
 import type { MaxFinInstallment, MaxFinMonth, MaxFinRow, MaxFinSectionKey } from './parsers/maxfin.types.js';
 
@@ -355,12 +356,15 @@ export function buildFutureInstallments(
   const amount = futureInstallmentAmount(row.amount, installment.prepaid);
   const estimated = installment.prepaid > 0 ? ' (valor estimado: linha com parcelas antecipadas)' : '';
 
+  // P31: the sheet has no purchase day (its rows are dated on the first day of the sheet month): the common rule
+  // dates installment i one month after installment i-1 from there.
+  const dates = installmentDates(firstDayOfMonth(month), installment.futureCount + 1);
   const drafts: FutureInstallmentDraft[] = [];
   for (let i = 1; i <= installment.futureCount; i++) {
     const n = installment.number + installment.prepaid + i;
     if (existingNumbers?.has(n)) continue;
     drafts.push({
-      date: firstDayOfMonth(addMonths(month, i)),
+      date: dates[i]!,
       description: `${installment.baseDescription} ${n}/${installment.total}`,
       amount,
       installmentId: installment.installmentId,

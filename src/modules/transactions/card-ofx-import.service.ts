@@ -23,6 +23,7 @@ import {
   classifyCardOfxLine,
   fitidToken,
   installmentFromMemo,
+  looksLikeUnconfirmedInstallment,
   merchantFromMemo,
   parseCardOfx,
   type CardOfxStatementLine,
@@ -50,6 +51,7 @@ import {
 import type { MaxFinCategoryMapEntry, MaxFinCategoryMapInput } from './maxfin-import.types.js';
 import { computeClosing } from './card-ofx-closing.js';
 import { isCaptureFutureRef } from '../captures/capture-installments.js';
+import { installmentDates } from './installment-rule.js';
 import { withoutPaymentMarkerWhere } from './invoice-payment-link.js';
 import { followLastAmountInTx } from '../recurring-transactions/recurring-follow.js';
 import {
@@ -436,6 +438,9 @@ async function loadCardContext(
         OR: [
           { date: { gte: firstDayOfMonth(month) } },
           { sourceRef: { startsWith: NOTIF_REF_PREFIX }, date: { gte: firstDayOfMonth(addMonths(month, -2)) } },
+          // P31: a future the OFX import made is dated from the line it came from (the purchase or closing day of its
+          // month), which can also fall before the first day of the invoice month it is charged on.
+          { sourceRef: { startsWith: 'ofx:' }, date: { gte: firstDayOfMonth(addMonths(month, -2)) } },
         ],
       },
       select: CARD_ROW_SELECT,
@@ -871,6 +876,16 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
   if (statement.skipped.length > 0) {
     const reasons = statement.skipped.slice(0, 5).map((s) => `#${s.position}: ${s.reason}`);
     warnings.push(`${statement.skipped.length} lançamento(s) do OFX não puderam ser lidos (${reasons.join('; ')}).`);
+  }
+
+  // P31: the issuer writes "Parcela N/M"; a memo that only ends in NN/TT stays a single purchase (no future installment
+  // is created from a date or a store name), and the user is told which lines look like a plan.
+  const unconfirmed = statement.lines.filter((l) => l.kind === 'purchase' && looksLikeUnconfirmedInstallment(l.memo));
+  if (unconfirmed.length > 0) {
+    const shown = unconfirmed.slice(0, 5).map((l) => `"${l.memo}"`).join(', ');
+    warnings.push(
+      `${unconfirmed.length} compra(s) terminam em NN/TT (${shown}${unconfirmed.length > 5 ? ', ...' : ''}) e entram como compra única, sem parcelas futuras: o banco escreve as parcelas como "Parcela N/M". Se for parcelada, lance as parcelas à mão.`,
+    );
   }
 
   const days = statement.lines.map((l) => l.date).sort();
@@ -1617,6 +1632,9 @@ async function createFutureInstallments(ctx: CreateContext, proposal: ReconcileP
   if (proposal.futureNumbers.length === 0 || !proposal.futureBaseRef) return [];
   const base = ctx.lineByRef.get(proposal.futureBaseRef)!;
   const { number: last, total } = base.installment!;
+  // P31: the dates come from the common rule, one month after each other from the date of the line the bank showed
+  // (installment 1: the purchase day; installment 2 on: the closing day of its statement, the way the issuer dates them).
+  const dates = installmentDates(parseLocalDateString(base.date), total - last + 1);
   const created: string[] = [];
   for (const n of proposal.futureNumbers) {
     const offset = n - last;
@@ -1629,7 +1647,7 @@ async function createFutureInstallments(ctx: CreateContext, proposal: ReconcileP
           categoryName: ctx.categories.categoryNameFor(base),
           amount: base.amount,
           description: futureInstallmentMemo(base.memo, n, total).slice(0, MAX_DESCRIPTION),
-          date: firstDayOfMonth(addMonths(ctx.month, offset)),
+          date: dates[offset]!,
           notes: `parcela futura gerada na importação do OFX da fatura ${monthKey(ctx.month)}`,
           paid: true,
           isSplit: false,
