@@ -26,6 +26,9 @@ export const INDICATORS = [
   'ADMIN_FEE_12M', // despesa com taxa de administração nos 12 últimos informes, % do patrimônio (soma dos meses)
   'DY_MIN_OVER_AVG_12M', // menor dividend yield dos 12 últimos informes, em % da média deles
   'CONCENTRATION_BY_TYPE', // com imóveis: maior imóvel em % da receita; sem imóveis: maior ativo em % dos ativos
+  // Carteira L20: Σ (DY do mês × valor patrimonial da cota do mês) nos 12 últimos informes ÷ cotação do app, %. O DY da
+  // CVM é sobre o valor patrimonial (conferido em 08/12/2026); este é o DY sobre o preço, o dos sites de FIIs.
+  'DY_12M_ON_PRICE',
 ] as const;
 export type Indicator = (typeof INDICATORS)[number];
 export const OPS = ['>=', '<=', '>', '<'] as const;
@@ -347,6 +350,26 @@ export interface RuleData {
   today: string;
 }
 
+/**
+ * The dividend yield of 12 months on the price (carteira L20): the income per quota of the 12 latest informes (the DY
+ * of each month x the book value of the quota of that month, since the CVM files the DY on the book value) over the
+ * latest quote, in %. Pending with a missing month, a blank yield or book value, yields zeroed in every month or no quote.
+ */
+export function dy12mOnPricePct(months: readonly FiiMonth[], quote: { close: number } | null): { value: number } | { missing: Missing } {
+  const sorted = [...months].sort((a, b) => a.month.localeCompare(b.month));
+  const latest = sorted[sorted.length - 1];
+  if (!latest) return { missing: 'no_data' };
+  const end = monthIndex(latest.month);
+  const window = sorted.filter((m) => monthIndex(m.month) > end - 12);
+  if (window.length !== 12) return { missing: 'missing_months' };
+  if (window.some((m) => m.dividendYield === null || m.navPerShare === null || m.navPerShare <= 0) || window.every((m) => m.dividendYield === 0)) {
+    return { missing: 'not_filled' };
+  }
+  if (!quote || !(quote.close > 0)) return { missing: 'no_quote' };
+  const perQuota = window.reduce((t, m) => t + m.dividendYield! * m.navPerShare!, 0);
+  return { value: Math.round((perQuota / quote.close) * 100 * 1e8) / 1e8 };
+}
+
 /** The answer of a rule for one fund, or why it stays pending. */
 export function evaluateRule(rule: QuestionRule, data: RuleData): AutoAnswer {
   const sorted = [...data.months].sort((a, b) => a.month.localeCompare(b.month));
@@ -424,6 +447,10 @@ export function evaluateRule(rule: QuestionRule, data: RuleData): AutoAnswer {
       const value = basis === 'property_revenue' ? fund.topPropertyRevenuePct : fund.topAssetPct;
       if (value === null) return { ...pending('not_filled', quarter), basis };
       return { ...answer(value, quarter), basis };
+    }
+    case 'DY_12M_ON_PRICE': {
+      const v = dy12mOnPricePct(sorted, data.quote);
+      return 'missing' in v ? pending(v.missing, latest?.month ?? null) : answer(v.value, latest!.month);
     }
     case 'TOP_PROPERTY_REVENUE': {
       if (!data.fund?.quarterEnd) return pending('no_data');
