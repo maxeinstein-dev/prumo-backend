@@ -49,7 +49,7 @@ export {
 /** A refund is an income row that cancels an expense: no other type carries the marker. */
 export function assertValidRefund(isRefund: boolean, type: string): void {
   if (isRefund && type !== TransactionType.INCOME) {
-    throw new BadRequestError('isRefund only applies to INCOME transactions');
+    throw new BadRequestError('Estorno só vale para receita. Lance como receita ou desmarque "É estorno".');
   }
 }
 
