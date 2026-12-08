@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { buildZip } from '../../shared/xlsx/__fixtures__/build-xlsx.js';
-import { loadStockRuleData, refreshStockData, startStockData } from './stock-data.loader.js';
+import { loadStockRuleData, refreshStockData, startStockData, STOCK_DATA_CRON } from './stock-data.loader.js';
 
 // Carteira L21: the companies (FCA), their years (DFP of three files, two fiscal years each) and their liquidity
 // (COTAHIST) kept in stock_companies and stock_years. Invented companies only.
@@ -178,6 +178,16 @@ describe('refreshStockData', () => {
 describe('startStockData', () => {
   const NOW = Date.parse('2026-12-08T12:00:00Z');
   const ok = () => vi.fn().mockResolvedValue({ ok: true, companies: 0, years: 0, warnings: [] });
+
+  it('runs on its own day of the week (never right after the sectors and the FIIs, to keep the memory low)', async () => {
+    const schedule = vi.fn();
+    const weekly = ok();
+    await startStockData({ schedule, refresh: weekly, db: fakeDb([{ ticker: 'TEST3', updatedAt: new Date(NOW) }]).db, now: () => NOW });
+    expect(STOCK_DATA_CRON).toBe('30 6 * * 3'); // Wednesdays at 06:30 UTC; the FIIs ride on Mondays
+    expect(schedule).toHaveBeenCalledWith(STOCK_DATA_CRON, expect.any(Function));
+    await (schedule.mock.calls[0]![1] as () => Promise<void>)();
+    expect(weekly).toHaveBeenCalledTimes(1);
+  });
 
   it('fills the tables at boot when empty or older than eight days', async () => {
     const empty = ok();
