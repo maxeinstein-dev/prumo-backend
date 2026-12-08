@@ -259,6 +259,19 @@ describe('evaluateRule', () => {
     expect(evaluateRule({ indicator: 'DY_12M_ON_PRICE', op: '>=', limit: 10 }, data({ months })).value).toBeCloseTo(((11 * 0.8 + 0.4) / 95) * 100, 5);
   });
 
+  it('DY_12M_ON_PRICE stays pending when the quotas were split or grouped: in the 12 informes or after the latest one', () => {
+    const rule = { indicator: 'DY_12M_ON_PRICE', op: '>=', limit: 10 } as const;
+    // A 10:1 split in the window: the book value of a quota falls from R$ 100 to R$ 10.
+    const split = [month('2025-11', { navPerShare: 100 }), ...series.slice(1).map((m) => ({ ...m, navPerShare: 10 }))];
+    expect(evaluateRule(rule, data({ months: split, quote: { close: 9.5, date: '2026-12-04' } }))).toMatchObject({ yes: null, missing: 'split' });
+    // A split after the latest informe: the quote is a third of the book value of the quota.
+    expect(evaluateRule(rule, data({ quote: { close: 33, date: '2026-12-04' } }))).toMatchObject({ yes: null, missing: 'split' });
+    expect(evaluateRule(rule, data({ quote: { close: 210, date: '2026-12-04' } }))).toMatchObject({ yes: null, missing: 'split' });
+    // An ordinary month-to-month move of the book value is not a split.
+    const moved = [month('2025-11', { navPerShare: 130 }), ...series.slice(1)];
+    expect(evaluateRule(rule, data({ months: moved })).missing).toBeNull();
+  });
+
   it('DY_12M_ON_PRICE stays pending without a quote, with a missing month, a blank yield or book value, or yields zeroed in every month', () => {
     const rule = { indicator: 'DY_12M_ON_PRICE', op: '>=', limit: 10 } as const;
     expect(evaluateRule(rule, data({ quote: null }))).toMatchObject({ yes: null, missing: 'no_quote' });
