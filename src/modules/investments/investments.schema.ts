@@ -206,6 +206,16 @@ export const ratingQuestionsBodySchema = z
   })
   .strict();
 
+/** POST /investments/study (carteira L20): a ticker the user typed to study (its shape checked in study.ts). */
+export const studyAssetBodySchema = z
+  .object({
+    ticker: z.string().max(20),
+    assetClass: z.enum(['REAL_ESTATE_FUND', 'STOCK']),
+    name: z.string().max(200).nullable().optional(),
+    accountId: z.string().uuid().optional(),
+  })
+  .strict();
+
 /** PUT /investments/positions/:positionId/rating: the typed rating (0 to 10, null clears) and/or answers (null removes). */
 export const positionRatingBodySchema = z
   .object({
