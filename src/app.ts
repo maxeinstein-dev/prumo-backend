@@ -1,3 +1,4 @@
+import type { ZipArchive } from './shared/xlsx/zip.js';
 import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
@@ -301,13 +302,16 @@ export async function startServer(): Promise<void> {
           // a daily check fills them on its own only when they are empty or older than eight days.
           void startSectorSuggestions({
             schedule,
-            refresh: () =>
-              refreshSectorSuggestions({
-                onInformeMensal: async (year, zip) => {
-                  const r = await refreshFiiData({ mensal: { year, zip } });
-                  console.log(`[fii-data] with the sectors: ${r.ok ? `${r.funds} FIIs, ${r.months} informes` : 'kept the tables'}${r.warnings.length ? ` (${r.warnings.join('; ')})` : ''}`);
-                },
-              }),
+            // The FIIs load after the sectors finish, never at the same time (the server has little memory).
+            refresh: async () => {
+              let mensal: { year: number; zip: ZipArchive } | null = null;
+              const sectors = await refreshSectorSuggestions({ onInformeMensal: async (year, zip) => void (mensal = { year, zip }) });
+              if (mensal) {
+                const r = await refreshFiiData({ mensal });
+                console.log(`[fii-data] with the sectors: ${r.ok ? `${r.funds} FIIs, ${r.months} informes` : 'kept the tables'}${r.warnings.length ? ` (${r.warnings.join('; ')})` : ''}`);
+              }
+              return sectors;
+            },
           }).then(() => startFiiData({ schedule }));
         }
       } catch (error) {

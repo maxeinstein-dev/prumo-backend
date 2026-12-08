@@ -76,14 +76,39 @@ export interface AutoAnswer {
 
 type Row = Record<string, string>;
 
-/** Rows of a CVM csv (';', no quotes), keeping the highest Versao of each fund and Data_Referencia. */
-function cvmRows(csv: string): Row[] {
-  const lines = csv.split(/\r?\n/).filter((l) => l.trim() !== '');
-  const head = (lines.shift() ?? '').split(';');
-  const best = new Map<string, Row>();
-  for (const line of lines) {
+const KEY_COLUMNS = ['CNPJ_Fundo_Classe', 'Data_Referencia', 'Versao'];
+const GERAL_COLUMNS = ['Data_Funcionamento', 'Codigo_ISIN', 'Mercado_Negociacao_Bolsa'];
+const COMPLEMENTO_COLUMNS = ['Patrimonio_Liquido', 'Total_Numero_Cotistas', 'Valor_Patrimonial_Cotas', 'Percentual_Dividend_Yield_Mes', 'Percentual_Rentabilidade_Patrimonial_Mes'];
+
+/**
+ * The rows of a CVM csv (';', no quotes) with only the columns asked for: the files have dozens of columns and the
+ * server little memory, so a row never holds what is not read. Goes line by line without splitting the whole file.
+ */
+function* csvRows(csv: string, columns: readonly string[]): Generator<Row> {
+  let start = 0;
+  let head: Array<[string, number]> | null = null;
+  const wanted = [...new Set([...KEY_COLUMNS, ...columns])];
+  while (start < csv.length) {
+    let end = csv.indexOf('\n', start);
+    if (end === -1) end = csv.length;
+    const line = csv.slice(start, end).replace(/\r$/, '');
+    start = end + 1;
+    if (line.trim() === '') continue;
     const cells = line.split(';');
-    const row = Object.fromEntries(head.map((h, i) => [h, (cells[i] ?? '').trim()]));
+    if (!head) {
+      head = wanted.map((c) => [c, cells.indexOf(c)]);
+      continue;
+    }
+    const row: Row = {};
+    for (const [c, i] of head) row[c] = i < 0 ? '' : (cells[i] ?? '').trim();
+    yield row;
+  }
+}
+
+/** Rows of a CVM csv, keeping the highest Versao of each fund and Data_Referencia. */
+function cvmRows(csv: string, columns: readonly string[]): Row[] {
+  const best = new Map<string, Row>();
+  for (const row of csvRows(csv, columns)) {
     const key = `${row.CNPJ_Fundo_Classe}|${row.Data_Referencia}`;
     const prev = best.get(key);
     if (!prev || Number(row.Versao ?? 0) >= Number(prev.Versao ?? 0)) best.set(key, row);
@@ -92,13 +117,8 @@ function cvmRows(csv: string): Row[] {
 }
 
 /** Rows of a CVM csv with many lines per fund and date (one per property): only the highest version is kept. */
-function cvmRowsMany(csv: string): Row[] {
-  const lines = csv.split(/\r?\n/).filter((l) => l.trim() !== '');
-  const head = (lines.shift() ?? '').split(';');
-  const rows = lines.map((line) => {
-    const cells = line.split(';');
-    return Object.fromEntries(head.map((h, i) => [h, (cells[i] ?? '').trim()])) as Row;
-  });
+function cvmRowsMany(csv: string, columns: readonly string[]): Row[] {
+  const rows = [...csvRows(csv, columns)];
   const topVersion = new Map<string, number>();
   for (const r of rows) {
     const key = `${r.CNPJ_Fundo_Classe}|${r.Data_Referencia}`;
@@ -129,26 +149,49 @@ export interface CotahistLiquidity {
  * turning ~70 MB into one string.
  */
 export function liquidityFromCotahist(file: Buffer): CotahistLiquidity {
+  const reader = cotahistReader();
+  reader.push(file);
+  return reader.result();
+}
+
+/**
+ * The same reading, fed in pieces as the file unzips (fii-data.loader.ts streams it): the server never holds the ~70 MB
+ * at once. A line cut between two pieces is kept until its end arrives.
+ */
+export function cotahistReader(): { push(piece: Buffer): void; result(): CotahistLiquidity } {
   const days = new Set<string>();
   const byIsin = new Map<string, { ticker: string; volume: number }>();
-  let start = 0;
-  while (start < file.length) {
-    let end = file.indexOf(10, start);
-    if (end === -1) end = file.length;
-    if (end - start >= 242 && file[start] === 0x30 && file[start + 1] === 0x31) {
-      const line = file.toString('latin1', start, Math.min(end, start + 245));
-      days.add(line.slice(2, 10));
-      const isin = line.slice(230, 242);
-      if (line.slice(24, 27) === '010' && ISIN_FII.test(isin)) {
-        const volume = Number(line.slice(170, 188)) / 100;
-        const prev = byIsin.get(isin);
-        byIsin.set(isin, { ticker: prev?.ticker ?? line.slice(12, 24).trim(), volume: (prev?.volume ?? 0) + volume });
-      }
+  let carry: Buffer = Buffer.alloc(0);
+
+  const line = (file: Buffer, start: number, end: number) => {
+    if (end - start < 242 || file[start] !== 0x30 || file[start + 1] !== 0x31) return;
+    const text = file.toString('latin1', start, Math.min(end, start + 245));
+    days.add(text.slice(2, 10));
+    const isin = text.slice(230, 242);
+    if (text.slice(24, 27) === '010' && ISIN_FII.test(isin)) {
+      const volume = Number(text.slice(170, 188)) / 100;
+      const prev = byIsin.get(isin);
+      byIsin.set(isin, { ticker: prev?.ticker ?? text.slice(12, 24).trim(), volume: (prev?.volume ?? 0) + volume });
     }
-    start = end + 1;
-  }
-  const first = [...days].sort()[0] ?? '';
-  return { month: first ? `${first.slice(0, 4)}-${first.slice(4, 6)}` : '', tradingDays: days.size, byIsin };
+  };
+
+  return {
+    push(piece: Buffer) {
+      const file = carry.length ? Buffer.concat([carry, piece]) : piece;
+      let start = 0;
+      for (let end = file.indexOf(10, start); end !== -1; end = file.indexOf(10, start)) {
+        line(file, start, end);
+        start = end + 1;
+      }
+      carry = Buffer.from(file.subarray(start));
+    },
+    result() {
+      if (carry.length) line(carry, 0, carry.length);
+      carry = Buffer.alloc(0);
+      const first = [...days].sort()[0] ?? '';
+      return { month: first ? `${first.slice(0, 4)}-${first.slice(4, 6)}` : '', tradingDays: days.size, byIsin };
+    },
+  };
 }
 
 /**
@@ -159,13 +202,13 @@ export function fiiDataFromCvm(input: { geral: string[]; complemento: string[]; 
   // The latest informe geral of each fund.
   const general = new Map<string, Row>();
   for (const csv of input.geral) {
-    for (const row of cvmRows(csv)) {
+    for (const row of cvmRows(csv, GERAL_COLUMNS)) {
       const prev = general.get(row.CNPJ_Fundo_Classe!);
       if (!prev || (row.Data_Referencia ?? '') > (prev.Data_Referencia ?? '')) general.set(row.CNPJ_Fundo_Classe!, row);
     }
   }
   const properties = new Map<string, Row[]>();
-  for (const row of input.imovel ? cvmRowsMany(input.imovel) : []) {
+  for (const row of input.imovel ? cvmRowsMany(input.imovel, ['Percentual_Receitas_FII']) : []) {
     const list = properties.get(row.CNPJ_Fundo_Classe!) ?? [];
     list.push(row);
     properties.set(row.CNPJ_Fundo_Classe!, list);
@@ -203,11 +246,17 @@ export function fiiDataFromCvm(input: { geral: string[]; complemento: string[]; 
     });
   }
 
+  // Two registrations of the CVM with the same ticker (the same ISIN filed by two CNPJs, as after the move from fund
+  // to class): which one the exchange trades is unknown, so the ticker is left out and its questions stay pending.
+  const owners = new Map<string, number>();
+  for (const f of funds) owners.set(f.ticker, (owners.get(f.ticker) ?? 0) + 1);
+  const ambiguous = new Set([...owners].filter(([, n]) => n > 1).map(([t]) => t));
+
   const months: FiiMonth[] = [];
   for (const csv of input.complemento) {
-    for (const r of cvmRows(csv)) {
+    for (const r of cvmRows(csv, COMPLEMENTO_COLUMNS)) {
       const ticker = tickerOf.get(r.CNPJ_Fundo_Classe!);
-      if (!ticker || !/^\d{4}-\d{2}/.test(r.Data_Referencia ?? '')) continue;
+      if (!ticker || ambiguous.has(ticker) || !/^\d{4}-\d{2}/.test(r.Data_Referencia ?? '')) continue;
       months.push({
         ticker,
         month: r.Data_Referencia!.slice(0, 7),
@@ -220,7 +269,7 @@ export function fiiDataFromCvm(input: { geral: string[]; complemento: string[]; 
     }
   }
   months.sort((a, b) => (a.ticker === b.ticker ? a.month.localeCompare(b.month) : a.ticker.localeCompare(b.ticker)));
-  return { funds, months };
+  return { funds: funds.filter((f) => !ambiguous.has(f.ticker)), months };
 }
 
 // ------------------------------------------------------------------------------------------------------------ rules
