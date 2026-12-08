@@ -69,19 +69,19 @@ describe('cotahistReader: stocks', () => {
   });
 });
 
-// The DFP csv files: DRE and DMPL have DT_INI_EXERC; BPA and BPP do not. Values in thousands (ratios only).
+// The DFP csv files: DRE and DVA have DT_INI_EXERC; BPA and BPP do not. Values in thousands (ratios only).
 const DRE_HEAD = 'CNPJ_CIA;DT_REFER;VERSAO;DENOM_CIA;CD_CVM;GRUPO_DFP;MOEDA;ESCALA_MOEDA;ORDEM_EXERC;DT_INI_EXERC;DT_FIM_EXERC;CD_CONTA;DS_CONTA;VL_CONTA;ST_CONTA_FIXA';
 const BP_HEAD = 'CNPJ_CIA;DT_REFER;VERSAO;DENOM_CIA;CD_CVM;GRUPO_DFP;MOEDA;ESCALA_MOEDA;ORDEM_EXERC;DT_FIM_EXERC;CD_CONTA;DS_CONTA;VL_CONTA;ST_CONTA_FIXA';
-const DMPL_HEAD = 'CNPJ_CIA;DT_REFER;VERSAO;DENOM_CIA;CD_CVM;GRUPO_DFP;MOEDA;ESCALA_MOEDA;ORDEM_EXERC;DT_INI_EXERC;DT_FIM_EXERC;COLUNA_DF;CD_CONTA;DS_CONTA;VL_CONTA;ST_CONTA_FIXA';
+// The DVA (value added) has the same columns as the DRE: dividends and interest on equity are 7.xx.04.01/02.
+const DVA_HEAD = DRE_HEAD;
 const dre = (cnpj: string, refer: string, year: number, code: string, desc: string, value: number) =>
   `${cnpj};${refer};1;EMPRESA;1;DF Consolidado;REAL;MIL;ÚLTIMO;${year}-01-01;${year}-12-31;${code};${desc};${value};S`;
 const bp = (cnpj: string, refer: string, year: number, code: string, desc: string, value: number) =>
   `${cnpj};${refer};1;EMPRESA;1;DF Consolidado;REAL;MIL;ÚLTIMO;${year}-12-31;${code};${desc};${value};S`;
-const dmpl = (cnpj: string, refer: string, year: number, column: string, code: string, desc: string, value: number) =>
-  `${cnpj};${refer};1;EMPRESA;1;DF Consolidado;REAL;MIL;ÚLTIMO;${year}-01-01;${year}-12-31;${column};${code};${desc};${value};S`;
+const dva = dre;
 
 describe('dfpReader', () => {
-  const read = (files: Array<{ kind: 'DRE' | 'BPA' | 'BPP' | 'DMPL'; consolidated: boolean; lines: string[] }>) => {
+  const read = (files: Array<{ kind: 'DRE' | 'BPA' | 'BPP' | 'DVA'; consolidated: boolean; lines: string[] }>) => {
     const r = dfpReader();
     for (const f of files) {
       r.file(f.kind, f.consolidated);
@@ -117,19 +117,19 @@ describe('dfpReader', () => {
         ],
       },
       {
-        kind: 'DMPL',
+        kind: 'DVA',
         consolidated: true,
         lines: [
-          DMPL_HEAD,
-          dmpl(A, '2025-12-31', 2025, 'Reservas de Lucro', '5.04.06', 'Dividendos', 0),
-          dmpl(A, '2025-12-31', 2025, 'Lucros ou Prejuízos Acumulados', '5.04.06', 'Dividendos', -40),
-          dmpl(A, '2025-12-31', 2025, 'Lucros ou Prejuízos Acumulados', '5.04.07', 'Juros sobre Capital Próprio', -10),
-          dmpl(A, '2025-12-31', 2025, 'Capital Social Integralizado', '5.04.01', 'Aumentos de Capital', 99),
+          DVA_HEAD,
+          dva(A, '2025-12-31', 2025, '7.08.04', 'Remuneração dos Sócios', 150), // the total: not added again
+          dva(A, '2025-12-31', 2025, '7.08.04.01', 'Juros sobre o Capital Próprio', 10),
+          dva(A, '2025-12-31', 2025, '7.08.04.02', 'Dividendos', 40),
+          dva(A, '2025-12-31', 2025, '7.08.04.03', 'Lucros Retidos / Prejuízo do Período', 100),
         ],
       },
     ]);
     expect(years).toEqual([
-      { cnpj: A, year: 2025, revenue: 1000, ebit: 200, netIncome: 150, equity: 1200, loans: 300, cash: 100, dividends: -50, epsOn: 1.5, epsPn: 1.65 },
+      { cnpj: A, year: 2025, revenue: 1000, ebit: 200, netIncome: 150, equity: 1200, loans: 300, cash: 100, dividends: 50, epsOn: 1.5, epsPn: 1.65 },
     ]);
   });
 
@@ -151,12 +151,15 @@ describe('dfpReader', () => {
     expect(years).toEqual([{ cnpj: B, year: 2025, revenue: null, ebit: null, netIncome: 250, equity: 2000, loans: null, cash: null, dividends: null, epsOn: null, epsPn: null }]);
   });
 
-  it('a company with no DMPL lines of dividends declared none (0); no DMPL at all is null', () => {
+  it('a DVA without dividends or interest on equity declared none (0); no DVA at all is null; a bank (7.09.04) counts too', () => {
     const years = read([
       { kind: 'DRE', consolidated: true, lines: [DRE_HEAD, dre(A, '2025-12-31', 2025, '3.11', 'Lucro/Prejuízo Consolidado do Período', 5)] },
-      { kind: 'DMPL', consolidated: true, lines: [DMPL_HEAD, dmpl(A, '2025-12-31', 2025, 'Capital Social Integralizado', '5.04.01', 'Aumentos de Capital', 99)] },
+      { kind: 'DVA', consolidated: true, lines: [DVA_HEAD, dva(A, '2025-12-31', 2025, '7.08.04.03', 'Lucros Retidos / Prejuízo do Período', 5), dva(B, '2025-12-31', 2025, '7.09.04.01', 'Juros sobre o Capital Próprio', 7)] },
     ]);
-    expect(years[0]).toMatchObject({ dividends: 0 });
+    expect(years.map((y) => [y.cnpj, y.dividends])).toEqual([
+      [A, 0],
+      [B, 7],
+    ]);
   });
 
   it('the consolidated statement wins over the individual; a company with only the individual uses it', () => {
