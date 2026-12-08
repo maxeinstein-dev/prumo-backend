@@ -87,7 +87,7 @@ const fakeDb = (companies: Array<Record<string, unknown>> = []) => {
 };
 
 describe('refreshStockData', () => {
-  it('reads the FCA of the year, the three latest DFP files and the COTAHIST of last month, and replaces both tables', async () => {
+  it('reads the FCA of the year, the DFP files of this year and the five before (a file has two fiscal years) and the COTAHIST of last month, and replaces both tables', async () => {
     const { db, state } = fakeDb([{ ticker: 'OLD3', updatedAt: new Date('2026-11-01') }]);
     const { fetch, calls } = fakeFetch({ missing: ['dfp_cia_aberta_2026'] });
     const r = await refreshStockData({ fetch, db, today: () => '2026-12-08' });
@@ -95,8 +95,11 @@ describe('refreshStockData', () => {
     expect(calls).toEqual(
       expect.arrayContaining([
         expect.stringContaining('FCA/DADOS/fca_cia_aberta_2026.zip'),
+        expect.stringContaining('DFP/DADOS/dfp_cia_aberta_2026.zip'),
         expect.stringContaining('DFP/DADOS/dfp_cia_aberta_2025.zip'),
+        expect.stringContaining('DFP/DADOS/dfp_cia_aberta_2024.zip'),
         expect.stringContaining('DFP/DADOS/dfp_cia_aberta_2023.zip'),
+        expect.stringContaining('DFP/DADOS/dfp_cia_aberta_2022.zip'),
         expect.stringContaining('DFP/DADOS/dfp_cia_aberta_2021.zip'),
         expect.stringContaining('COTAHIST_M112026.ZIP'),
       ]),
@@ -104,12 +107,13 @@ describe('refreshStockData', () => {
     expect(state.companies).toEqual([
       expect.objectContaining({ ticker: 'TEST3', cnpj: A, shareClass: 'ON', segment: 'Novo Mercado', listingStart: new Date('2010-01-04T00:00:00Z'), liquidityMonth: '2026-11', avgDailyLiquidity: 12_000_000 }),
     ]);
+    // Each fiscal year from its own file (the newer one); 2020 only as the previous year of the 2021 file.
     expect(state.years.map((y) => [y.year, y.netIncome])).toEqual([
       [2020, 1],
       [2021, 101],
-      [2022, 1],
+      [2022, 102],
       [2023, 103],
-      [2024, 1],
+      [2024, 104],
       [2025, 105],
     ]);
   });
@@ -130,7 +134,7 @@ describe('refreshStockData', () => {
     expect(stockCompany.deleteMany).not.toHaveBeenCalled();
     expect(state.companies).toEqual(before);
     const partial = await refreshStockData({ fetch: fakeFetch({ missing: ['dfp_cia_aberta_2026'], fail: ['dfp_cia_aberta_2021'] }).fetch, db, today: () => '2026-12-08' });
-    expect(partial).toMatchObject({ ok: true, years: 4 });
+    expect(partial).toMatchObject({ ok: true, years: 5 });
     expect(partial.warnings).toHaveLength(1);
   });
 

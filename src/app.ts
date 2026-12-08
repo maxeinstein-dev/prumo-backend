@@ -292,11 +292,18 @@ export async function startServer(): Promise<void> {
         // Carteira L17b/L17c: a daily check of the sectors suggested from public data, downloading only what is missing
         // or older than a week (also now, at boot). Never blocks the server; SECTOR_SUGGESTIONS=off turns it off.
         if (env.NODE_ENV !== 'test' && process.env.SECTOR_SUGGESTIONS !== 'off') {
-          const [{ default: cron }, { refreshSectorSuggestions, startSectorSuggestions }, { refreshFiiData, startFiiData }] = await Promise.all([
+          const [{ default: cron }, { refreshSectorSuggestions, startSectorSuggestions }, { refreshFiiData, startFiiData }, { refreshStockData, startStockData }] = await Promise.all([
             import('node-cron'),
             import('./modules/investments/sector-suggestions.loader.js'),
             import('./modules/investments/fii-data.loader.js'),
+            import('./modules/investments/stock-data.loader.js'),
           ]);
+          // Carteira L21: the companies load right after the FIIs, with the COTAHIST those already read.
+          const withStocks = async (r: Awaited<ReturnType<typeof refreshFiiData>>) => {
+            const s = await refreshStockData({ liquidity: r.cotahist });
+            console.log(`[stock-data] after the FIIs: ${s.ok ? `${s.companies} tickers, ${s.years} years` : 'kept the tables'}${s.warnings.length ? ` (${s.warnings.join('; ')})` : ''}`);
+            return r;
+          };
           const schedule = (expression: string, task: () => void) => cron.schedule(expression, task, { timezone: 'UTC' });
           // Carteira L19: the numbers of the FIIs (answers of the rating) ride on the informe the sector job downloads;
           // a daily check fills them on its own only when they are empty or older than eight days.
@@ -307,12 +314,14 @@ export async function startServer(): Promise<void> {
               let mensal: { year: number; zip: ZipArchive } | null = null;
               const sectors = await refreshSectorSuggestions({ onInformeMensal: async (year, zip) => void (mensal = { year, zip }) });
               if (mensal) {
-                const r = await refreshFiiData({ mensal });
+                const r = await refreshFiiData({ mensal }).then(withStocks);
                 console.log(`[fii-data] with the sectors: ${r.ok ? `${r.funds} FIIs, ${r.months} informes` : 'kept the tables'}${r.warnings.length ? ` (${r.warnings.join('; ')})` : ''}`);
               }
               return sectors;
             },
-          }).then(() => startFiiData({ schedule }));
+          })
+            .then(() => startFiiData({ schedule, refresh: () => refreshFiiData().then(withStocks) }))
+            .then(() => startStockData({}));
         }
       } catch (error) {
         console.error('⚠️  Database connection failed:', error);
