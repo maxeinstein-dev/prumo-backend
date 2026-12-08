@@ -59,9 +59,10 @@ const csvOf = (zip: ZipArchive, name: string): string => {
   return new TextDecoder('latin1').decode(part);
 };
 
-export async function zipOf(fetchFn: FetchLike, url: string): Promise<ZipArchive | 404> {
+/** limits: a larger ceiling for a file read as a stream (the DFP of the CVM has ~290 MB unzipped, carteira L21). */
+export async function zipOf(fetchFn: FetchLike, url: string, limits = ZIP_LIMITS): Promise<ZipArchive | 404> {
   const body = await download(fetchFn, url);
-  return body === 404 ? 404 : openZip(body, ZIP_LIMITS);
+  return body === 404 ? 404 : openZip(body, limits);
 }
 
 /** The informe mensal of the latest year that has one, and of the year before it. */

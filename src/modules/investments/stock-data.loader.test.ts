@@ -22,7 +22,7 @@ const fcaZip = (year: number) =>
   ]);
 const dfpZip = (year: number) =>
   buildZip([
-    { name: `dfp_cia_aberta_DRE_con_${year}.csv`, data: Buffer.from([DRE_HEAD, dre(year, '3.11', 'Lucro/Prejuízo Consolidado do Período', 100 + year - 2020, year), dre(year - 1, '3.11', 'Lucro/Prejuízo Consolidado do Período', 1, year)].join('\n'), 'latin1') },
+    { name: `dfp_cia_aberta_DRE_con_${year}.csv`, data: Buffer.from([DRE_HEAD, dre(year, '3.11', 'Lucro/Prejuízo Consolidado do Período', 100 + year - 2020, year), dre(year - 1, '3.11', 'Lucro/Prejuízo Consolidado do Período', 100 + year - 1 - 2020, year)].join('\n'), 'latin1') },
     { name: `dfp_cia_aberta_DRE_ind_${year}.csv`, data: Buffer.from([DRE_HEAD].join('\n'), 'latin1') },
   ]);
 function cotahistZip(month: string): Buffer {
@@ -107,9 +107,9 @@ describe('refreshStockData', () => {
     expect(state.companies).toEqual([
       expect.objectContaining({ ticker: 'TEST3', cnpj: A, shareClass: 'ON', segment: 'Novo Mercado', listingStart: new Date('2010-01-04T00:00:00Z'), liquidityMonth: '2026-11', avgDailyLiquidity: 12_000_000 }),
     ]);
-    // Each fiscal year from its own file (the newer one); 2020 only as the previous year of the 2021 file.
+    // Each fiscal year from the newest file that has it (2020 only as the previous year of the 2021 file).
     expect(state.years.map((y) => [y.year, y.netIncome])).toEqual([
-      [2020, 1],
+      [2020, 100],
       [2021, 101],
       [2022, 102],
       [2023, 103],

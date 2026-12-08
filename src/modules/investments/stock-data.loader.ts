@@ -9,8 +9,9 @@ import { companiesFromFca, dfpReader, type StockCompany, type StockRuleData, typ
 /**
  * Carteira L21: keeps stock_companies and stock_years filled from public data (stock-data.ts says what is read):
  *   - the FCA of the CVM of this year (the one before in January): ticker -> company, class, segment, listing;
- *   - the DFP of the CVM: the latest file and the two before it, every other year (each file has two fiscal years),
- *     so six years: consolidated and individual DRE, BPA, BPP and DMPL, read line by line as they unzip;
+ *   - the DFP of the CVM of this year and the five before: consolidated and individual DRE, BPA, BPP and DMPL, read
+ *     line by line as they unzip. Every file is read (the one of this year holds only the companies whose fiscal year
+ *     already closed), and each fiscal year keeps the value of the newest file that has it;
  *   - the COTAHIST of the B3 of the last month: given by the FII job when it ran just before, downloaded otherwise.
  * The tables are replaced in one transaction, only when the FCA answered; a DFP failing only leaves its years out.
  * Nothing here throws.
@@ -21,6 +22,8 @@ const BASE = 'https://dados.cvm.gov.br/dados/CIA_ABERTA/DOC';
 const fcaUrl = (y: number) => `${BASE}/FCA/DADOS/fca_cia_aberta_${y}.zip`;
 const dfpUrl = (y: number) => `${BASE}/DFP/DADOS/dfp_cia_aberta_${y}.zip`;
 const KINDS = ['DRE', 'BPA', 'BPP', 'DMPL'] as const;
+/** The DFP is read as a stream: its ceiling only bounds the zip, never the memory. */
+const DFP_LIMITS = { maxUncompressedBytes: 1024 * 1024 * 1024, maxEntries: 60 };
 
 type Db = Pick<typeof prisma, 'stockCompany' | 'stockYear' | '$transaction'>;
 
@@ -85,30 +88,18 @@ export async function refreshStockData(
   const companies: StockCompany[] = companiesFromFca(fca, liquidity);
   const wanted = new Set(companies.map((c) => c.cnpj));
 
-  // The DFP: the latest file (this year's exists only once companies start filing it) and two before, every other year.
+  // The DFP of this year (it exists once a company closes its fiscal year) and the five before, one at a time.
   const reader = dfpReader();
-  let latest: number | null = null;
-  for (const y of [year, year - 1]) {
-    const zip = await zipOf(fetchFn, dfpUrl(y)).catch((e: unknown) => {
+  for (let y = year; y >= year - 5; y--) {
+    try {
+      const zip = await zipOf(fetchFn, dfpUrl(y), DFP_LIMITS);
+      if (zip === 404) {
+        if (y < year) warnings.push(`CVM DFP ${y}: not found`);
+      } else await readDfp(zip, y, reader);
+    } catch (e) {
       warnings.push(`CVM DFP ${y}: ${messageOf(e)}`);
-      return null;
-    });
-    if (zip === 404 || zip === null) continue;
-    latest = y;
-    await readDfp(zip, y, reader).catch((e: unknown) => warnings.push(`CVM DFP ${y}: ${messageOf(e)}`));
-    break;
-  }
-  if (latest !== null) {
-    for (const y of [latest - 2, latest - 4]) {
-      try {
-        const zip = await zipOf(fetchFn, dfpUrl(y));
-        if (zip === 404) warnings.push(`CVM DFP ${y}: not found`);
-        else await readDfp(zip, y, reader);
-      } catch (e) {
-        warnings.push(`CVM DFP ${y}: ${messageOf(e)}`);
-      }
     }
-  } else warnings.push('CVM DFP: no file for this year or the one before');
+  }
 
   const years: StockYear[] = reader.result().filter((y) => wanted.has(y.cnpj));
   try {
