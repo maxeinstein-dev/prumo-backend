@@ -20,7 +20,7 @@ vi.mock('../../shared/db/prisma.js', async () => {
 });
 
 describe.skipIf(!adminUrl)('automatic answers of the rating (carteira L19), on a real database', () => {
-  const scratch = `recta_test_fii_data_${Date.now()}`;
+  const scratch = `prumo_test_fii_data_${Date.now()}`;
   const admin = new pg.Client({ connectionString: adminUrl });
 
   let prisma: typeof import('../../shared/db/prisma.js').prisma;

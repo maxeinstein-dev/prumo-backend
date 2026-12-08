@@ -1,5 +1,5 @@
 /**
- * Reconciliation of a card invoice OFX with what Recta already stores on the card. Pure: no prisma, no I/O; the
+ * Reconciliation of a card invoice OFX with what Prumo already stores on the card. Pure: no prisma, no I/O; the
  * service loads the stored rows, runs this, and the confirm runs it again on fresh data before writing.
  *
  * Steps, in order (each one only sees what the previous ones left):
@@ -57,7 +57,7 @@ import { isCaptureFutureRef } from '../captures/capture-installments.js';
 
 export type ReconcileLine = CardOfxStatementLine;
 
-/** A card transaction stored in Recta, as the reconciliation needs it. */
+/** A card transaction stored in Prumo, as the reconciliation needs it. */
 export interface StoredCardRow {
   id: string;
   description: string;
@@ -274,7 +274,7 @@ export const NEIGHBOUR_MAX_DAYS = 10;
  * A card notification is posted when the purchase is made; the statement line is dated the same day or later (a
  * weekend or a long holiday delays the posting by up to 4 days; 5 leaves one day of slack). A line dated BEFORE the
  * notification only happens through the time zone: the app derives the transaction day from postedAt (UTC) while the
- * bank dates the purchase locally, so a purchase after 21:00 in UTC-3 lands one day later in Recta. Hence the line may
+ * bank dates the purchase locally, so a purchase after 21:00 in UTC-3 lands one day later in Prumo. Hence the line may
  * be up to NOTIF_DAYS_LINE_AFTER days after the notification's day and NOTIF_DAYS_LINE_BEFORE day before it.
  */
 export const NOTIF_DAYS_LINE_AFTER = 5;
@@ -1132,7 +1132,7 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
       // type, exact amount or within max(R$ 5, 10%)): then it may be the same purchase typed with another date.
       const counterpart = history ? (residueRows.find((row) => part.some((s) => plausibleCounterpart(s, row))) ?? null) : null;
       // Selected: a month without sheet, history without a look-alike, or no sheet row left that could explain the
-      // line (every row found its bank line, so what is left of the OFX is missing from Recta).
+      // line (every row found its bank line, so what is left of the OFX is missing from Prumo).
       let selected = !monthHasSheet || (history && counterpart === null) || !sheetResidue;
       let reason: string | null = selected ? null : 'sheet-residue';
       let heldCounterpart: StoredCardRow | null = selected ? null : counterpart;

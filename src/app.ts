@@ -108,7 +108,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   // CORS
-  // Hosts are compared exactly (see checkCorsOrigin): local hosts, recta.app and its subdomains, ALLOWED_ORIGINS.
+  // Hosts are compared exactly (see checkCorsOrigin): local hosts and ALLOWED_ORIGINS.
   await app.register(cors, {
     origin: (origin, callback) => {
       // Allow requests with no origin (like mobile apps or curl requests)
@@ -177,7 +177,7 @@ export async function buildApp(): Promise<FastifyInstance> {
 
   app.get('/', async () => {
     return {
-      name: 'Recta API',
+      name: 'Prumo API',
       version: '1.0.0',
       ...(isProduction ? {} : { documentation: '/docs', openApiSpec: '/docs/json' }),
     };
@@ -242,7 +242,7 @@ export async function startServer(): Promise<void> {
     });
 
     console.log(`
-🚀 Recta API is running!
+🚀 Prumo API is running!
    
    Port:       ${port}
    Health:     http://0.0.0.0:${port}/health

@@ -41,7 +41,7 @@ export function installmentAmountsCents(totalCents: number, count: number, eachC
  * Dates of the installments: the first on the purchase day, installment i on the same day i months later, a day past the
  * end of that month cut to its last day (31/01 -> 28/02 -> 31/03). Every date is computed from the purchase date, never
  * from the previous installment, so the day does not drift down.
- * Source of the rule: recta-selfhosted-frontend/src/context/TransactionsContext.tsx `createInstallments`, which
+ * Source of the rule: prumo-frontend/src/context/TransactionsContext.tsx `createInstallments`, which
  * dates installment i with date-fns `addMonths(anchor, i)` (same clamping). The form also moves the anchor one month
  * ahead when the purchase day is on or after the card's closing day; a capture keeps the purchase day, as P22 decided.
  */

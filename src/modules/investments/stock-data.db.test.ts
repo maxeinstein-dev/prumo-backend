@@ -19,7 +19,7 @@ vi.mock('../../shared/db/prisma.js', async () => {
 });
 
 describe.skipIf(!adminUrl)('automatic answers of stocks (carteira L21), on a real database', () => {
-  const scratch = `recta_test_stock_data_${Date.now()}`;
+  const scratch = `prumo_test_stock_data_${Date.now()}`;
   const admin = new pg.Client({ connectionString: adminUrl });
   const A = '11.111.111/0001-11';
 

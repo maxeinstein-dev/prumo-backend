@@ -2,7 +2,7 @@
  * Pure helpers for the MaxFin spreadsheet importer (no prisma, no I/O).
  *
  * The import service parses the monthly sheet into MaxFinRow[], lets the
- * user map sheet category labels to Recta categories, creates transactions,
+ * user map sheet category labels to Prumo categories, creates transactions,
  * generates the future credit-card installments of the newest month and
  * records the invoice payment of closed months. Everything deterministic in
  * those steps lives here so it can be unit tested in isolation.
@@ -59,7 +59,7 @@ function systemLabels(category: CategoryName): string[] {
 }
 
 /**
- * Suggest a Recta category for a sheet label. Order: empty key -> default
+ * Suggest a Prumo category for a sheet label. Order: empty key -> default
  * ("other") category of the type; system category of the same type (pt-BR
  * label or enum key); existing custom category of the same type; otherwise
  * create a custom category named after the label.

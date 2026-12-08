@@ -19,7 +19,7 @@ vi.mock('../../shared/db/prisma.js', async () => {
 });
 
 describe.skipIf(!adminUrl)('invoice payments: review findings on a real database', () => {
-  const scratch = `recta_test_p30review_${Date.now()}`;
+  const scratch = `prumo_test_p30review_${Date.now()}`;
   const admin = new pg.Client({ connectionString: adminUrl });
 
   let prisma: typeof import('../../shared/db/prisma.js').prisma;

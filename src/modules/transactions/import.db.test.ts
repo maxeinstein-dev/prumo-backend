@@ -35,7 +35,7 @@ const ofx = (entries: Array<{ date: string; amount: string; memo: string }>): Bu
   );
 
 describe.skipIf(!adminUrl)('statement import on a real database', () => {
-  const scratch = `recta_test_import_${Date.now()}`;
+  const scratch = `prumo_test_import_${Date.now()}`;
   const admin = new pg.Client({ connectionString: adminUrl });
 
   let prisma: typeof import('../../shared/db/prisma.js').prisma;

@@ -26,7 +26,7 @@ vi.mock('../../shared/db/prisma.js', async () => {
 });
 
 describe.skipIf(!adminUrl)('month filters on a real database', () => {
-  const scratch = `recta_test_monthbounds_${Date.now()}`;
+  const scratch = `prumo_test_monthbounds_${Date.now()}`;
   const admin = new pg.Client({ connectionString: adminUrl });
 
   let prisma: typeof import('../../shared/db/prisma.js').prisma;

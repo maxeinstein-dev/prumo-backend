@@ -1,14 +1,14 @@
-# Recta Backend
+# Prumo Backend
 
-Backend for Recta — personal finance app with household collaboration. **Open source & self-hostable.**
+Backend for Prumo — personal finance app with household collaboration. **Open source & self-hostable.**
 
 ## About this project
 
-Recta is an open source personal finance manager. This repository is the public backend: **anyone can self-host it**, fork it, submit pull requests, or build on top of it. Submitting PRs or contributing does **not** guarantee that any feature or change will be incorporated into the hosted product at [recta.app](https://recta.app). The maintainers decide what is merged and what is shipped on recta.app.
+Prumo is a personal finance manager for a household. This repository is the backend; it started as a fork of an open source project (see `LICENSE`) and anyone can still self-host it.
 
-This project is maintained by [PrimoDev](https://www.oprimo.dev).
+The app runs at [prumo.maxsueleinstein.dev](https://prumo.maxsueleinstein.dev).
 
-**Other part of the project:** [recta-selfhosted-frontend](https://github.com/oprimodev/recta-selfhosted-frontend) — web app (React/Vite).
+**Other part of the project:** [prumo-frontend](https://github.com/maxeinstein-dev/prumo-frontend) — web app (React/Vite).
 
 ## Tech stack
 
@@ -70,7 +70,7 @@ Edit `.env`:
 
 | Variable | Required | Description |
 |----------|----------|-------------|
-| `DATABASE_URL` | Yes | PostgreSQL URL, e.g. `postgresql://user:password@localhost:5432/recta` |
+| `DATABASE_URL` | Yes | PostgreSQL URL, e.g. `postgresql://user:password@localhost:5432/prumo` |
 | `AUTH_MODE` | Yes | `local` (no Firebase) or `firebase` (default). See below. |
 
 #### Auth mode
@@ -183,11 +183,11 @@ so the schema and endpoints stay in sync.
 scratch database, applies the migrations, runs and drops it. Never point it at a server that holds real data.
 
 ```bash
-docker run -d --name recta-test-pg -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 postgres:15
+docker run -d --name prumo-test-pg -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 postgres:15
 export TEST_DATABASE_ADMIN_URL=postgresql://postgres:test@127.0.0.1:55432/postgres
 TZ=America/Sao_Paulo npx vitest run   # the production zone, where month-bound bugs show
 TZ=UTC npx vitest run
-docker rm -f recta-test-pg
+docker rm -f prumo-test-pg
 ```
 
 `src/modules/transactions/transactions.month-bounds.db.test.ts` checks that each month's list, summary, by-category,
@@ -262,7 +262,7 @@ Everything after the third `Total` (grand totals, account balances) is ignored. 
 Rules applied:
 
 - The sheet month comes from, in order: `options.monthOverride`; the tab name, when the file is named like Google's download of one tab (`<workbook> - <tab>.csv`) and the tab name holds a month (`OUT`, `Março 2026`); the title (`Mês de <mês> de <ano>`); the file name. A title that names another month (a tab copied from the previous one) loses to the tab name and the preview warns (`monthSource: 'sheet'`): such a CSV now lands on the tab's month, so its `sourceRef`s are those of that month, not of the month in the title. The year of a month taken from the tab name: a 4-digit year in the tab name; otherwise, when the title names the same month, the title's year; when the title names another month, the 4-digit year of the file name (for a `<workbook> - <tab>.csv` download, its workbook part), else the title's year, plus one when the tab month is earlier than the title month (a copy is made after its source); without a title month, the file name's year. In a file named for its year (`..._2026.xlsx`) this keeps a forward copy (`NOV` made from `OUT`) and a backward copy (`SET` made from `OUT`) in that year; a `JAN` copied from `DEZ` lands in the file's year too, where it is skipped as a repeated month if that year's `JAN` exists. The warning says which year was used and why.
-- Every row is dated day 1 of the sheet month. Income uses `Recebido` when present, otherwise `Previsto`; expenses use `Realizado`, otherwise `Previsto`. A row is paid when the realized value is present; credit card rows are always paid (Recta's convention for CREDIT accounts).
+- Every row is dated day 1 of the sheet month. Income uses `Recebido` when present, otherwise `Previsto`; expenses use `Realizado`, otherwise `Previsto`. A row is paid when the realized value is present; credit card rows are always paid (Prumo's convention for CREDIT accounts).
 - A negative value (a refund, a reversal) is imported with its absolute amount and the opposite type, in the same block and therefore on the same account: a credit (`INCOME`) in the bills, card and debit/pix blocks, a debit (`EXPENSE`) in the income block. Its notes say so (`valor negativo na planilha: lançado como crédito`). Zero values are still skipped. Block sums are net (credits count against their block), like the sheet `Total` they are compared with.
 - `options.closedMonth` (default: the sheet month is before the current month) marks every row as paid and enables `options.payInvoice`, which records the credit card invoice payment from the bills account on the card's due day, for the net amount imported in that call (card purchases minus card credits), at most once per card and month. When that net is zero or less no payment is recorded and a warning says so.
 - `options.generateFutureInstallments` (default: open month only) creates the remaining installments `N+1..M` of each credit row in the following months, sharing one `installmentId`; a card credit paid back in installments generates `INCOME` installments.
@@ -338,7 +338,7 @@ To undo the migration that adds `transaction_external_refs` (nothing else depend
 
 ## People and shared expenses
 
-Splitting an expense with someone who has no Recta account: you pay 100%, a person owes you their part, and later they pay you back (or you pay them). This is **not** the household split (`isSplit` / `TransactionSplit`), which needs the other person to be a user and debits their part from their own account: nothing here moves money between accounts except the settlements below.
+Splitting an expense with someone who has no Prumo account: you pay 100%, a person owes you their part, and later they pay you back (or you pay them). This is **not** the household split (`isSplit` / `TransactionSplit`), which needs the other person to be a user and debits their part from their own account: nothing here moves money between accounts except the settlements below.
 
 Everything is scoped to a household. Reading needs membership, writing needs EDITOR+, and the household is authorized before any error that depends on data (404, 409, a rejected split); only an id that does not exist at all, on a route keyed by an id alone, is a 404 before it can be authorized. Amounts are reais with two decimals, computed on integer cents. Responses are wrapped as `{ success, data }` (the ledger adds `pagination`). Routes keyed by an id alone (`/people/:id`, `/transactions/:transactionId/shares`, `/settlements/:id`) read the household from the record; an optional `?householdId=` query is authorized first and scopes the lookup, and a caller who is not in the record's household gets the same 404 as for an id that does not exist.
 
@@ -397,7 +397,7 @@ An Android app reads bank push notifications and sends their raw text here. The 
 
 **Card invoice OFX.** A transaction created by confirm on a credit card is paired with its line when the card invoice OFX is imported, instead of being duplicated. After every sheet, legacy and future-installment step, a left-over purchase or refund line is paired one to one with a card transaction whose `sourceRef` starts with `notif:` and that is not yet tied to a statement line, when the type and the exact amount are equal and the statement is dated from 1 day before to 5 days after the transaction (a weekend or holiday delays the posting; the time zone can move the day by one). The closest date wins, then words in common. The match is an ordinary `enrich-exact` proposal (its `target.sourceRef` starts with `notif:`): the transaction keeps its `notif:` sourceRef, takes the statement date and memo, keeps its own description in the notes (`Notificação: ...`) and records the line as an external ref, so importing the same file again changes nothing. An installment line only pairs when the notification has the installment's own amount; a notification with the purchase total does not match and the line is created as new.
 
-Migration `20261109120000_add_capture_intake` is additive (three tables and the `CaptureStatus` enum). The third table, `capture_account_rules`, maps an app and a kind of capture to a Recta account; its routes are `GET`/`PUT /captures/account-rules` (see Drafts). Drafts need no further migration. To undo it (captures and devices are lost): `DROP TABLE capture_account_rules, captured_notifications, device_tokens; DROP TYPE "CaptureStatus";`, delete the folder and, if it was applied through Prisma, `npx prisma migrate resolve --rolled-back 20261109120000_add_capture_intake`.
+Migration `20261109120000_add_capture_intake` is additive (three tables and the `CaptureStatus` enum). The third table, `capture_account_rules`, maps an app and a kind of capture to a Prumo account; its routes are `GET`/`PUT /captures/account-rules` (see Drafts). Drafts need no further migration. To undo it (captures and devices are lost): `DROP TABLE capture_account_rules, captured_notifications, device_tokens; DROP TYPE "CaptureStatus";`, delete the folder and, if it was applied through Prisma, `npx prisma migrate resolve --rolled-back 20261109120000_add_capture_intake`.
 
 ## Project structure
 
