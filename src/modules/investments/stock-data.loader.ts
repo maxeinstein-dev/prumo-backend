@@ -170,7 +170,7 @@ async function readDfp(zip: ZipArchive, y: number, reader: ReturnType<typeof dfp
  */
 export async function startStockData(opts: {
   refresh?: () => Promise<StockRefreshResult>;
-  db?: Pick<typeof prisma, 'stockCompany'>;
+  db?: Pick<typeof prisma, 'stockCompany' | 'stockTtm'>;
   now?: () => number;
   log?: (message: string) => void;
 }): Promise<void> {
@@ -180,7 +180,10 @@ export async function startStockData(opts: {
   try {
     const stats = (await db.stockCompany.aggregate({ _count: { _all: true }, _max: { updatedAt: true } })) as { _count: { _all: number }; _max: { updatedAt: Date | null } };
     const newest = stats._max.updatedAt?.getTime() ?? 0;
-    const why = stats._count._all === 0 ? 'table empty' : (opts.now ?? Date.now)() - newest > MAX_AGE_MS ? 'table older than eight days' : null;
+    // L21b: the twelve months empty (right after the deploy that adds them) also call for a load.
+    const ttm = (await db.stockTtm.aggregate({ _count: { _all: true } })) as { _count: { _all: number } };
+    const why =
+      stats._count._all === 0 ? 'table empty' : ttm._count._all === 0 ? 'twelve months empty' : (opts.now ?? Date.now)() - newest > MAX_AGE_MS ? 'table older than eight days' : null;
     if (!why) return;
     const r = await refresh();
     log(`[stock-data] ${why}: ${r.ok ? `${r.companies} tickers, ${r.years} years` : 'kept the tables'}${r.warnings.length ? ` (${r.warnings.join('; ')})` : ''}`);
