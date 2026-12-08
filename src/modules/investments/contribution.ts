@@ -13,7 +13,7 @@ import { sharesPct } from './portfolio.js';
  * one (a rating of 8 gets twice a 4; 0 = buy no more), in whole quotas at the last quote. What the rounding leaves goes
  * to the next asset of the list and, at the end, to fixed income, which takes any value. With no rating in the type,
  * only the value of the type is shown. Treasury and fixed income stay in reais. It follows the user's plan and ratings:
- * it never names an asset the user does not have.
+ * it never names an asset the user did not choose (held, or in their study list with a rating: carteira L20).
  */
 
 /** The types whose value is split in quotas of their assets. */
@@ -31,6 +31,8 @@ export interface ContributionAssetInput {
   priceCents: number | null;
   /** Questions of the type still to answer to close the rating (they count as "no" meanwhile). */
   pendingAnswers?: number;
+  /** Carteira L20: an asset of the user's study list, not held yet; it enters the split only with a rating. */
+  study?: boolean;
 }
 
 export interface ContributionClassInput {
@@ -44,6 +46,7 @@ export interface ContributionClassInput {
 
 export interface ContributionAsset extends ContributionAssetInput {
   pendingAnswers: number;
+  study: boolean;
   /** Whole quotas to buy; null when the asset has no quote (its share is in reais then). */
   quotas: number | null;
   buyCents: number;
@@ -84,7 +87,7 @@ function assetsOf(buyCents: number, positions: readonly ContributionAssetInput[]
   let carry = 0;
   let spent = 0;
   const assets = order.map((input, i): ContributionAsset => {
-    const p = { ...input, pendingAnswers: input.pendingAnswers ?? 0 };
+    const p = { ...input, pendingAnswers: input.pendingAnswers ?? 0, study: input.study ?? false };
     if (!p.rating) return { ...p, quotas: p.priceCents === null ? null : 0, buyCents: 0 };
     const target = targets[i]! + carry;
     if (p.priceCents === null || p.priceCents <= 0) {
@@ -103,7 +106,8 @@ function assetsOf(buyCents: number, positions: readonly ContributionAssetInput[]
 
 export function planContribution(input: { amountCents: number; otherValueCents: number; classes: readonly ContributionClassInput[] }) {
   const amount = Math.max(0, Math.round(input.amountCents));
-  const classes = input.classes;
+  // Carteira L20: an asset of the study list enters only with a rating (one with no rating is not shown at all).
+  const classes = input.classes.map((c) => ({ ...c, positions: c.positions.filter((p) => !p.study || p.rating !== null) }));
   const before = classes.reduce((s, c) => s + c.valueCents, 0) + input.otherValueCents;
   const after = before + amount;
 

@@ -1,0 +1,95 @@
+import { prisma } from '../../shared/db/prisma.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
+import { readPortfolioRows } from './portfolio.loader.js';
+import { ratingsOf } from './ratings.service.js';
+import { MAX_STUDY_ASSETS, validateStudyAsset, type StudyClass } from './study.js';
+
+/**
+ * The study list of a person (carteira L20, specs/investimentos-carteira-fase2.md section 8e). An asset of the list is a
+ * position with no movements marked `study`, in an investment account of the person: it takes a rating and answers like
+ * any position (ratings.service.ts), counts in nothing of the portfolio (the lists skip `study`), and its first movement
+ * makes it held (investments.service.ts). The tickers are the user's: nothing here lists or suggests funds.
+ */
+
+const todayUtc = (): Date => new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
+
+/** The active investment accounts of the person (the same scope as their portfolio). */
+async function accountsOf(householdId: string, ownerUserId: string) {
+  const { accounts } = await readPortfolioRows({ householdId, ownerUserId });
+  return accounts as ReadonlyArray<{ id: string; name: string }>;
+}
+
+export async function createStudyAsset(
+  householdId: string,
+  ownerUserId: string,
+  input: { ticker: string; assetClass: StudyClass; name?: string | null; accountId?: string },
+) {
+  const asset = validateStudyAsset(input);
+  const accounts = await accountsOf(householdId, ownerUserId);
+  if (accounts.length === 0) throw new BadRequestError('The study list needs an investment account of this person');
+  let accountId: string;
+  if (input.accountId) {
+    if (!accounts.some((a) => a.id === input.accountId)) throw new NotFoundError('Investment account');
+    accountId = input.accountId;
+  } else if (accounts.length > 1) {
+    throw new BadRequestError('Choose the investment account of the asset');
+  } else {
+    accountId = accounts[0]!.id;
+  }
+  const ids = accounts.map((a) => a.id);
+  const [count, twin] = await Promise.all([
+    prisma.investmentPosition.count({ where: { accountId: { in: ids }, study: true } }),
+    prisma.investmentPosition.findFirst({ where: { accountId: { in: ids }, ticker: asset.ticker, closedAt: null }, select: { study: true } }),
+  ]);
+  if (twin) throw new ConflictError(twin.study ? 'This ticker is already in the study list' : 'This ticker is already held');
+  if (count >= MAX_STUDY_ASSETS) throw new BadRequestError(`At most ${MAX_STUDY_ASSETS} assets in the study list`);
+  const created = await prisma.investmentPosition.create({
+    data: { householdId, accountId, kind: 'STOCK_EXCHANGE', assetClass: asset.assetClass, ticker: asset.ticker, name: asset.name, study: true },
+  });
+  return { positionId: created.id, ticker: asset.ticker, name: asset.name, assetClass: asset.assetClass, accountId };
+}
+
+/** The list of a person: each asset with its rating, the questions still to answer and its last quote (or null), and their investment accounts. */
+export async function listStudyAssets(householdId: string, ownerUserId: string) {
+  const accounts = await accountsOf(householdId, ownerUserId);
+  // The accounts go along: with more than one, the screen asks in which the new asset goes.
+  const accountList = accounts.map((a) => ({ id: a.id, name: a.name }));
+  if (accounts.length === 0) return { ownerUserId, accounts: accountList, assets: [] };
+  const rows = await prisma.investmentPosition.findMany({
+    where: { accountId: { in: accounts.map((a) => a.id) }, study: true, closedAt: null },
+    orderBy: [{ createdAt: 'asc' }],
+    select: { id: true, accountId: true, ticker: true, name: true, assetClass: true },
+  });
+  const ratings = await ratingsOf(householdId, ownerUserId, rows.map((r) => ({ id: r.id, assetClass: r.assetClass ?? 'OTHER' })));
+  const today = todayUtc();
+  const assets = await Promise.all(
+    rows.map(async (r) => {
+      const quote = r.ticker
+        ? await prisma.assetQuote.findFirst({ where: { ticker: r.ticker, date: { lte: today } }, orderBy: { date: 'desc' }, select: { close: true, date: true } })
+        : null;
+      return {
+        positionId: r.id,
+        accountId: r.accountId,
+        ticker: r.ticker,
+        name: r.name,
+        assetClass: r.assetClass as StudyClass,
+        rating: ratings.get(r.id)?.rating ?? null,
+        pending: ratings.get(r.id)?.pending ?? 0,
+        priceCents: quote ? Math.round(Number(quote.close) * 100) : null,
+        quoteDate: quote ? quote.date.toISOString().slice(0, 10) : null,
+      };
+    }),
+  );
+  return { ownerUserId, accounts: accountList, assets };
+}
+
+/** "Tirar da lista": deletes an asset of the study list (its answers go with it). A held asset is refused. */
+export async function removeStudyAsset(householdId: string, positionId: string) {
+  const row = await prisma.investmentPosition.findFirst({
+    where: { id: positionId, householdId },
+    select: { study: true, _count: { select: { movements: true } } },
+  });
+  if (!row) throw new NotFoundError('Position');
+  if (!row.study || row._count.movements > 0) throw new BadRequestError('Only an asset of the study list can be taken off it');
+  await prisma.investmentPosition.delete({ where: { id: positionId } });
+}

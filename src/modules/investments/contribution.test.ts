@@ -152,3 +152,48 @@ describe('planContribution: the assets of a type, by the rating and in whole quo
     ]);
   });
 });
+
+describe('planContribution: the assets the user is studying (carteira L20)', () => {
+  const asset = (positionId: string, rating: number | null, priceCents: number | null, study = false) => ({ positionId, ticker: positionId, name: positionId, rating, priceCents, study });
+
+  it('a studied asset with a rating splits the type with the held ones, marked as studied', () => {
+    const r = planContribution({
+      amountCents: 30_000,
+      otherValueCents: 0,
+      classes: [cls('FIXED_INCOME', 1_000_000, 50), cls('REAL_ESTATE_FUND', 0, 50, [asset('TEST11', 5, 1_000), asset('ESTU11', 5, 1_000, true)])],
+    });
+    const fii = byClass(r).REAL_ESTATE_FUND!;
+    expect(fii.byRating).toBe(true);
+    expect(fii.assets.map((a) => [a.positionId, a.study, a.quotas])).toEqual([['TEST11', false, 15], ['ESTU11', true, 15]]);
+  });
+
+  it('a studied asset with no rating stays out of the split (a held one with no rating shows R$ 0)', () => {
+    const r = planContribution({
+      amountCents: 30_000,
+      otherValueCents: 0,
+      classes: [cls('FIXED_INCOME', 1_000_000, 50), cls('REAL_ESTATE_FUND', 0, 50, [asset('TEST11', 5, 1_000), asset('MOCK11', null, 1_000), asset('NOVO11', null, 1_000, true)])],
+    });
+    expect(byClass(r).REAL_ESTATE_FUND!.assets.map((a) => a.positionId)).toEqual(['TEST11', 'MOCK11']);
+  });
+
+  it('stocks with only studied assets: the rated ones take the value instead of "ativo a escolher"; without a quote, in reais', () => {
+    const r = planContribution({
+      amountCents: 50_000,
+      otherValueCents: 0,
+      classes: [cls('FIXED_INCOME', 1_000_000, 50), cls('STOCK', 0, 50, [asset('TEST4', 8, null, true), asset('DEMO3', null, 2_000, true)])],
+    });
+    const stock = byClass(r).STOCK!;
+    expect(stock.toChoose).toBe(false);
+    expect(stock.assets).toHaveLength(1);
+    expect(stock.assets[0]).toMatchObject({ positionId: 'TEST4', study: true, quotas: null, buyCents: 50_000 });
+  });
+
+  it('stocks with only unrated studied assets are still "ativo a escolher"', () => {
+    const r = planContribution({
+      amountCents: 50_000,
+      otherValueCents: 0,
+      classes: [cls('FIXED_INCOME', 1_000_000, 50), cls('STOCK', 0, 50, [asset('DEMO3', null, 2_000, true)])],
+    });
+    expect(byClass(r).STOCK!.toChoose).toBe(true);
+  });
+});

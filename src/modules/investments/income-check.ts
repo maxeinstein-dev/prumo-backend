@@ -230,7 +230,7 @@ async function readAccounts(input: CheckInput) {
     }
     const positions = (
       await input.db.investmentPosition.findMany({
-        where: { householdId: input.householdId, accountId: account.id },
+        where: { householdId: input.householdId, accountId: account.id, study: false }, // carteira L20: not held
         select: { id: true, kind: true, ticker: true, name: true, closedAt: true },
       })
     ).map((p) => ({ id: p.id, kind: p.kind, ticker: p.ticker, name: p.name, closedAt: p.closedAt ? p.closedAt.toISOString().slice(0, 10) : null }));

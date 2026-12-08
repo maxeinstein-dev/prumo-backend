@@ -91,7 +91,7 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
   // value of today is the one of the positions, read live with the same function; nothing is written here.
   const holders = invest.length
     ? ((await prisma.investmentPosition.findMany({
-        where: { accountId: { in: invest.map((a) => a.id) } },
+        where: { accountId: { in: invest.map((a) => a.id) }, study: false }, // carteira L20: the study list holds nothing
         select: { accountId: true },
         distinct: ['accountId'],
       })) as Array<{ accountId: string }>)

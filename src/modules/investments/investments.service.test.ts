@@ -6,7 +6,7 @@ const db = vi.hoisted(() => {
   const d: Record<string, any> = {
     account: { findUnique: vi.fn() },
     savingsGoal: { findFirst: vi.fn() },
-    investmentPosition: { findMany: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
+    investmentPosition: { findMany: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     investmentMovement: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), delete: vi.fn() },
     assetQuote: { findMany: vi.fn() },
     indexRate: { findMany: vi.fn() },

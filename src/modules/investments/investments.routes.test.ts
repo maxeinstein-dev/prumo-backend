@@ -15,6 +15,7 @@ import { getAllocation, replaceAllocation } from './allocation.js';
 import { saveManualQuote } from './manual-quote.js';
 import { loadContribution } from './contribution.loader.js';
 import * as ratings from './ratings.service.js';
+import * as study from './study.service.js';
 
 vi.mock('../../shared/middleware/auth.middleware.js', () => ({
   authMiddleware: () => async () => undefined,
@@ -45,6 +46,7 @@ vi.mock('./fixed-income-rates.loader.js', () => ({ loadOfferComparison: vi.fn() 
 vi.mock('./allocation.js', () => ({ getAllocation: vi.fn(), replaceAllocation: vi.fn() }));
 vi.mock('./manual-quote.js', () => ({ saveManualQuote: vi.fn() }));
 vi.mock('./contribution.loader.js', () => ({ loadContribution: vi.fn() }));
+vi.mock('./study.service.js', () => ({ createStudyAsset: vi.fn(), listStudyAssets: vi.fn(), removeStudyAsset: vi.fn() }));
 vi.mock('./ratings.service.js', () => ({
   getRatingQuestions: vi.fn(),
   replaceRatingQuestions: vi.fn(),
@@ -533,5 +535,50 @@ describe('POST /investments/fixed-income/compare (carteira L18)', () => {
       expect(res.statusCode).toBe(400);
     }
     expect(loadOfferComparison).not.toHaveBeenCalled();
+  });
+});
+
+describe('study list (carteira L20)', () => {
+  const OTHER_USER = '55555555-5555-4555-8555-555555555555';
+  beforeEach(() => {
+    vi.mocked(requireHouseholdMember).mockResolvedValue({ memberId: 'm-1', householdId: HH, userId: 'user-1', role: 'VIEWER' } as never);
+    vi.mocked(requireEditor).mockResolvedValue({ memberId: 'm-1', householdId: HH, userId: 'user-1', role: 'EDITOR' } as never);
+    vi.mocked(study.listStudyAssets).mockResolvedValue({ ownerUserId: 'user-1', assets: [] } as never);
+    vi.mocked(study.createStudyAsset).mockResolvedValue({ positionId: POS } as never);
+    vi.mocked(study.removeStudyAsset).mockResolvedValue(undefined);
+  });
+
+  it('GET lists the study list of who asks (any member)', async () => {
+    expect((await app.inject({ method: 'GET', url: `/investments/study?householdId=${HH}` })).statusCode).toBe(200);
+    expect(study.listStudyAssets).toHaveBeenCalledWith(HH, 'user-1');
+  });
+
+  it('POST adds a typed ticker (editor); a type other than FII or stock is a 400', async () => {
+    const payload = { ticker: 'ESTU11', assetClass: 'REAL_ESTATE_FUND' };
+    expect((await app.inject({ method: 'POST', url: `/investments/study?householdId=${HH}`, payload })).statusCode).toBe(201);
+    expect(requireEditor).toHaveBeenCalledWith(expect.anything(), HH);
+    expect(study.createStudyAsset).toHaveBeenCalledWith(HH, 'user-1', payload);
+    for (const body of [{ ticker: 'ESTU11', assetClass: 'FIXED_INCOME' }, { assetClass: 'STOCK' }, { ticker: 'ESTU11', assetClass: 'STOCK', extra: 1 }]) {
+      expect((await app.inject({ method: 'POST', url: `/investments/study?householdId=${HH}`, payload: body })).statusCode).toBe(400);
+    }
+  });
+
+  it("an editor cannot add to another member's list; the owner of the household can", async () => {
+    const payload = { ticker: 'ESTU11', assetClass: 'STOCK' };
+    expect((await app.inject({ method: 'POST', url: `/investments/study?householdId=${HH}&owner=${OTHER_USER}`, payload })).statusCode).toBe(403);
+    expect(study.createStudyAsset).not.toHaveBeenCalled();
+  });
+
+  it('DELETE takes an asset off the list, in the household of the asset (editor)', async () => {
+    vi.mocked(service.loadPosition).mockResolvedValue({ id: POS, householdId: HH } as never);
+    expect((await app.inject({ method: 'DELETE', url: `/investments/study/${POS}` })).statusCode).toBe(204);
+    expect(requireEditor).toHaveBeenCalledWith(expect.anything(), HH);
+    expect(study.removeStudyAsset).toHaveBeenCalledWith(HH, POS);
+  });
+
+  it('a non-member is refused', async () => {
+    vi.mocked(requireHouseholdMember).mockRejectedValueOnce(new ForbiddenError('no'));
+    expect((await app.inject({ method: 'GET', url: `/investments/study?householdId=${HH}` })).statusCode).toBe(403);
+    expect(study.listStudyAssets).not.toHaveBeenCalled();
   });
 });

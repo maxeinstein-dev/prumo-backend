@@ -22,6 +22,7 @@ import {
   portfolioQuerySchema,
   positionParamsSchema,
   updatePositionSchema,
+  studyAssetBodySchema,
 } from './investments.schema.js';
 import * as service from './investments.service.js';
 import { getAllocation, replaceAllocation } from './allocation.js';
@@ -34,6 +35,7 @@ import { loadOfferComparison } from './fixed-income-rates.loader.js';
 import { saveManualQuote } from './manual-quote.js';
 import { loadContribution } from './contribution.loader.js';
 import * as ratings from './ratings.service.js';
+import * as study from './study.service.js';
 import { sectorSuggestionsStatus } from './sector-suggestions.loader.js';
 
 const dataObject = {
@@ -251,6 +253,41 @@ export async function investmentRoutes(app: FastifyInstance) {
     const householdId = query.householdId ?? (await ensurePersonalHousehold(request));
     const membership = await requireHouseholdMember(request, householdId);
     return reply.send({ success: true, data: await ratings.listContributions(householdId, query.owner ?? membership.userId) });
+  });
+
+  /**
+   * GET /investments/study?householdId=&owner= (carteira L20): the study list of a person, FIIs and stocks they typed to
+   * weigh before buying, with rating, questions still to answer and last quote. They count in nothing of the portfolio.
+   */
+  app.get('/study', {
+    schema: { description: 'The study list of a person (assets they typed to weigh before buying), with rating and last quote', tags, security, response: { 200: dataObject } },
+  }, async (request, reply) => {
+    const query = allocationQuerySchema.parse(request.query ?? {});
+    const householdId = query.householdId ?? (await ensurePersonalHousehold(request));
+    const membership = await requireHouseholdMember(request, householdId);
+    return reply.send({ success: true, data: await study.listStudyAssets(householdId, query.owner ?? membership.userId) });
+  });
+
+  /** POST /investments/study?householdId=&owner= (EDITOR+): adds a ticker the user typed to their list. */
+  app.post('/study', {
+    schema: { description: 'Add a ticker the user typed to their study list (EDITOR+; another member only by the owner of the household)', tags, security, response: { 201: dataObject } },
+  }, async (request, reply) => {
+    const query = allocationQuerySchema.parse(request.query ?? {});
+    const body = studyAssetBodySchema.parse(request.body ?? {});
+    const householdId = query.householdId ?? (await ensurePersonalHousehold(request));
+    const membership = await requireEditor(request, householdId);
+    return reply.status(201).send({ success: true, data: await study.createStudyAsset(householdId, writableOwner(membership, query.owner), body) });
+  });
+
+  /** DELETE /investments/study/:positionId (EDITOR+): "Tirar da lista"; only an asset of the study list. */
+  app.delete('/study/:positionId', {
+    schema: { description: 'Take an asset off the study list (EDITOR+); a held asset is refused', tags, security },
+  }, async (request, reply) => {
+    const { positionId } = positionParamsSchema.parse(request.params);
+    const position = await service.loadPosition(positionId);
+    await requireEditor(request, position.householdId);
+    await study.removeStudyAsset(position.householdId, positionId);
+    return reply.status(204).send();
   });
 
   /** GET /investments/accounts/:accountId/positions?includeClosed=true */
