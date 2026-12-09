@@ -48,7 +48,6 @@ export function scanLocalDates(source: string): Counts {
 const ALLOWED: Record<string, { counts: Partial<Counts>; why: string }> = {
   'src/modules/accounts/accounts.schema.ts': { counts: { localDate: 2 }, why: 'local calendar day of an adjustment date: validation and "today" (written through localDateSchema semantics)' },
   'src/modules/accounts/accounts.service.ts': { counts: { localDate: 1 }, why: 'default adjustment date, the local day, written like every other date the app stores' },
-  'src/modules/dashboard/dashboard.service.ts': { counts: { localDate: 1 }, why: 'month label only (toLocaleString)' },
   'src/modules/notifications/budget-notifications.service.ts': { counts: { endOfDay: 1, localDate: 2 }, why: 'bounds of the notifications createdAt, a timestamp (an instant), not a @db.Date column' },
   'src/modules/recurring-transactions/recurring-dates.ts': { counts: { localDate: 2 }, why: 'localDate() is the local-midnight value the services write; daysInMonth only counts days' },
   'src/modules/recurring-transactions/recurring-follow.ts': { counts: { localDate: 1 }, why: 'day arithmetic that is turned back into a YYYY-MM-DD string' },

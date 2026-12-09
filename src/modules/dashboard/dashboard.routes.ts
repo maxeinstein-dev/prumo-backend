@@ -171,10 +171,8 @@ export async function dashboardRoutes(app: FastifyInstance) {
 
     await requireHouseholdMember(request, householdId);
 
-    const data = await dashboardService.getDashboardOverview({
-      ...query,
-      householdId,
-    });
+    // The month names of the comparison and the balance follow the language of the account.
+    const data = await dashboardService.getDashboardOverview({ ...query, householdId }, requestLocale(request));
 
     return reply.send({
       success: true,

@@ -134,3 +134,14 @@ describe('heatmap follows the reference month', () => {
     expect(o.heatmap.total).toBe(9);
   });
 });
+
+describe('month names of the comparison and the balance follow the language of the account', () => {
+  it('Portuguese by default ("mai" .. "out") and English for an account in English ("May" .. "Oct")', async () => {
+    tx({ date: '2026-10-05', type: 'INCOME', amount: 10, categoryName: 'SALARY' });
+    const pt = await getDashboardOverview({ householdId: HH, month: '2026-10' });
+    expect(pt.monthlyComparison.map((m) => m.month)).toEqual(['mai', 'jun', 'jul', 'ago', 'set', 'out']);
+    const en = await getDashboardOverview({ householdId: HH, month: '2026-10' }, 'en-US');
+    expect(en.monthlyComparison.map((m) => m.month)).toEqual(['May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct']);
+    expect(en.balanceEvolution.at(-1)!.month).toBe('Oct');
+  });
+});
