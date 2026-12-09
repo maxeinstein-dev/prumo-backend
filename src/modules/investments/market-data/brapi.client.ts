@@ -7,6 +7,7 @@
  * network, timeout, HTTP or parsing problem: it returns warnings, and the caller keeps whatever it already has.
  * `fetch` is injectable so tests never touch the network.
  */
+import { saoPauloToday } from '../../../shared/utils/sao-paulo-today.js';
 
 export interface FetchedQuote {
   ticker: string;
@@ -85,7 +86,7 @@ export function createBrapiClient(options: BrapiOptions): BrapiClient {
   const doFetch = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? 15_000;
   const baseUrl = options.baseUrl ?? 'https://brapi.dev/api/quote';
-  const today = options.today ?? (() => new Date().toISOString().slice(0, 10));
+  const today = options.today ?? (() => saoPauloToday());
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
   async function fetchOne(ticker: string): Promise<{ quote?: FetchedQuote; warning?: string }> {

@@ -8,6 +8,7 @@ import { loadStockRuleData } from './stock-data.loader.js';
 import { effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
 import { createMovementInTx, loadPosition } from './investments.service.js';
 import { effectiveRating, pendingAnswers, planPurchases, registeredSourceRef, validateQuestions, type QuestionInput } from './ratings.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
 /**
  * The rating of the assets and the registered contributions of a person (carteira L16b). The rules are in ratings.ts;
@@ -37,7 +38,7 @@ function ruleOf(q: { ruleIndicator: string | null; ruleOp: string | null; ruleLi
 /** The types with public data to answer a rule: FIIs (L19) and stocks (L21), each with its own indicators. */
 const RULE_CLASSES: readonly AssetClass[] = ['REAL_ESTATE_FUND', 'STOCK'];
 
-const todayUtc = (): string => new Date().toISOString().slice(0, 10);
+const todayUtc = (): string => saoPauloToday();
 
 type Question = Awaited<ReturnType<typeof questionsOf>>[number];
 

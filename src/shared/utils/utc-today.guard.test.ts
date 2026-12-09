@@ -36,4 +36,16 @@ describe('no production file takes "today" from the UTC day', () => {
     }
     expect(offenders).toEqual([]);
   });
+
+  // The same mistake spelled as a string: `new Date().toISOString().slice(0, 10)` is the UTC day of now, a day ahead from 21:00.
+  // Used for "today" (a movement date that cannot be in the future, a snapshot date, a due date) it must be `saoPauloToday()`.
+  it('has no new Date().toISOString().slice(0, 10) (or split / substring) taken as today', () => {
+    const offenders: string[] = [];
+    for (const file of sourceFiles(root)) {
+      const code = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
+      const count = (code.match(/new Date\(\s*\)\s*\.toISOString\(\)\s*\.(?:slice|substring|split)\(/g) ?? []).length;
+      if (count > 0) offenders.push(`${relative(root, file).split(sep).join('/')} (${count})`);
+    }
+    expect(offenders).toEqual([]);
+  });
 });

@@ -8,6 +8,7 @@ import { ownersOf, resolveOwner, type OwnerMember } from './portfolio-owner.js';
 import { buildPortfolio, type Portfolio, type PortfolioPositionInput } from './portfolio.js';
 import type { TaxRate } from './portfolio-tax.js';
 import { ipca12mPct, type MarketLevels } from './fixed-income-rates.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
 /**
  * Database side of the portfolio (carteira L2): every active INVESTMENT account of a household together, or one of
@@ -52,7 +53,7 @@ interface MovementRow {
 
 const cents = (d: DecimalLike): number => Math.round(d.toNumber() * 100);
 const dayOf = (d: Date): string => d.toISOString().slice(0, 10);
-const todayDay = (): string => new Date().toISOString().slice(0, 10);
+const todayDay = (): string => saoPauloToday();
 
 interface TaxRateRow {
   rule: TaxRate['rule'];

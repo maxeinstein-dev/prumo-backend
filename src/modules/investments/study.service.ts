@@ -5,6 +5,7 @@ import { dy12mOnPricePct } from './fii-data.js';
 import { loadRuleData } from './fii-data.loader.js';
 import { ratingsOf } from './ratings.service.js';
 import { MAX_STUDY_ASSETS, validateStudyAsset, type StudyClass } from './study.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
 /**
  * The study list of a person (carteira L20, specs/investimentos-carteira-fase2.md section 8e). An asset of the list is a
@@ -20,7 +21,7 @@ function dyOf(d: { months: Parameters<typeof dy12mOnPricePct>[0]; quote: { close
   return 'value' in v ? v.value : null;
 }
 
-const todayUtc = (): Date => new Date(`${new Date().toISOString().slice(0, 10)}T00:00:00.000Z`);
+const todayUtc = (): Date => new Date(`${saoPauloToday()}T00:00:00.000Z`);
 
 /** The active investment accounts of the person (the same scope as their portfolio). */
 async function accountsOf(householdId: string, ownerUserId: string) {

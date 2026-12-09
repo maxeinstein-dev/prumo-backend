@@ -3,8 +3,9 @@ import { z } from 'zod';
 import { ASSET_CLASSES } from './investments.asset-class.js';
 import { EVOLUTION_PERIODS } from './portfolio-evolution.js';
 import { INCOME_PERIODS } from './portfolio-income.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
-const todayUtcDay = (): string => new Date().toISOString().slice(0, 10);
+const todayUtcDay = (): string => saoPauloToday();
 
 const isRealDay = (value: string): boolean => {
   const [y, m, d] = value.split('-').map(Number) as [number, number, number];

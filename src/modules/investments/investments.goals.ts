@@ -1,6 +1,7 @@
 import { prisma } from '../../shared/db/prisma.js';
 import type { CalcMovement, MovementType } from './investments.calc.js';
 import { loadMarketData, valuePosition, type ValuablePosition } from './investments.valuation.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
 /**
  * Value of the savings goals that have investment positions linked to them (P21 L4).
@@ -42,7 +43,7 @@ export interface GoalPositionsValue {
 }
 
 const dayOf = (d: Date): string => d.toISOString().slice(0, 10);
-const todayDay = (): string => new Date().toISOString().slice(0, 10);
+const todayDay = (): string => saoPauloToday();
 
 const calcOf = (m: MovementRow): CalcMovement => ({
   id: m.id,

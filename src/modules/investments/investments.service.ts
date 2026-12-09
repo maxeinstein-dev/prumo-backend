@@ -16,6 +16,7 @@ import { assertAssetClassFitsKind, effectiveAssetClass, type AssetClass } from '
 import { loadMarketData, valuePosition, type MarketData } from './investments.valuation.js';
 import type { CreateMovementInput, CreatePositionInput, UpdatePositionInput } from './investments.schema.js';
 import { lookupSectorSuggestion } from './sector-suggestions.loader.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
 /**
  * Investment positions inside an INVESTMENT account (P21 L1).
@@ -75,7 +76,7 @@ interface MovementRow {
 const cents = (d: DecimalLike): number => Math.round(d.toNumber() * 100);
 const reais = (c: number): number => c / 100;
 const dayOf = (d: Date): string => d.toISOString().slice(0, 10);
-const todayDay = (): string => new Date().toISOString().slice(0, 10);
+const todayDay = (): string => saoPauloToday();
 const asDate = (day: string): Date => new Date(`${day}T00:00:00.000Z`);
 const fromCents = (c: number): Prisma.Decimal => new Prisma.Decimal(c).div(100);
 

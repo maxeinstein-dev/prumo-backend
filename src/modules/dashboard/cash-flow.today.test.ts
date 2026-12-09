@@ -18,7 +18,6 @@ vi.mock('../../shared/db/prisma.js', () => ({ prisma: db }));
 vi.mock('../transactions/transactions.service.js', () => ({
   calculateCreditCardInvoice: vi.fn(),
   // The real helper: the UTC calendar day of the given instant
-  utcToday: (now: Date = new Date()) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())),
 }));
 
 import { loadCashFlow } from './cash-flow.loader.js';

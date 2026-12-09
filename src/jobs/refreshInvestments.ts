@@ -20,9 +20,10 @@ import { runInvestmentRefresh, type RefreshResult } from '../modules/investments
 import { isStale, StaleMarketDataError } from '../modules/investments/investments.staleness.js';
 import { createBcbClient } from '../modules/investments/market-data/bcb.client.js';
 import { createBrapiClient } from '../modules/investments/market-data/brapi.client.js';
+import { saoPauloToday } from '../shared/utils/sao-paulo-today.js';
 
 export async function runInvestmentsJob(options: { today?: string; env?: { BRAPI_TOKEN?: string } } = {}): Promise<RefreshResult> {
-  const today = options.today ?? new Date().toISOString().slice(0, 10);
+  const today = options.today ?? saoPauloToday();
   const env = options.env ?? process.env;
   console.log(`[InvestmentsJob] Starting for ${today}`);
   // P21 L6: the XP notifications "em estudo" are deleted after 60 days. A failure here does not stop the quotes and the

@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../shared/db/prisma.js', () => ({ prisma: {} }));
 vi.mock('./transactions.service.js', () => ({
   calculateCreditCardInvoice: vi.fn(),
-  utcToday: () => new Date(Date.UTC(2026, 0, 15)),
 }));
 
 import { addMonthKey, buildCommitment, type CommitmentInput } from './credit-card-commitment.js';

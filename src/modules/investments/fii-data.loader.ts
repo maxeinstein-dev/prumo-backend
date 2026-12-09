@@ -3,6 +3,7 @@ import { createInflateRaw } from 'node:zlib';
 import { prisma } from '../../shared/db/prisma.js';
 import { openZip, type ZipArchive } from '../../shared/xlsx/zip.js';
 import { cotahistReader, fiiDataFromCvm, type CotahistLiquidity, type FiiFund, type FiiMonth } from './fii-data.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
 /**
  * Carteira L19: keeps fii_funds and fii_monthly filled from public data (fii-data.ts says what is read):
@@ -134,7 +135,7 @@ export async function refreshFiiData(
 ): Promise<FiiRefreshResult> {
   const fetchFn = (opts.fetch ?? fetch) as unknown as FetchLike;
   const db = opts.db ?? prisma;
-  const today = (opts.today ?? (() => new Date().toISOString().slice(0, 10)))();
+  const today = (opts.today ?? (() => saoPauloToday()))();
   const year = Number(today.slice(0, 4));
   const warnings: string[] = [];
 

@@ -12,6 +12,7 @@ import { appendFileSync } from 'node:fs';
 import { prisma } from '../shared/db/prisma.js';
 import { createPluggyClient } from '../modules/open-finance/pluggy.client.js';
 import { runPluggySecretCheck, type SecretCheckDb, type SecretCheckResult } from '../modules/open-finance/secret-reminder.js';
+import { saoPauloToday } from '../shared/utils/sao-paulo-today.js';
 
 /** Lines for $GITHUB_OUTPUT: only the status, the date and the stage; no key. `notify=true` (the workflow opens or
  * comments its issue, which is the e-mail) only when a new reminder was written, so the e-mail goes once per stage. */
@@ -25,7 +26,7 @@ export function workflowOutput(result: SecretCheckResult): string {
 async function main() {
   let code = 0;
   try {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = saoPauloToday();
     const client = createPluggyClient({ clientId: process.env.PLUGGY_CLIENT_ID, clientSecret: process.env.PLUGGY_CLIENT_SECRET });
     const result = await runPluggySecretCheck({
       env: {

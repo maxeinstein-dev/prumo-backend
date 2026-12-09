@@ -13,7 +13,6 @@ const db = vi.hoisted(() => ({
 vi.mock('../../shared/db/prisma.js', () => ({ prisma: db }));
 vi.mock('../transactions/transactions.service.js', () => ({
   calculateCreditCardInvoice: vi.fn(),
-  utcToday: () => new Date(Date.UTC(2026, 10, 10)),
 }));
 
 import { loadCashFlow } from './cash-flow.loader.js';
