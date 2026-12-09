@@ -5,6 +5,7 @@ import type { ZipArchive } from '../../shared/xlsx/zip.js';
 import type { CotahistLiquidity } from './fii-data.js';
 import { chunks, readCotahist, zipOf, type FetchLike } from './fii-data.loader.js';
 import { companiesFromFca, dfpReader, itrReader, ttmOf, type ItrQuarter, type StockCompany, type StockRuleData, type StockTtm, type StockYear } from './stock-data.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
 /**
  * Carteira L21: keeps stock_companies and stock_years filled from public data (stock-data.ts says what is read):
@@ -78,7 +79,7 @@ export async function refreshStockData(
 ): Promise<StockRefreshResult> {
   const fetchFn = (opts.fetch ?? fetch) as unknown as FetchLike;
   const db = opts.db ?? prisma;
-  const today = (opts.today ?? (() => new Date().toISOString().slice(0, 10)))();
+  const today = (opts.today ?? (() => saoPauloToday()))();
   const year = Number(today.slice(0, 4));
   const warnings: string[] = [];
 

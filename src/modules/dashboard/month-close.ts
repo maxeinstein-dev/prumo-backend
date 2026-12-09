@@ -5,7 +5,8 @@ import { effectiveMonthWhere } from '../../shared/utils/competence.js';
 import { effectiveClosingDay } from '../accounts/closing-day.js';
 import { listReviewQueue } from '../transactions/card-ofx-review.service.js';
 import type { ResolvedCardAccount } from '../transactions/card-ofx-import.service.js';
-import { calculateCreditCardInvoice, utcToday } from '../transactions/transactions.service.js';
+import { calculateCreditCardInvoice } from '../transactions/transactions.service.js';
+import { saoPauloTodayDate } from '../../shared/utils/sao-paulo-today.js';
 
 /**
  * Month close: for one month, what still stops it from being "conferred". Read only; nothing here fixes anything.
@@ -80,7 +81,7 @@ function nextMonthStart(month: string): Date {
 
 export async function loadMonthClose(params: { householdId: string; month: string; today?: Date }): Promise<MonthClose> {
   const { householdId, month } = params;
-  const today = params.today ?? utcToday();
+  const today = params.today ?? saoPauloTodayDate();
   const after = nextMonthStart(month);
 
   const all = await prisma.account.findMany({ where: { householdId, isActive: true } });

@@ -18,7 +18,7 @@ import {
 } from './invoice-payment-link.js';
 import { fromCents, invoiceDates, invoiceState, loadInvoiceForecast, toCents } from './credit-card-invoice-forecast.js';
 import { recalculateCreditCardLimit } from '../../shared/services/balance.service.js';
-import { utcToday } from '../../shared/utils/utc-today.js';
+import { saoPauloTodayDate } from '../../shared/utils/sao-paulo-today.js';
 import { PAGINATED_TRANSACTION_ORDER } from './transaction-order.js';
 import type { PayInvoiceInput, UndoPaymentParams } from './transactions.schema.js';
 
@@ -42,7 +42,7 @@ export const PAYMENT_DATE_IN_FUTURE = 'A data do pagamento não pode ser futura.
 
 /** A payment moves money when it is recorded, so it cannot be dated after today. */
 function assertNotFuture(date: Date | undefined): void {
-  if (date && dayString(date) > dayString(utcToday())) throw new BadRequestError(PAYMENT_DATE_IN_FUTURE);
+  if (date && dayString(date) > dayString(saoPauloTodayDate())) throw new BadRequestError(PAYMENT_DATE_IN_FUTURE);
 }
 
 /** 'YYYY-MM' of an invoice ordinal (the inverse of invoiceOrdinal). */
@@ -453,7 +453,7 @@ export async function calculateCreditCardInvoice(
     householdId,
     account,
     invoice: { year, monthNum },
-    today: options?.today ?? utcToday(),
+    today: options?.today ?? saoPauloTodayDate(),
     allocationCache: options?.allocationCache,
   });
   const { window, previousBalance, currentPeriodTransactions, currentNetExpenses, payments } = amounts;
@@ -508,9 +508,9 @@ export async function calculateCreditCardInvoice(
   const isPaid = (currentPaymentsTotal > 0 || amounts.allocatedCents > 0) && amounts.remainingCents <= 1;
 
   // Statement view: dates, state and what the recurrences are still expected to add before closing.
-  // `today` is the UTC date-only value (the recurrence cron uses the server's local date, which can differ by a day
-  // late in the evening). A future invoice's debt does not include the forecast of the invoices before it.
-  const todayDay = dayString(options?.today ?? utcToday());
+  // `today` is the Sao Paulo day as a date-only value (from 21:00 to midnight there the UTC day is already the next one).
+  // A future invoice's debt does not include the forecast of the invoices before it.
+  const todayDay = dayString(options?.today ?? saoPauloTodayDate());
   const dates = invoiceDates(window, account.dueDay);
   const statementTotalCents = toCents(currentNetExpenses);
   const statementOrigin = statementOriginAmounts(currentPeriodTransactions);
@@ -641,7 +641,7 @@ export async function payCreditCardInvoice(input: PayInvoiceInput, options: PayI
       householdId,
       account: creditCard,
       invoice: { year: invoiceYear, monthNum: invoiceMonthNum },
-      today: utcToday(),
+      today: saoPauloTodayDate(),
     });
     const invoiceWindow = amounts.window;
     const invoiceMonthStart = invoiceWindow.start;
@@ -963,7 +963,7 @@ export async function updateInvoicePayment(
     if (link) {
       const [year, monthNum] = link.month.split('-').map(Number);
       const freshCard = (await tx.account.findUnique({ where: { id: cardId } }))!; // balance after the moves above
-      const amounts = await loadInvoiceAmounts(tx, { householdId, account: freshCard, invoice: { year, monthNum }, today: utcToday() });
+      const amounts = await loadInvoiceAmounts(tx, { householdId, account: freshCard, invoice: { year, monthNum }, today: saoPauloTodayDate() });
       if ((amounts.paidCents > 0 || amounts.allocatedCents > 0) && amounts.remainingCents === 0) {
         await settlePendingPurchases(tx, cardId, householdId, amounts.currentPeriodTransactions);
       }

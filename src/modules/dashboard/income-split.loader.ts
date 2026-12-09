@@ -6,7 +6,7 @@ import { loadTheirShares } from '../people/own-share.js';
 import { loadGroupMap } from '../category-groups/category-groups.service.js';
 import { expectedIncomeByMonth } from '../transactions/credit-card-commitment.js';
 import { dayString } from '../recurring-transactions/recurring-dates.js';
-import { utcToday } from '../transactions/transactions.service.js';
+import { saoPauloTodayDate } from '../../shared/utils/sao-paulo-today.js';
 import { recurrenceEvents } from './cash-flow.loader.js';
 import { buildIncomeSplit, ownCentsByCategory, type IncomeSplit } from './income-split.js';
 
@@ -72,7 +72,7 @@ async function committedByCategory(householdId: string, month: string, today: st
  */
 export async function loadIncomeSplit(params: { householdId: string; month: string; today?: Date }): Promise<IncomeSplit> {
   const { householdId, month } = params;
-  const today = dayString(params.today ?? utcToday());
+  const today = dayString(params.today ?? saoPauloTodayDate());
   const [map, income, realized, committed] = await Promise.all([
     loadGroupMap(householdId),
     expectedIncomeByMonth(householdId, [month]),

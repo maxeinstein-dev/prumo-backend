@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '../../shared/db/prisma.js';
 import { BadRequestError, NotFoundError } from '../../shared/errors/index.js';
 import { AccountType } from '../../shared/enums/index.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
 /**
  * Market value of an investment account on a day, informed by the user (the statement figure). It is a record of its
@@ -10,7 +11,7 @@ import { AccountType } from '../../shared/enums/index.js';
  * reads the latest value up to the end of a month (see dashboard/net-worth.ts). One value per account and day.
  */
 
-const todayUtcDay = (): string => new Date().toISOString().slice(0, 10);
+const todayUtcDay = (): string => saoPauloToday();
 
 export const valuationBodySchema = z.object({
   date: z

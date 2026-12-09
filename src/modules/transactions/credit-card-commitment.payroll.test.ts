@@ -8,7 +8,7 @@ const db = vi.hoisted(() => ({
 }));
 
 vi.mock('../../shared/db/prisma.js', () => ({ prisma: db }));
-vi.mock('./transactions.service.js', () => ({ calculateCreditCardInvoice: vi.fn(), utcToday: () => new Date(Date.UTC(2026, 10, 10)) }));
+vi.mock('./transactions.service.js', () => ({ calculateCreditCardInvoice: vi.fn() }));
 
 import { computeMonthlyPayroll } from '../payroll/payroll-calc.js';
 import { computeThirteenth } from '../payroll/payroll-thirteenth.js';

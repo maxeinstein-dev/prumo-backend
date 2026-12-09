@@ -9,7 +9,7 @@ const db = vi.hoisted(() => ({
 }));
 
 vi.mock('../../shared/db/prisma.js', () => ({ prisma: db }));
-vi.mock('./transactions.service.js', () => ({ calculateCreditCardInvoice: vi.fn(), utcToday: () => new Date(Date.UTC(2026, 10, 10)) }));
+vi.mock('./transactions.service.js', () => ({ calculateCreditCardInvoice: vi.fn() }));
 
 import { expectedIncomeByMonth, getCreditCardCommitment } from './credit-card-commitment.js';
 

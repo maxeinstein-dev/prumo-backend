@@ -24,7 +24,7 @@ export interface LinkedRecurring {
 type Db = Pick<Prisma.TransactionClient, 'transaction'>;
 
 /** A month already holds an occurrence of the recurrence: one dated in it, or one that refers to it by competence month. */
-async function monthOccupied(db: Db, householdId: string, recurringId: string, due: string, referenceMonth: string): Promise<boolean> {
+export async function monthOccupied(db: Db, householdId: string, recurringId: string, due: string, referenceMonth: string): Promise<boolean> {
   const { start, end } = monthBoundsUtc(due);
   const found = await db.transaction.findFirst({
     where: { householdId, recurringTransactionId: recurringId, OR: [{ date: { gte: start, lt: end } }, { competenceMonth: referenceMonth }] },

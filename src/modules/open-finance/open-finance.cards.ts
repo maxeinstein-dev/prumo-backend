@@ -13,6 +13,7 @@ import { blockedText } from './open-finance.analyze.js';
 import { compareInstallments, invoiceMonthOf, invoiceRange, type InstallmentCheck } from './open-finance.installments.js';
 import { PluggyError, type PluggyBill, type PluggyClient } from './pluggy.client.js';
 import type { AppLocale } from '../../shared/i18n/locale.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
 /**
  * Installments are checked from the last closed invoice to 11 after the open one (Pluggy lists up to ~400 days ahead).
@@ -129,7 +130,7 @@ export async function checkCards(input: {
   /** Language of the account asking, for the "blocked" text; Portuguese when absent (the daily job). */
   locale?: AppLocale;
 }): Promise<CardCheck[]> {
-  const today = input.today ?? new Date().toISOString().slice(0, 10);
+  const today = input.today ?? saoPauloToday();
   const links = (
     await input.db.openFinanceLink.findMany({
       where: { householdId: input.householdId, pluggyAccountId: { not: null }, accountId: { not: null } },

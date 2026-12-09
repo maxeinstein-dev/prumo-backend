@@ -14,7 +14,6 @@ const invoice = vi.hoisted(() => ({ calculate: vi.fn() }));
 vi.mock('../../shared/db/prisma.js', () => ({ prisma: db }));
 vi.mock('../transactions/transactions.service.js', () => ({
   calculateCreditCardInvoice: invoice.calculate,
-  utcToday: () => new Date(Date.UTC(2026, 10, 10)),
 }));
 
 import { loadCashFlow, settleInvoices, type InvoiceSnapshot } from './cash-flow.loader.js';

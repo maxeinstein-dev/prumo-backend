@@ -1,6 +1,7 @@
 import { effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
 import { buildIncome, type IncomePeriod, type IncomePosition, type PortfolioIncome } from './portfolio-income.js';
 import { readPortfolioRows, type PortfolioScope } from './portfolio.loader.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
 /**
  * Database side of the income month by month (carteira L13). Reads the same rows as the portfolio (readPortfolioRows):
@@ -8,7 +9,7 @@ import { readPortfolioRows, type PortfolioScope } from './portfolio.loader.js';
  * bars add up to "Proventos em 12 meses" of the portfolio. Reads only; income needs no quote.
  */
 
-const todayDay = (): string => new Date().toISOString().slice(0, 10);
+const todayDay = (): string => saoPauloToday();
 
 export async function loadPortfolioIncome(
   opts: PortfolioScope & { assetClass?: AssetClass; period: IncomePeriod; today?: string },

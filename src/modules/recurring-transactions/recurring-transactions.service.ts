@@ -24,6 +24,7 @@ import type {
   ExecuteRecurringTransactionInput,
 } from './recurring-transactions.schema.js';
 import { linkedBenefitOf } from './recurring-linked-benefit.js';
+import { loadSkippedDates } from './recurring-skips.js';
 
 /**
  * Calculate next run date based on frequency
@@ -253,7 +254,8 @@ export async function createRecurringTransaction(
 /** A recurrence with its default split (P19). */
 async function withDefaultShares<T extends { id: string }>(householdId: string, recurring: T) {
   const shares = await loadDefaultShares(prisma, householdId, [recurring.id]);
-  return { ...recurring, defaultShares: shares.get(recurring.id) ?? [] };
+  const skipped = await loadSkippedDates(prisma, householdId, [recurring.id]);
+  return { ...recurring, defaultShares: shares.get(recurring.id) ?? [], skippedDates: skipped.get(recurring.id) ?? [] };
 }
 
 /**
@@ -328,6 +330,8 @@ export async function listRecurringTransactions(
   const forecasts = recurring.map((r) => batch.expected(r, referenceMonthOf(r.nextRunAt, r.competenceOffsetMonths)));
   const today = localTodayString();
   const defaultShares = await loadDefaultShares(prisma, householdId as string, recurring.map((r) => r.id));
+  // P34 L3: the occurrences the user skipped ("Pular este mês"), newest first
+  const skipped = await loadSkippedDates(prisma, householdId as string, recurring.map((r) => r.id));
   // Convert Prisma.Decimal to number for JSON serialization
   return recurring.map((r, i) => {
     // The discount of the next occurrence while it can still be had (absent otherwise): `amount` stays the full amount
@@ -340,6 +344,7 @@ export async function listRecurringTransactions(
       lastOccurrenceDate: last.get(r.id) ?? null,
       forecast: forecasts[i],
       defaultShares: defaultShares.get(r.id) ?? [],
+      skippedDates: skipped.get(r.id) ?? [],
       ...(earlyDiscount && { earlyDiscount }),
     };
   });

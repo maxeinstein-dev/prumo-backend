@@ -10,6 +10,7 @@ import {
   suggestionKey,
   type SectorSuggestionView,
 } from './sector-suggestions.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
 /**
  * Carteira L17b/L17c: keeps the table sector_suggestions filled from public data (sector-suggestions.ts says how each
@@ -147,7 +148,7 @@ async function replaceKind(db: Db, kind: Kind, table: Record<string, string>): P
 export async function refreshSectorSuggestions(opts: { fetch?: typeof fetch; db?: Db; today?: () => string; onInformeMensal?: OnInformeMensal } = {}): Promise<RefreshResult> {
   const fetchFn = (opts.fetch ?? fetch) as unknown as FetchLike;
   const db = opts.db ?? prisma;
-  const today = (opts.today ?? (() => new Date().toISOString().slice(0, 10)))();
+  const today = (opts.today ?? (() => saoPauloToday()))();
   const fiiWarnings: string[] = [];
   const stockWarnings: string[] = [];
   const result: RefreshResult = { ok: false, fii: 0, stocks: 0, sources: { fii: null, stocks: null }, fallback: false, warnings: [] };

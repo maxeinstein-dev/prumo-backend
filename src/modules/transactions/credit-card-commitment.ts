@@ -6,7 +6,8 @@ import { benefitPaidInMonth, extraPayrollEvents, salaryPaidInMonth } from '../pa
 import { requirePerson } from '../payroll/payroll.service.js';
 import { loadPayrollLinks } from '../payroll/payroll.links.js';
 import { fromCents, toCents, type InvoiceState } from './credit-card-invoice-forecast.js';
-import { calculateCreditCardInvoice, utcToday } from './transactions.service.js';
+import { calculateCreditCardInvoice } from './transactions.service.js';
+import { saoPauloTodayDate } from '../../shared/utils/sao-paulo-today.js';
 
 /** What one invoice is expected to cost, and how it compares with the income expected for its month. */
 export interface CommitmentMonth {
@@ -338,7 +339,7 @@ export function buildCardDebt(invoices: ReadonlyArray<Pick<CommitmentInput, 'mon
  * only what is owed up to today (cardDebtAt). Read-only: it reuses the invoice calculation, month by month.
  */
 export async function getCardDebt(accountId: string, householdId: string, options: { today?: Date } = {}): Promise<CardDebt> {
-  const today = options.today ?? utcToday();
+  const today = options.today ?? saoPauloTodayDate();
   const current = dayString(today).slice(0, 7);
   const invoices = await unpaidInstallmentInvoices(accountId, householdId, current, invoiceReader(accountId, householdId, today), addMonthKey(current, 1));
   return buildCardDebt(invoices);
@@ -355,7 +356,7 @@ export async function getCreditCardCommitment(
 ): Promise<CardCommitment> {
   if (options.personId) await requirePerson(householdId, options.personId);
   const count = Math.min(12, Math.max(1, options.months ?? 6));
-  const today = options.today ?? utcToday();
+  const today = options.today ?? saoPauloTodayDate();
   const from = options.from ?? dayString(today).slice(0, 7);
   const keys = Array.from({ length: count }, (_, i) => addMonthKey(from, i));
 

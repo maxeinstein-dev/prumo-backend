@@ -66,14 +66,16 @@ describe('processRecurrences job: failures', () => {
   });
 });
 
-describe('processRecurrences job: today is the UTC day', () => {
-  it('late evening in Sao Paulo (already the next day in UTC) runs the recurrence due on the UTC day', async () => {
+describe('processRecurrences job: today is the Sao Paulo day', () => {
+  it('late evening in Sao Paulo (already the next day in UTC) runs the recurrence due that day, not the one due tomorrow', async () => {
     process.env.TZ = 'America/Sao_Paulo';
     vi.useFakeTimers({ toFake: ['Date'] });
     // 22:30 on 24/11 in Sao Paulo = 01:30 on 25/11 in UTC
     vi.setSystemTime(new Date('2026-11-25T01:30:00Z'));
-    const rec = seedRecurrence({ householdId: HH, accountId: ACC, description: 'Conta Beta', amount: 22.22, nextRunAt: '2026-11-25' });
+    const today = seedRecurrence({ householdId: HH, accountId: ACC, description: 'Conta Beta', amount: 22.22, nextRunAt: '2026-11-24' });
+    const tomorrow = seedRecurrence({ householdId: HH, accountId: ACC, description: 'Conta Gama', amount: 33.33, nextRunAt: '2026-11-25' });
     await processDueRecurringTransactions();
-    expect(rowById('recurringTransaction', rec.id).lastRunDate).toBe('2026-11-25');
+    expect(rowById('recurringTransaction', today.id).lastRunDate).toBe('2026-11-24');
+    expect(rowById('recurringTransaction', tomorrow.id).lastRunDate ?? null).toBeNull();
   });
 });

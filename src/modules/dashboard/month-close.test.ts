@@ -38,8 +38,8 @@ vi.mock('../../shared/db/prisma.js', () => ({
     capturedNotification: { count: vi.fn(async (args: { where?: Record<string, unknown> }) => store.captures.filter((c) => matchesWhere(c as Row, args.where)).length) },
   },
 }));
+vi.mock('../../shared/utils/sao-paulo-today.js', () => ({ saoPauloTodayDate: () => new Date(Date.UTC(2026, 10, 12)) }));
 vi.mock('../transactions/transactions.service.js', () => ({
-  utcToday: () => new Date(Date.UTC(2026, 10, 12)),
   calculateCreditCardInvoice: vi.fn(async (accountId: string) => ({ data: { ...store.invoices[accountId] } })),
 }));
 vi.mock('../transactions/card-ofx-review.service.js', () => ({

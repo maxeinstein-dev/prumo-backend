@@ -3,6 +3,7 @@ import type { QuoteRow, RateRow } from './investments.value.js';
 import { buildBenchmarks, type Benchmarks } from './portfolio-benchmarks.js';
 import { evolutionInputs } from './portfolio-evolution.loader.js';
 import type { PortfolioScope } from './portfolio.loader.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
 /**
  * Database side of the comparison with the indexes (carteira L14). The positions and their values come from the
@@ -20,7 +21,7 @@ const dayOf = (d: Date): string => d.toISOString().slice(0, 10);
 const asDate = (day: string): Date => new Date(`${day}T00:00:00.000Z`);
 
 export async function loadPortfolioBenchmarks(opts: PortfolioScope & { today?: string }): Promise<Benchmarks & { asOf: string }> {
-  const today = opts.today ?? new Date().toISOString().slice(0, 10);
+  const today = opts.today ?? saoPauloToday();
   const { positions, valueAt, classOf } = await evolutionInputs({ ...opts, today });
   let cdi: RateRow[] = [];
   let ibov: QuoteRow[] = [];

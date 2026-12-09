@@ -2,6 +2,7 @@ import { effectiveAssetClass, type AssetClass } from './investments.asset-class.
 import { loadMarketHistory, valuePosition } from './investments.valuation.js';
 import { buildEvolution, type Evolution, type EvolutionPeriod, type EvolutionPosition, type ValueAt } from './portfolio-evolution.js';
 import { readPortfolioRows, type PortfolioScope, type PositionRow } from './portfolio.loader.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
 /**
  * Database side of the evolution (carteira L3). Reads the same rows as the portfolio (readPortfolioRows) and values each
@@ -9,7 +10,7 @@ import { readPortfolioRows, type PortfolioScope, type PositionRow } from './port
  * today. Reads only.
  */
 
-const todayDay = (): string => new Date().toISOString().slice(0, 10);
+const todayDay = (): string => saoPauloToday();
 const dayOf = (d: Date): string => d.toISOString().slice(0, 10);
 
 /**
