@@ -12,8 +12,8 @@ import { addMonths, monthOfDate } from '../../shared/utils/competence.js';
 import { addMonthsClamped, anchorDayOf, dayString, localDate, monthBoundsUtc } from './recurring-dates.js';
 import { normalizeDescription } from './detect.js';
 import { recurrenceNameKeys } from './recurring-aliases.js';
-import { adoptWindowStart, matchAdoptable } from './recurring-adopt-match.js';
-import { loadAdoptCandidates, loadForeignNames, loadOtherAccountIds, loadRejectedIds } from './recurring-equivalent.js';
+import { adoptWindowStart, followsLastAmount, matchAdoptable } from './recurring-adopt-match.js';
+import { hasPendingBefore, loadAdoptCandidates, loadForeignNames, loadOtherAccountIds, loadRejectedIds } from './recurring-equivalent.js';
 import { linkRowToOccurrence } from './recurring-link-row.js';
 import { FOLLOW_LOOKAHEAD_DAYS, followLastAmountInTx, plusDays } from './recurring-follow.js';
 import { applyDefaultSharesInTx, assertDefaultSharesUsable, loadDefaultShares, replaceDefaultSharesInTx } from './recurring-default-shares.js';
@@ -718,6 +718,9 @@ export async function executeRecurringTransaction(
             otherAccountIds: otherAccounts.get(recurring.accountId),
             rejectedIds: rejected.get(recurring.id),
             referenceMonth: reference,
+            followsLastAmount: followsLastAmount(recurring),
+            // The early part of the month is open only while no occurrence of the month before waits unpaid
+            ownMonthStart: rows.length > 0 && !(await hasPendingBefore(tx, householdId, recurring.id, dueDay)),
           },
         );
         for (const { id: candidateId } of ranked) {
@@ -729,6 +732,7 @@ export async function executeRecurringTransaction(
             due: dueDay,
             reference,
             plannedAmount: fullAmount,
+            advance: { from: dayString(transactionDate), to: dayString(calculateNextRunDate(transactionDate, recurring.frequency, anchorDay)) },
           });
           if (!linked) continue;
           const adopted = await tx.transaction.findFirst({

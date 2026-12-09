@@ -178,3 +178,36 @@ describe('matchAdoptable: pairs the user undid and the month the row is marked f
     expect(matchAdoptable([entry({ competenceMonth: '2026-11' })], voucher)).toEqual([]);
   });
 });
+
+describe('matchAdoptable: a recurrence that follows the last value, and a payment early in the month', () => {
+  const light = { names: recurrenceNameKeys('Conta de Luz', []), expectedAmounts: [180], dueDay: '2026-12-15', foreignNames: new Set<string>(), accountId: 'checking' };
+  const entry = (amount: number, date = '2026-12-14') => ({ id: 'row', description: 'Conta de Luz', amount, date, accountId: 'checking' });
+
+  it('a fixed amount keeps the band of 50% to 150%', () => {
+    expect(matchAdoptable([entry(290)], light)).toEqual([]); // 161%
+  });
+
+  it('a recurrence that follows the last value takes the same name from 30% to 300% of the forecast (a bill of 290 against 180)', () => {
+    const variable = { ...light, followsLastAmount: true };
+    expect(matchAdoptable([entry(290)], variable)).toHaveLength(1);
+    expect(matchAdoptable([entry(54)], variable)).toHaveLength(1); // exactly 30%
+    expect(matchAdoptable([entry(540)], variable)).toHaveLength(1); // exactly 300%
+    expect(matchAdoptable([entry(53)], variable)).toEqual([]);
+    expect(matchAdoptable([entry(541)], variable)).toEqual([]);
+  });
+
+  it('with the month start allowed, the own account takes the same name from the first of the due month (paid on the 1st, due on the 10th)', () => {
+    const condo = { names: recurrenceNameKeys('Condominio', []), expectedAmounts: [600], dueDay: '2026-12-10', foreignNames: new Set<string>(), accountId: 'checking' };
+    const early = { id: 'row', description: 'Condominio', amount: 600, date: '2026-12-01', accountId: 'checking' };
+    expect(matchAdoptable([early], condo)).toEqual([]); // strict window: 9 days before
+    expect(matchAdoptable([early], { ...condo, ownMonthStart: true })).toHaveLength(1);
+    expect(matchAdoptable([{ ...early, date: '2026-11-30' }], { ...condo, ownMonthStart: true })).toEqual([]); // the month before, more than 7 days away
+  });
+
+  it('the month start never reaches before the month nor past the day window after, and never helps another account or a similar name', () => {
+    const condo = { names: recurrenceNameKeys('Condominio', []), expectedAmounts: [600], dueDay: '2026-12-10', foreignNames: new Set<string>(), accountId: 'checking', ownMonthStart: true, otherAccountIds: new Set(['card']) };
+    expect(matchAdoptable([{ id: 'a', description: 'Condominio', amount: 600, date: '2026-11-20', accountId: 'checking' }], condo)).toEqual([]);
+    expect(matchAdoptable([{ id: 'b', description: 'Condominio', amount: 600, date: '2026-12-14', accountId: 'checking' }], condo)).toEqual([]);
+    expect(matchAdoptable([{ id: 'c', description: 'Condominio', amount: 600, date: '2026-12-01', accountId: 'card' }], condo)).toEqual([]);
+  });
+});

@@ -24,6 +24,8 @@ export async function linkRowToOccurrence(
     /** 'YYYY-MM' the occurrence refers to. */
     reference: string;
     plannedAmount: number;
+    /** The caller also moves the recurrence on from `from` to `to` ('YYYY-MM-DD'): remembered so the undo can put it back. */
+    advance?: { from: string; to: string };
   },
 ): Promise<boolean> {
   const { householdId, recurringId, entry, due, reference } = params;
@@ -37,10 +39,11 @@ export async function linkRowToOccurrence(
     },
   });
   if (updated.count !== 1) return false;
+  const advanced = { advancedFrom: params.advance ? new Date(`${params.advance.from}T00:00:00.000Z`) : null, advancedTo: params.advance ? new Date(`${params.advance.to}T00:00:00.000Z`) : null };
   await tx.recurringLinkMark.upsert({
     where: { recurringTransactionId_transactionId: { recurringTransactionId: recurringId, transactionId: entry.id } },
-    create: { householdId, recurringTransactionId: recurringId, transactionId: entry.id, competenceFilled: fillCompetence },
-    update: { competenceFilled: fillCompetence, rejected: false },
+    create: { householdId, recurringTransactionId: recurringId, transactionId: entry.id, competenceFilled: fillCompetence, ...advanced },
+    update: { competenceFilled: fillCompetence, rejected: false, ...advanced },
   });
   const row = await tx.transaction.findFirst({ where: { id: entry.id, householdId } });
   if (row) await applyDefaultSharesInTx(tx, householdId, recurringId, row);

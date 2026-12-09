@@ -69,7 +69,7 @@ describe.skipIf(!adminUrl)('P34 review findings, on a real database', () => {
   }
   type World = Awaited<ReturnType<typeof world>>;
 
-  async function recurrence(w: World, input: { description: string; amount: number; start: string; next: string; accountId?: string }) {
+  async function recurrence(w: World, input: { description: string; amount: number; start: string; next: string; accountId?: string; extra?: Record<string, unknown> }) {
     return prisma.recurringTransaction.create({
       data: {
         householdId: w.householdId,
@@ -80,6 +80,7 @@ describe.skipIf(!adminUrl)('P34 review findings, on a real database', () => {
         frequency: 'MONTHLY',
         startDate: utc(input.start),
         nextRunAt: utc(input.next),
+        ...(input.extra as object),
       },
     });
   }
@@ -298,5 +299,70 @@ describe.skipIf(!adminUrl)('P34 review findings, on a real database', () => {
       recurring.executeRecurringTransaction(rent.id, w.householdId, { date: dates.localDate('2026-12-08'), expectedNextRunAt: utc('2026-12-08') } as never),
     ).rejects.toMatchObject({ statusCode: 409 });
     expect(await prisma.transaction.count({ where: { householdId: w.householdId } })).toBe(0);
+  });
+
+  // ---- second review: regressions against main ----------------------------------------------------------------
+  it('E. a variable bill (follows the last value) typed at 290 against a forecast of 180 is the occurrence: linked, and the job of the 15th creates no other', async () => {
+    const w = await world();
+    const light = await recurrence(w, { description: 'Conta de Luz', amount: 180, start: '2026-11-15', next: '2026-12-15', extra: { followLastAmount: true } });
+    const created = await typeIn(w, 'Conta de Luz', 290, '2026-12-14');
+    expect(created.linkedRecurring?.id).toBe(light.id);
+    expect(await events(w, '2026-12-14', '2026-12-31')).toEqual([]);
+    const result = await recurring.executeRecurringTransaction(light.id, w.householdId, { date: dates.localDate('2026-12-15') });
+    expect(result.skipped).toBe(true);
+    expect(await prisma.transaction.count({ where: { householdId: w.householdId } })).toBe(1);
+  });
+
+  it('E. a fixed bill keeps the band: 290 against a fixed 180 is not the occurrence', async () => {
+    const w = await world();
+    const light = await recurrence(w, { description: 'Conta de Luz', amount: 180, start: '2026-11-15', next: '2026-12-15' });
+    expect((await typeIn(w, 'Conta de Luz', 290, '2026-12-14')).linkedRecurring).toBeNull();
+    expect((await recurring.executeRecurringTransaction(light.id, w.householdId, { date: dates.localDate('2026-12-15') })).skipped).toBe(false);
+  });
+
+  it('F. a bill due on the 10th and paid on the 1st is the occurrence: linked on creation, covered in the forecast, adopted by the job', async () => {
+    const w = await world();
+    const condo = await recurrence(w, { description: 'Condominio', amount: 600, start: '2026-11-10', next: '2026-12-10' });
+    const created = await typeIn(w, 'Condominio', 600, '2026-12-01');
+    expect(created.linkedRecurring?.id).toBe(condo.id);
+    expect(await events(w, '2026-12-01', '2026-12-31')).toEqual([]);
+    expect((await recurring.executeRecurringTransaction(condo.id, w.householdId, { date: dates.localDate('2026-12-10') })).skipped).toBe(true);
+    expect(await prisma.transaction.count({ where: { householdId: w.householdId } })).toBe(1);
+
+    // The same row without the link (imported): covered in the forecast and adopted by the job
+    const w2 = await world();
+    const condo2 = await recurrence(w2, { description: 'Condominio', amount: 600, start: '2026-11-10', next: '2026-12-10' });
+    await row(w2, { description: 'Condominio', amount: 600, date: '2026-12-01', paid: true });
+    expect(await events(w2, '2026-12-01', '2026-12-31')).toEqual([]);
+    expect((await recurring.executeRecurringTransaction(condo2.id, w2.householdId, { date: dates.localDate('2026-12-10') })).skipped).toBe(true);
+  });
+
+  it('F. the early month start does not reopen the late payment: with an occurrence of the month before still unpaid, the payment of the 1st is not linked to the 10th', async () => {
+    const w = await world();
+    const condo = await recurrence(w, { description: 'Condominio', amount: 600, start: '2026-10-10', next: '2026-12-10' });
+    await row(w, { description: 'Condominio', amount: 600, date: '2026-11-10', paid: false, extra: { recurringTransactionId: condo.id } });
+    expect((await typeIn(w, 'Condominio', 600, '2026-12-01')).linkedRecurring).toBeNull();
+    expect(await events(w, '2026-12-01', '2026-12-31')).toEqual(['2026-12-10 Condominio']);
+    // and the job of the 10th does not take it either
+    expect((await recurring.executeRecurringTransaction(condo.id, w.householdId, { date: dates.localDate('2026-12-10') })).skipped).toBe(false);
+  });
+
+  it('undo after the job adopted the entry puts nextRunAt back; once the recurrence moved on again it leaves the date alone', async () => {
+    const w = await world();
+    const rent = await recurrence(w, { description: 'Aluguel', amount: 1500, start: '2026-11-08', next: '2026-12-08' });
+    const typed = await row(w, { description: 'Aluguel', amount: 1500, date: '2026-12-07', paid: true });
+    expect((await recurring.executeRecurringTransaction(rent.id, w.householdId, { date: dates.localDate('2026-12-08') })).skipped).toBe(true);
+    const day = async () => (await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: rent.id } })).nextRunAt.toISOString().slice(0, 10);
+    expect(await day()).toBe('2027-01-08');
+    await unlink.unlinkOccurrence(rent.id, w.householdId, { transactionId: typed.id });
+    expect(await day()).toBe('2026-12-08');
+
+    const w2 = await world();
+    const rent2 = await recurrence(w2, { description: 'Aluguel', amount: 1500, start: '2026-11-08', next: '2026-12-08' });
+    const typed2 = await row(w2, { description: 'Aluguel', amount: 1500, date: '2026-12-07', paid: true });
+    await recurring.executeRecurringTransaction(rent2.id, w2.householdId, { date: dates.localDate('2026-12-08') });
+    await prisma.recurringTransaction.update({ where: { id: rent2.id }, data: { nextRunAt: utc('2027-02-08') } });
+    await unlink.unlinkOccurrence(rent2.id, w2.householdId, { transactionId: typed2.id });
+    expect((await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: rent2.id } })).nextRunAt.toISOString().slice(0, 10)).toBe('2027-02-08');
   });
 });

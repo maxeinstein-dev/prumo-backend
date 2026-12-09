@@ -8,12 +8,14 @@ import { normalizeDescription } from './detect.js';
  *
  * Every candidate must, whatever its tier:
  *  - be dated from ADOPT_DAYS_BEFORE before to ADOPT_DAYS_AFTER after the due day (a late payment is not the next month's);
+ *    the own account's same name may also come from the first of the due month (`ownMonthStart`, a bill due on the 10th paid on the 1st);
  *  - not be marked for another month than the occurrence's (its competenceMonth is the due month or the reference month, or empty);
  *  - not be a pair the user undid (`rejectedIds`).
  * Two tiers:
  *  1. Same name: the normalized description equals the recurrence name or one of its aliases, with the amount between
  *     AMOUNT_BAND_MIN and AMOUNT_BAND_MAX of an expected amount (the same name with a very different value is another
- *     charge: a market of 35 is not the market of 800). The same band serves the job, the forecasts and the manual entry,
+ *     charge: a market of 35 is not the market of 800); a recurrence that follows the last value (a variable bill) takes
+ *     VARIABLE_BAND_MIN..MAX instead, since its forecast is only an estimate. The same band serves the job, the forecasts and the manual entry,
  *     so the job never adopts what the forecast shows as still to come.
  *  2. Similar name: one compact name (no spaces) contains the other, the shorter with at least SIMILAR_MIN_LENGTH
  *     characters; the amount within AMOUNT_TOLERANCE of an expected amount. Never a row whose name is exactly the name of
@@ -34,6 +36,15 @@ export const AMOUNT_TOLERANCE = 0.1;
 export const SIMILAR_MIN_LENGTH = 6;
 export const AMOUNT_BAND_MIN = 0.5;
 export const AMOUNT_BAND_MAX = 1.5;
+/** A recurrence that follows the last value (a variable bill: light, water) has no fixed amount to compare with: a wider band. */
+export const VARIABLE_BAND_MIN = 0.3;
+export const VARIABLE_BAND_MAX = 3;
+
+/** The recurrence follows the last confirmed value (the last-value flag or the conservative strategy): its forecast is an estimate. */
+export function followsLastAmount(row: { followLastAmount?: boolean | null; forecastStrategy?: string | null }): boolean {
+  const strategy = row.forecastStrategy ?? 'LAST';
+  return (!!row.followLastAmount && strategy === 'LAST') || strategy === 'CONSERVATIVE';
+}
 
 export interface AdoptCandidate {
   id: string;
@@ -72,6 +83,14 @@ export interface AdoptContext {
   rejectedIds?: ReadonlySet<string>;
   /** 'YYYY-MM' the occurrence refers to (the due month plus the recurrence's offset); the due month is always accepted. */
   referenceMonth?: string;
+  /** The forecast is an estimate (followsLastAmount): the same-name band is VARIABLE_BAND_MIN..MAX instead of the fixed one. */
+  followsLastAmount?: boolean;
+  /**
+   * The own account's same name is also taken from the first day of the due month (a bill due on the 10th, paid on the 1st),
+   * not only from ADOPT_DAYS_BEFORE before. The caller sets it only when nothing earlier is still owed (no occurrence of
+   * the month before waiting), else that payment may be the earlier one's.
+   */
+  ownMonthStart?: boolean;
   /** Also return the rows of accounts that may not stand for the recurrence's, flagged `linkable: false`. */
   includeUnlinkable?: boolean;
 }
@@ -118,17 +137,22 @@ export function matchAdoptable(candidates: readonly AdoptCandidate[], ctx: Adopt
     const linkable = !other || (c.accountId != null && ctx.otherAccountIds?.has(c.accountId) === true);
     if (!linkable && !ctx.includeUnlinkable) return;
     const offset = Math.round((toUtc(c.date) - due) / DAY_MS);
-    if (offset < -ADOPT_DAYS_BEFORE || offset > ADOPT_DAYS_AFTER) return;
+    const strictWindow = offset >= -ADOPT_DAYS_BEFORE && offset <= ADOPT_DAYS_AFTER;
+    const monthStartOffset = Math.round((toUtc(`${ctx.dueDay.slice(0, 7)}-01`) - due) / DAY_MS);
+    const ownWindow = ctx.ownMonthStart ? offset >= Math.min(-ADOPT_DAYS_BEFORE, monthStartOffset) && offset <= ADOPT_DAYS_AFTER : strictWindow;
+    if (!strictWindow && !ownWindow) return;
     const gap = Math.min(...ctx.expectedAmounts.map((e) => Math.abs(c.amount - e)));
     const close = ctx.expectedAmounts.some((e) => Math.abs(c.amount - e) <= Math.max(0.01, e * AMOUNT_TOLERANCE) + 1e-9);
-    const inBand = ctx.expectedAmounts.some((e) => e <= 0 || (c.amount >= e * AMOUNT_BAND_MIN - 1e-9 && c.amount <= e * AMOUNT_BAND_MAX + 1e-9));
+    const [bandMin, bandMax] = ctx.followsLastAmount ? [VARIABLE_BAND_MIN, VARIABLE_BAND_MAX] : [AMOUNT_BAND_MIN, AMOUNT_BAND_MAX];
+    const inBand = ctx.expectedAmounts.some((e) => e <= 0 || (c.amount >= e * bandMin - 1e-9 && c.amount <= e * bandMax + 1e-9));
     if (ctx.names.has(key)) {
-      // On the recurrence's own account the name and the band are enough; on another account the amount must be close too
-      if (other ? !close : !inBand) return;
+      // On the recurrence's own account the name, the band and the (month start) window are enough; on another account the
+      // amount must be close and the strict window must fit
+      if (other ? !close || !strictWindow : !inBand || !ownWindow) return;
       ranked.push({ id: c.id, other, linkable, tier: 0, days: Math.abs(offset), gap, index });
       return;
     }
-    if (ctx.foreignNames.has(key) || !similarName(key, ctx.names)) return;
+    if (!strictWindow || ctx.foreignNames.has(key) || !similarName(key, ctx.names)) return;
     if (!close) return;
     ranked.push({ id: c.id, other, linkable, tier: 1, days: Math.abs(offset), gap, index });
   });

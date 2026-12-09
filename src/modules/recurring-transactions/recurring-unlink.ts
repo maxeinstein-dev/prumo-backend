@@ -36,11 +36,15 @@ export async function unlinkOccurrence(
       },
     });
     if (updated.count !== 1) throw new NotFoundError('Transaction');
+    // The link also moved the recurrence on (the job adopting the entry): put it back, unless it moved again since
+    if (mark?.advancedFrom && mark.advancedTo) {
+      await tx.recurringTransaction.updateMany({ where: { id: recurringId, householdId, nextRunAt: mark.advancedTo }, data: { nextRunAt: mark.advancedFrom } });
+    }
     if (mark) await tx.transactionShare.deleteMany({ where: { transactionId: entry.id, source: RECURRING_SHARE_SOURCE } });
     await tx.recurringLinkMark.upsert({
       where: { recurringTransactionId_transactionId: { recurringTransactionId: recurringId, transactionId: entry.id } },
       create: { householdId, recurringTransactionId: recurringId, transactionId: entry.id, rejected: true },
-      update: { rejected: true, competenceFilled: false },
+      update: { rejected: true, competenceFilled: false, advancedFrom: null, advancedTo: null },
     });
     return { transactionId: entry.id, reverted: mark !== null };
   });

@@ -1,6 +1,7 @@
 -- P34: how an entry became an occurrence of a recurrence, and the pairs the user undid. Additive: one new table, nothing
 -- existing changes. A rejected pair (recurring_transaction_id, transaction_id) is never linked again by the job, the
--- forecasts or the manual entry; competence_filled lets "desfazer" clear the competence month the link filled.
+-- forecasts or the manual entry; competence_filled lets "desfazer" clear the competence month the link filled; advanced_from and
+-- advanced_to let it put the recurrence back when the link also moved it on.
 
 -- CreateTable
 CREATE TABLE "recurring_link_marks" (
@@ -10,6 +11,8 @@ CREATE TABLE "recurring_link_marks" (
     "transaction_id" UUID NOT NULL,
     "competence_filled" BOOLEAN NOT NULL DEFAULT false,
     "rejected" BOOLEAN NOT NULL DEFAULT false,
+    "advanced_from" DATE,
+    "advanced_to" DATE,
     "created_at" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updated_at" TIMESTAMP(3) NOT NULL,
 

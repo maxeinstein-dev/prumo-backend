@@ -2,7 +2,7 @@ import type { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { addMonths } from '../../shared/utils/competence.js';
 import { notInvoicePaymentWhere } from '../transactions/invoice-payment-link.js';
-import { adoptWindowStart, matchAdoptable, type AdoptCandidate } from './recurring-adopt-match.js';
+import { adoptWindowStart, followsLastAmount, matchAdoptable, type AdoptCandidate } from './recurring-adopt-match.js';
 import { recurrenceNameKeys } from './recurring-aliases.js';
 import { addMonthsClamped, anchorDayOf, dayString, daysInMonth, localDate } from './recurring-dates.js';
 import { forecastBatch, localTodayString, referenceMonthOf } from './recurring-forecast.js';
@@ -28,6 +28,9 @@ export interface EquivalentSubject {
     amount: { toNumber(): number } | number;
     /** Months between the occurrence date and the month it refers to (null: the same month). */
     competenceOffsetMonths?: number | null;
+    /** The forecast follows the last value (a variable bill): the same-name amount band is wider. */
+    followLastAmount?: boolean | null;
+    forecastStrategy?: string | null;
   };
   isIncome: boolean;
   /** Occurrence dates ('YYYY-MM-DD') still to be covered: the months not yet holding a linked occurrence. */
@@ -108,6 +111,21 @@ export async function loadOtherAccountIds(db: Pick<Prisma.TransactionClient, 'ac
   return map;
 }
 
+/**
+ * An occurrence of the recurrence dated in the two months before `due`'s month is still unpaid: it is owed before this one,
+ * so a payment near this one is more likely a late payment of that one. Then the payment is never taken from the early part
+ * of the month (matchAdoptable `ownMonthStart`), nor linked to the next occurrence.
+ */
+export async function hasPendingBefore(db: Pick<Prisma.TransactionClient, 'transaction'>, householdId: string, recurringId: string, due: string): Promise<boolean> {
+  const monthStart = new Date(`${due.slice(0, 7)}-01T00:00:00.000Z`);
+  const from = new Date(`${addMonths(due.slice(0, 7), -2)}-01T00:00:00.000Z`);
+  const found = await db.transaction.findFirst({
+    where: { householdId, recurringTransactionId: recurringId, paid: false, date: { gte: from, lt: monthStart } },
+    select: { id: true },
+  });
+  return found !== null;
+}
+
 /** Ids of the entries the user undid, per recurrence ("desfazer": that pair is never linked again). */
 export async function loadRejectedIds(db: Pick<Prisma.TransactionClient, 'recurringLinkMark'>, householdId: string, recurringIds?: readonly string[]): Promise<Map<string, Set<string>>> {
   const rows = await db.recurringLinkMark.findMany({
@@ -156,6 +174,9 @@ export async function findEquivalents(
     const foreignNames = new Set<string>();
     for (const other of others) if (other.id !== subject.row.id) for (const key of other.keys) if (!names.has(key)) foreignNames.add(key);
     const type = subject.isIncome ? 'INCOME' : 'EXPENSE';
+    const firstDue = subject.dueDays.reduce((a, b) => (a < b ? a : b));
+    // The early part of the month is only open to the earliest occurrence still owed, and only while no occurrence of the month before waits unpaid
+    const earlierOwed = await hasPendingBefore(db, params.householdId, subject.row.id, firstDue);
     for (const dueDay of subject.dueDays) {
       const start = adoptWindowStart(dueDay);
       const end = lastDayOfMonth(dueDay);
@@ -171,6 +192,8 @@ export async function findEquivalents(
         otherAccountIds: otherAccounts.get(subject.row.accountId),
         rejectedIds: rejected.get(subject.row.id),
         referenceMonth,
+        followsLastAmount: followsLastAmount(subject.row),
+        ownMonthStart: dueDay === firstDue && !earlierOwed,
         includeUnlinkable: params.includeUnlinkable,
       });
       if (!best) continue;

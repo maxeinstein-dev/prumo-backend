@@ -765,6 +765,9 @@ model RecurringLinkMark {
   transactionId          String   @map("transaction_id") @db.Uuid
   competenceFilled       Boolean  @default(false) @map("competence_filled")
   rejected               Boolean  @default(false)
+  // When the link also moved the recurrence on (the job adopting it, "Já paguei"): where it stood and where it went, so the undo can put it back
+  advancedFrom           DateTime? @map("advanced_from") @db.Date
+  advancedTo             DateTime? @map("advanced_to") @db.Date
   createdAt              DateTime @default(now()) @map("created_at")
   updatedAt              DateTime @updatedAt @map("updated_at")
 

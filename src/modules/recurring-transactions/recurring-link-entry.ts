@@ -2,10 +2,10 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { addMonths } from '../../shared/utils/competence.js';
 import { isInvoicePayment } from '../transactions/invoice-payment-link.js';
-import { adoptWindowStart, matchAdoptable } from './recurring-adopt-match.js';
+import { adoptWindowStart, followsLastAmount, matchAdoptable } from './recurring-adopt-match.js';
 import { recurrenceNameKeys } from './recurring-aliases.js';
 import { addMonthsClamped, anchorDayOf, dayString, localDate, monthBoundsUtc } from './recurring-dates.js';
-import { lastDayOfMonth, loadForeignNames, loadOtherAccountIds, loadRejectedIds } from './recurring-equivalent.js';
+import { hasPendingBefore, lastDayOfMonth, loadForeignNames, loadOtherAccountIds, loadRejectedIds } from './recurring-equivalent.js';
 import { linkRowToOccurrence } from './recurring-link-row.js';
 import { forecastBatch, referenceMonthOf } from './recurring-forecast.js';
 
@@ -28,17 +28,6 @@ async function monthOccupied(db: Db, householdId: string, recurringId: string, d
   const { start, end } = monthBoundsUtc(due);
   const found = await db.transaction.findFirst({
     where: { householdId, recurringTransactionId: recurringId, OR: [{ date: { gte: start, lt: end } }, { competenceMonth: referenceMonth }] },
-    select: { id: true },
-  });
-  return found !== null;
-}
-
-/** An occurrence of the recurrence dated in the two months before `due`'s month is still unpaid: it is owed before this one. */
-async function pendingBefore(db: Db, householdId: string, recurringId: string, due: string): Promise<boolean> {
-  const monthStart = new Date(`${due.slice(0, 7)}-01T00:00:00.000Z`);
-  const from = new Date(`${addMonths(due.slice(0, 7), -2)}-01T00:00:00.000Z`);
-  const found = await db.transaction.findFirst({
-    where: { householdId, recurringTransactionId: recurringId, paid: false, date: { gte: from, lt: monthStart } },
     select: { id: true },
   });
   return found !== null;
@@ -97,10 +86,13 @@ export async function linkEntryToRecurrence(householdId: string, transactionId: 
         otherAccountIds: otherAccounts.get(rec.accountId),
         rejectedIds: rejected.get(rec.id),
         referenceMonth: reference,
+        followsLastAmount: followsLastAmount(rec),
+        // Safe: the guards below leave the entry unlinked while an earlier occurrence is still owed
+        ownMonthStart: true,
       });
       if (!match) continue;
       if (await monthOccupied(prisma, householdId, rec.id, due, reference)) continue;
-      if (await pendingBefore(prisma, householdId, rec.id, due)) continue; // a generated occurrence of the month before is still unpaid
+      if (await hasPendingBefore(prisma, householdId, rec.id, due)) continue; // a generated occurrence of the month before is still unpaid
       options.push({ rec, due, differentAccount: match.differentAccount, full });
       break; // the earliest free month of this recurrence
     }
