@@ -48,7 +48,7 @@ async function committedByCategory(householdId: string, month: string, today: st
   const accounts = await prisma.account.findMany({ where: { householdId, isActive: true }, select: { id: true } });
   const out = new Map<string | null, number>();
   if (accounts.length === 0) return out;
-  const events = await recurrenceEvents(householdId, accounts.map((a) => a.id), today, lastDayOf(month));
+  const events = await recurrenceEvents(householdId, accounts.map((a) => a.id), today, lastDayOf(month), [], { monthCoverage: true });
   const expense = events.filter((e) => e.amountCents < 0 && e.date.slice(0, 7) === month);
   if (expense.length === 0) return out;
   const recurrences = await prisma.recurringTransaction.findMany({
