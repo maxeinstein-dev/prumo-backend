@@ -12,7 +12,9 @@ import { addMonths, monthOfDate } from '../../shared/utils/competence.js';
 import { addMonthsClamped, anchorDayOf, dayString, localDate, monthBoundsUtc } from './recurring-dates.js';
 import { normalizeDescription } from './detect.js';
 import { recurrenceNameKeys } from './recurring-aliases.js';
-import { adoptWindowStart, rankAdoptable } from './recurring-adopt-match.js';
+import { adoptWindowStart, followsLastAmount, matchAdoptable } from './recurring-adopt-match.js';
+import { hasPendingBefore, loadAdoptCandidates, loadForeignNames, loadOtherAccountIds, loadRejectedIds } from './recurring-equivalent.js';
+import { linkRowToOccurrence } from './recurring-link-row.js';
 import { FOLLOW_LOOKAHEAD_DAYS, followLastAmountInTx, plusDays } from './recurring-follow.js';
 import { applyDefaultSharesInTx, assertDefaultSharesUsable, loadDefaultShares, replaceDefaultSharesInTx } from './recurring-default-shares.js';
 import type {
@@ -541,7 +543,10 @@ export async function deleteRecurringTransaction(
 export async function executeRecurringTransaction(
   recurringId: string,
   householdId: string,
-  input: ExecuteRecurringTransactionInput = {},
+  input: ExecuteRecurringTransactionInput & {
+    /** The `nextRunAt` the caller read (the job). Under the lock the recurrence must still stand on it, else something skipped or paid it meanwhile (409). */
+    expectedNextRunAt?: Date;
+  } = {},
   payNow?: { amount?: number; accountId?: string }
 ) {
   const recurring = await prisma.recurringTransaction.findFirst({
@@ -652,6 +657,16 @@ export async function executeRecurringTransaction(
         return { transaction: sameDay, nextRunAt, skipped: true as boolean };
       }
     }
+    if (!payNow && input.expectedNextRunAt) {
+      // The caller (the job) read nextRunAt before taking the lock: "Pular este mês", "Já paguei" or a payment ahead may have
+      // moved the recurrence since, and creating the occurrence now would charge what was skipped or settled
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`recurring:${recurring.id}`}))`;
+      const current = await tx.recurringTransaction.findFirst({ where: { id: recurringId, householdId }, select: { nextRunAt: true } });
+      if (!current || dayString(current.nextRunAt) !== dayString(input.expectedNextRunAt)) {
+        // Not thrown here: leaving the transaction by an error rolls it back, nothing was written, and the caller answers 409
+        return { moved: true as const };
+      }
+    }
     if (recurring.frequency === 'MONTHLY' && !payNow) {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`recurring:${recurring.id}`}))`;
       const { start, end } = monthBoundsUtc(dayString(transactionDate));
@@ -675,51 +690,55 @@ export async function executeRecurringTransaction(
 
       // The month holds no occurrence of this recurrence, but another path may already have entered the charge without
       // the link (a confirmed notification capture, the card statement, the sheet, or a hand-typed row). Adopt it
-      // instead of creating a duplicate: same household and account, same type, unlinked, dated from a few days before
-      // the due day (even in the previous month) to the end of its month, and the same name or a similar one with a
-      // close amount (rules in recurring-adopt-match.ts). The row is not changed apart from the link and its planned amount (the
-      // forecast of the month; its amount stays what was paid). The link is
-      // conditional (still unlinked): a writer that does not take this lock cannot be adopted twice, and the next
-      // candidate is tried.
+      // instead of creating a duplicate: same household and type, unlinked, a plain bill (not an installment, a refund or
+      // an invoice payment), on the recurrence's account or on a card linked to it (never on the account of someone else
+      // of the household), with the day window and the amount band of recurring-adopt-match.ts, the same ones the
+      // forecasts and the manual entry use, and never a pair the user undid. The row is not changed apart from the link,
+      // its planned amount (the forecast of the month; its amount stays what was paid) and, when it is dated outside the
+      // occurrence's month, its competence month (linkRowToOccurrence). The link is conditional (still unlinked): a writer
+      // that does not take this lock cannot be adopted twice, and the next candidate is tried.
       const names = recurrenceNameKeys(recurring.description, recurring.aliases);
       if (names.size > 0) {
         const dueDay = dayString(transactionDate);
-        const rows = await tx.transaction.findMany({
-          where: {
-            householdId,
-            accountId: recurring.accountId,
-            type: transactionType,
-            recurringTransactionId: null,
-            date: { gte: new Date(`${adoptWindowStart(dueDay)}T00:00:00.000Z`), lt: end },
-          },
-          orderBy: [{ date: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-          select: { id: true, description: true, amount: true, date: true },
-        });
-        const others = rows.length
-          ? await tx.recurringTransaction.findMany({
-              where: { householdId, isActive: true, id: { not: recurring.id } },
-              select: { description: true, aliases: true },
-            })
-          : [];
+        const rows = await loadAdoptCandidates(tx, { householdId, from: adoptWindowStart(dueDay), toInclusive: dueDay, type: transactionType });
+        const others = rows.length ? await loadForeignNames(tx, householdId, recurring.id) : [];
         const foreignNames = new Set<string>();
-        for (const other of others) for (const key of recurrenceNameKeys(other.description, other.aliases)) if (!names.has(key)) foreignNames.add(key);
-        const ranked = rankAdoptable(
-          rows.map((r) => ({ id: r.id, description: r.description, amount: Number(r.amount.toString()), date: dayString(r.date) })),
-          { names, expectedAmounts: [fullAmount, occurrenceAmount], dueDay, foreignNames },
+        for (const other of others) for (const key of other.keys) if (!names.has(key)) foreignNames.add(key);
+        const otherAccounts = rows.length ? await loadOtherAccountIds(tx, householdId) : new Map<string, Set<string>>();
+        const rejected = rows.length ? await loadRejectedIds(tx, householdId, [recurring.id]) : new Map<string, Set<string>>();
+        const reference = referenceMonthOf(transactionDate, recurring.competenceOffsetMonths);
+        const ranked = matchAdoptable(
+          rows.map((r) => ({ id: r.id, description: r.description, amount: Number(r.amount.toString()), date: dayString(r.date), accountId: r.accountId, competenceMonth: r.competenceMonth })),
+          {
+            names,
+            expectedAmounts: [fullAmount, occurrenceAmount],
+            dueDay,
+            foreignNames,
+            accountId: recurring.accountId,
+            otherAccountIds: otherAccounts.get(recurring.accountId),
+            rejectedIds: rejected.get(recurring.id),
+            referenceMonth: reference,
+            followsLastAmount: followsLastAmount(recurring),
+            // The early part of the month is open only while no occurrence of the month before waits unpaid
+            ownMonthStart: rows.length > 0 && !(await hasPendingBefore(tx, householdId, recurring.id, dueDay)),
+          },
         );
-        for (const candidateId of ranked) {
-          const linked = await tx.transaction.updateMany({
-            where: { id: candidateId, householdId, recurringTransactionId: null },
-            // The row keeps its amount (what was paid); it gets the forecast of the month as its planned amount
-            data: { recurringTransactionId: recurring.id, plannedAmount: new Prisma.Decimal(fullAmount) },
+        for (const { id: candidateId } of ranked) {
+          const row = rows.find((r) => r.id === candidateId)!;
+          const linked = await linkRowToOccurrence(tx, {
+            householdId,
+            recurringId: recurring.id,
+            entry: { id: candidateId, day: dayString(row.date), competenceMonth: row.competenceMonth },
+            due: dueDay,
+            reference,
+            plannedAmount: fullAmount,
+            advance: { from: dayString(transactionDate), to: dayString(calculateNextRunDate(transactionDate, recurring.frequency, anchorDay)) },
           });
-          if (linked.count !== 1) continue;
+          if (!linked) continue;
           const adopted = await tx.transaction.findFirst({
             where: { id: candidateId, householdId },
             include: { account: { select: { id: true, name: true, type: true } } },
           });
-          // P19: the adopted row takes the default split, unless it was already split by hand
-          if (adopted) await applyDefaultSharesInTx(tx, householdId, recurring.id, adopted);
           const nextRunAt = calculateNextRunDate(transactionDate, recurring.frequency, anchorDay);
           await tx.recurringTransaction.update({
             where: { id: recurringId },
@@ -805,6 +824,7 @@ export async function executeRecurringTransaction(
     };
   });
 
+  if ('moved' in result) throw new ConflictError('This occurrence was already generated, paid or skipped');
   return result;
 }
 

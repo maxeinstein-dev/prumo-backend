@@ -16,7 +16,7 @@ const SPECS: Record<string, { unique: string[][]; defaults: () => Record<string,
     unique: [['householdId', 'sourceRef']],
     defaults: () => ({
       description: null, notes: null, sourceRef: null, paid: true, accountId: null, recurringTransactionId: null,
-      installmentId: null, installmentNumber: null, totalInstallments: null, attachmentUrl: null, type: 'EXPENSE', competenceMonth: null, plannedAmount: null,
+      installmentId: null, installmentNumber: null, totalInstallments: null, attachmentUrl: null, type: 'EXPENSE', competenceMonth: null, plannedAmount: null, isRefund: false, invoicePaymentAccountId: null,
     }),
   },
   recurringTransaction: {
@@ -31,6 +31,8 @@ const SPECS: Record<string, { unique: string[][]; defaults: () => Record<string,
   person: { unique: [], defaults: () => ({ isActive: true, userId: null }) },
   transactionShare: { unique: [['transactionId', 'personId', 'direction']], defaults: () => ({ note: null, source: 'manual' }) },
   recurringTransactionShare: { unique: [['recurringTransactionId', 'personId']], defaults: () => ({ percent: null, amount: null }) },
+  // P34: how an entry became an occurrence, and the pairs the user undid
+  recurringLinkMark: { unique: [['recurringTransactionId', 'transactionId']], defaults: () => ({ competenceFilled: false, rejected: false }) },
 };
 
 type Store = Record<string, Row[]>;
@@ -60,6 +62,15 @@ function matches(row: Row, where: Where | undefined): boolean {
       if (!(condition as Where[]).some((branch) => matches(row, branch))) return false;
       continue;
     }
+    if (key === 'AND') {
+      const branches = Array.isArray(condition) ? (condition as Where[]) : [condition as Where];
+      if (!branches.every((branch) => matches(row, branch))) return false;
+      continue;
+    }
+    if (key === 'NOT') {
+      if (matches(row, condition as Where)) return false;
+      continue;
+    }
     const value = row[key];
     if (condition === null) {
       if (value !== null && value !== undefined) return false;
@@ -75,6 +86,7 @@ function matches(row: Row, where: Where | undefined): boolean {
     if ('gte' in c && !(String(value) >= String(toStored(key, c.gte)))) return false;
     if ('gt' in c && !(String(value) > String(toStored(key, c.gt)))) return false;
     if ('lte' in c && !(String(value) <= String(toStored(key, c.lte)))) return false;
+    if ('startsWith' in c && !(typeof value === 'string' && value.startsWith(c.startsWith as string))) return false;
     if ('contains' in c && !(typeof value === 'string' && value.includes(c.contains as string))) return false;
     if ('lt' in c && !(String(value) < String(toStored(key, c.lt)))) return false;
   }
@@ -133,6 +145,16 @@ function sortRows(rows: Row[], orderBy: unknown): Row[] {
   });
 }
 
+/** { a_b: { a: 1, b: 2 } } (a compound unique key) as { a: 1, b: 2 }. */
+function flattenUnique(where: Where): Where {
+  const out: Where = {};
+  for (const [key, value] of Object.entries(where)) {
+    if (value && typeof value === 'object' && !(value instanceof Date) && key.includes('_')) Object.assign(out, value);
+    else out[key] = value;
+  }
+  return out;
+}
+
 function table(name: string) {
   const rows = () => store[name]!;
   return {
@@ -142,9 +164,19 @@ function table(name: string) {
       const found = sortRows(rows().filter((r) => matches(r, args.where)), args.orderBy)[0];
       return found ? withInclude(project(found, args.select), found, args.include) : null;
     }),
-    findUnique: vi.fn(async (args: { where: { id: string }; select?: Record<string, boolean> }) => {
-      const found = rows().find((r) => r.id === args.where.id);
+    findUnique: vi.fn(async (args: { where: Where; select?: Record<string, boolean> }) => {
+      const found = rows().find((r) => matches(r, flattenUnique(args.where)));
       return found ? project(found, args.select) : null;
+    }),
+    upsert: vi.fn(async (args: { where: Where; create: Record<string, unknown>; update: Record<string, unknown> }) => {
+      const found = rows().find((r) => matches(r, flattenUnique(args.where)));
+      if (found) {
+        for (const [field, value] of Object.entries(args.update)) found[field] = toStored(field, value);
+        return project(found);
+      }
+      const row = build(name, args.create);
+      rows().push(row);
+      return project(row);
     }),
     create: vi.fn(async (args: { data: Record<string, unknown>; select?: Record<string, boolean>; include?: Record<string, unknown> }) => {
       const row = build(name, args.data);
@@ -211,6 +243,7 @@ export const fakePrisma = {
   person: table('person'),
   transactionShare: table('transactionShare'),
   recurringTransactionShare: table('recurringTransactionShare'),
+  recurringLinkMark: table('recurringLinkMark'),
   /** External refs (card statement import) do not exist in these scenarios: nothing is linked. */
   transactionExternalRef: {
     findMany: vi.fn(async () => []),
@@ -326,7 +359,7 @@ export const fakeServices = {
 
 // ---- Seed helpers -------------------------------------------------------------------------------------------
 
-export function seedAccount(data: { id: string; householdId: string; name?: string; type?: string; balance?: number }): Row {
+export function seedAccount(data: { id: string; householdId: string; name?: string; type?: string; balance?: number; linkedAccountId?: string }): Row {
   const row = build('account', data);
   store.account!.push(row);
   return row;

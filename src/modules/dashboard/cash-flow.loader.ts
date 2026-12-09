@@ -8,6 +8,7 @@ import { invoicePaymentCardId, invoicePaymentOfCardWhere, isInvoicePayment } fro
 import { dayString, localDate } from '../recurring-transactions/recurring-dates.js';
 import { earlyDiscountQuoteOf, forecastBatch, referenceMonthOf } from '../recurring-transactions/recurring-forecast.js';
 import { amountOnDay, earlyDiscountOf } from '../recurring-transactions/early-discount.js';
+import { findEquivalents, loadGeneratedKeys, markCovered } from '../recurring-transactions/recurring-equivalent.js';
 import { benefitEvents, benefitPaidInMonth, extraPayrollEvents, salaryPaidInMonth } from '../payroll/payroll-events.js';
 import { loadPayrollLinks, type PayrollLink } from '../payroll/payroll.links.js';
 import { allocatedCentsByAccount, plannedContributions } from '../savings-goals/savings-goals.planning.js';
@@ -255,31 +256,32 @@ export async function recurrenceEvents(
   today: string,
   end: string,
   payroll: readonly PayrollLink[] = [],
+  /**
+   * `monthCoverage`: for the screens that sum a calendar month (income split, spreadsheet mirror). An occurrence that
+   * another path entered counts as covered only when that entry counts for the occurrence's own month; the cash flow
+   * itself leaves the option off, because the money already left whatever month the entry counts for.
+   */
+  options: { monthCoverage?: boolean } = {},
 ): Promise<CashFlowEventInput[]> {
   const rows = await prisma.recurringTransaction.findMany({ where: { householdId, isActive: true, accountId: { in: accountIds } } });
   if (rows.length === 0) return [];
   const batch = await forecastBatch(prisma, rows);
 
-  // Transactions of these recurrences from the first month still to walk (the earliest scheduled run) to the end month
+  // Occurrences already generated, from the first month still to walk (the earliest scheduled run) to the end month. One
+  // that was paid ahead counts for the month it refers to (its competence month), not for the month it is dated in.
   const firstDay = rows.map((r) => dayString(r.nextRunAt)).reduce((min, d) => (d < min ? d : min));
-  const from = new Date(Date.UTC(Number(firstDay.slice(0, 4)), Number(firstDay.slice(5, 7)) - 1, 1));
-  const until = new Date(Date.UTC(Number(end.slice(0, 4)), Number(end.slice(5, 7)), 1));
-  const existing = await prisma.transaction.findMany({
-    where: { householdId, recurringTransactionId: { in: rows.map((r) => r.id) }, date: { gte: from, lt: until } },
-    select: { recurringTransactionId: true, date: true },
+  const generated = await loadGeneratedKeys(prisma, {
+    householdId,
+    recurrences: rows.map((r) => ({ id: r.id, competenceOffsetMonths: r.competenceOffsetMonths })),
+    fromMonth: firstDay.slice(0, 7),
+    toMonth: end.slice(0, 7),
   });
-  const generated = new Set<string>();
-  for (const t of existing) {
-    if (!t.recurringTransactionId) continue;
-    const d = dayString(t.date);
-    generated.add(`${t.recurringTransactionId}:${d}`);
-    generated.add(`${t.recurringTransactionId}:${d.slice(0, 7)}`);
-  }
 
   const fullAmountOn = (r: (typeof rows)[number], day: string): number => batch.expected(r, referenceMonthOf(localDate(day), r.competenceOffsetMonths)).amount;
 
-  const events: CashFlowEventInput[] = [];
-  for (const r of rows) {
+  // Walk the dates of every recurrence first: an occurrence that another path already entered without the link (a bill typed
+  // by hand before the job ran, P34) is covered by that row and must not be counted again (one rule: recurring-equivalent.ts)
+  const walks = rows.map((r) => {
     const strategy = r.forecastStrategy ?? 'LAST';
     // Estimated: it follows the last value or reads the history; fixed and per-business-day amounts are expected
     const estimated = (r.followLastAmount && strategy === 'LAST') || strategy === 'CONSERVATIVE';
@@ -297,14 +299,32 @@ export async function recurrenceEvents(
       amountOn: (day: string) => amountOnDay(fullAmountOn(r, day), earlyDiscountOf(r), day, today),
       sign: 1,
     };
+    return { r, rec, items: projectRecurrence(rec, { windowStart: '0001-01-01', windowEnd: end }, today, generated) };
+  });
+  const covered = await findEquivalents(prisma, {
+    householdId,
+    subjects: walks
+      .filter(({ r }) => r.frequency === 'MONTHLY')
+      .map(({ r, items }) => ({
+        row: r,
+        isIncome: batch.isIncome(r),
+        dueDays: items.map((item) => item.date),
+        expectedAmounts: (day: string) => [r.amount.toNumber(), fullAmountOn(r, day), amountOnDay(fullAmountOn(r, day), earlyDiscountOf(r), day, today)],
+      })),
+  });
+  const coveredKeys = new Set<string>();
+  markCovered(coveredKeys, covered, { byMonth: options.monthCoverage });
+
+  const events: CashFlowEventInput[] = [];
+  for (const { r, rec, items } of walks) {
     const sign = batch.isIncome(r) ? 1 : -1;
     const link = payroll.find((l) => l.recurringTransactionId === r.id);
     // A benefit paid per business day linked to this recurrence takes the value calculated for the month it pays
     const benefitOwner = link ? undefined : payroll.find((l) => (l.data.benefits ?? []).some((b) => b.recurringTransactionId === r.id));
     const benefit = benefitOwner?.data.benefits?.find((b) => b.recurringTransactionId === r.id);
     const staleNext = dayString(r.nextRunAt) < today;
-    const items = projectRecurrence(rec, { windowStart: '0001-01-01', windowEnd: end }, today, generated);
     items.forEach((item, index) => {
+      if (rec.frequency === 'MONTHLY' && coveredKeys.has(`${r.id}:${item.date.slice(0, 7)}`)) return;
       // A salary recurrence fed by an employment takes the calculated net of the month it pays (raise, month after vacation)
       const calc = link ? salaryPaidInMonth(link.data, item.date.slice(0, 7)) : null;
       const benefitCalc = benefit && benefitOwner ? benefitPaidInMonth(benefitOwner.data, benefit, item.date.slice(0, 7)) : null;

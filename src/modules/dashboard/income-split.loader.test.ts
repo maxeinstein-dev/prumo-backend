@@ -166,6 +166,8 @@ describe('loadIncomeSplit', () => {
     expect([...(accountIds as string[])].sort()).toEqual(['acc', 'card']);
     expect(todayArg).toBe('2026-11-13');
     expect(endArg).toBe('2026-11-30');
+    // The split sums a calendar month: an entry only covers an occurrence when it counts for that occurrence's own month
+    expect(vi.mocked(recurrenceEvents).mock.calls[0]![5]).toEqual({ monthCoverage: true });
     expect(group(split, CASA)).toMatchObject({ realized: 100, committed: 199.9, amount: 299.9 });
     expect(group(split, 'OTHER').committed).toBe(55.9);
   });

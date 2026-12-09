@@ -1,3 +1,4 @@
+import { linkEntryToRecurrence, type LinkedRecurring } from '../recurring-transactions/recurring-link-entry.js';
 import { randomUUID } from 'node:crypto';
 import { lockAccountsInOrder } from '../../shared/db/lock-accounts.js';
 import { Prisma } from '../../generated/prisma/client.js';
@@ -2446,3 +2447,21 @@ export async function createDeallocation(input: {
   };
 }
 
+/**
+ * Creates a transaction typed by hand and, when it already is the occurrence of an active monthly recurrence of the
+ * month (same rule as the job's adoption), links it to that recurrence (P34 L1, decision 1). The response carries
+ * `linkedRecurring: { id, description, differentAccount } | null` for the "ligado a ... (recorrente)" notice; undoing is
+ * PATCH /transactions/:id with `recurringTransactionId: null`. A failure to link never fails the creation.
+ */
+export async function createTransactionLinkingRecurrence(input: CreateTransactionInput, userId?: string) {
+  const created = await createTransaction(input, userId);
+  let linkedRecurring: LinkedRecurring | null = null;
+  if (!input.recurringTransactionId && input.householdId) {
+    try {
+      linkedRecurring = await linkEntryToRecurrence(input.householdId, created.id);
+    } catch (error) {
+      console.error('[createTransaction] Error linking the entry to its recurrence:', error);
+    }
+  }
+  return { ...created, ...(linkedRecurring && { recurringTransactionId: linkedRecurring.id }), linkedRecurring };
+}

@@ -1,3 +1,4 @@
+import { listUnlinkedEquivalents } from './recurring-equivalent.js';
 import type { FastifyInstance } from 'fastify';
 import { authMiddleware } from '../../shared/middleware/auth.middleware.js';
 import {
@@ -117,6 +118,40 @@ export async function recurringTransactionRoutes(app: FastifyInstance) {
       success: true,
       data: due,
     });
+  });
+
+  /**
+   * GET /recurring-transactions/unlinked-equivalents
+   * Read-only (P34 L1): for the current month and the next, the recurrences whose occurrence was already entered by
+   * another path but is not linked to them (a typed bill, a card charge on another account). Changes nothing: linking
+   * them takes the user's yes.
+   */
+  app.get('/unlinked-equivalents', {
+    schema: {
+      description: 'List the entries of this month and the next that already are an occurrence of a recurrence but are not linked to it (read-only)',
+      tags: ['Recurring Transactions'],
+      security: [{ bearerAuth: [] }],
+      querystring: {
+        type: 'object',
+        properties: {
+          householdId: { type: 'string', format: 'uuid' },
+        },
+      },
+      response: {
+        200: {
+          type: 'object',
+          properties: {
+            success: { type: 'boolean' },
+            data: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const query = listRecurringTransactionsQuerySchema.pick({ householdId: true }).parse(request.query);
+    const householdId = query.householdId || await ensurePersonalHousehold(request);
+    await requireHouseholdMember(request, householdId);
+    return reply.send({ success: true, data: await listUnlinkedEquivalents(householdId) });
   });
 
   /**

@@ -105,7 +105,7 @@ async function loadPendingOccurrences({ householdId, month }: { householdId: str
   // The employments set the value of the salary occurrences and add the 13th, vacation and FGTS, like the cash flow
   const payroll = await loadPayrollLinks(householdId);
   const events = [
-    ...(await recurrenceEvents(householdId, accountIds, today, end, payroll)),
+    ...(await recurrenceEvents(householdId, accountIds, today, end, payroll, { monthCoverage: true })),
     ...payrollEvents(payroll, new Set(accountIds), today, end),
   ];
   const ids = [...new Set(events.filter((e) => e.source === 'recurrence').map((e) => e.sourceId))];

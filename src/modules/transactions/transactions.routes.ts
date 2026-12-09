@@ -326,7 +326,7 @@ export async function transactionRoutes(app: FastifyInstance) {
     await requireEditor(request, householdId);
 
     // Pass userId to allow using personal accounts in shared household
-    const transaction = await transactionsService.createTransaction({
+    const transaction = await transactionsService.createTransactionLinkingRecurrence({
       ...input,
       householdId,
     }, user.id);
