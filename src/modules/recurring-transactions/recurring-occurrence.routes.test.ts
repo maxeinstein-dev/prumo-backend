@@ -4,7 +4,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { InsufficientRoleError } from '../../shared/errors/app-error.js';
 import { errorHandler } from '../../shared/errors/error-handler.js';
 import { requireEditor, requireHouseholdMember } from '../../shared/middleware/authorization.middleware.js';
-import { linkExistingToOccurrence, listOccurrenceCandidates, skipNextOccurrence } from './recurring-occurrence.js';
+import { linkExistingToOccurrence, listOccurrenceCandidates, skipNextOccurrence, undoSkippedOccurrence } from './recurring-occurrence.js';
+import { unlinkOccurrence } from './recurring-unlink.js';
 import { getRecurringTransaction } from './recurring-transactions.service.js';
 import { recurringTransactionRoutes } from './recurring-transactions.routes.js';
 
@@ -22,7 +23,8 @@ vi.mock('../../shared/middleware/authorization.middleware.js', () => ({
 vi.mock('./recurring-detect.service.js', () => ({ detectRecurringTransactions: vi.fn(), applyDetectedRecurrences: vi.fn() }));
 vi.mock('./recurring-transactions.service.js', () => ({ getRecurringTransaction: vi.fn() }));
 vi.mock('./recurring-equivalent.js', () => ({ listUnlinkedEquivalents: vi.fn() }));
-vi.mock('./recurring-occurrence.js', () => ({ skipNextOccurrence: vi.fn(), listOccurrenceCandidates: vi.fn(), linkExistingToOccurrence: vi.fn() }));
+vi.mock('./recurring-occurrence.js', () => ({ skipNextOccurrence: vi.fn(), undoSkippedOccurrence: vi.fn(), listOccurrenceCandidates: vi.fn(), linkExistingToOccurrence: vi.fn() }));
+vi.mock('./recurring-unlink.js', () => ({ unlinkOccurrence: vi.fn() }));
 
 const HH = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const REC = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -46,6 +48,8 @@ describe('routes of the actions on one occurrence (P34 L3)', () => {
     vi.mocked(requireHouseholdMember).mockResolvedValue({} as never);
     vi.mocked(getRecurringTransaction).mockResolvedValue({ id: REC, householdId: HH } as never);
     vi.mocked(skipNextOccurrence).mockResolvedValue({ skippedDate: '2026-12-08', nextRunAt: '2027-01-08' });
+    vi.mocked(undoSkippedOccurrence).mockResolvedValue({ restoredDate: '2026-12-08', nextRunAt: '2026-12-08' });
+    vi.mocked(unlinkOccurrence).mockResolvedValue({ transactionId: TX, reverted: true });
     vi.mocked(listOccurrenceCandidates).mockResolvedValue({ dueDate: '2026-12-08', candidates: [] });
     vi.mocked(linkExistingToOccurrence).mockResolvedValue({ transaction: { id: TX, recurringTransactionId: REC }, nextRunAt: '2027-01-08' });
   });
@@ -119,6 +123,51 @@ describe('routes of the actions on one occurrence (P34 L3)', () => {
       vi.mocked(requireEditor).mockRejectedValue(new InsufficientRoleError('EDITOR'));
       expect((await post({ transactionId: TX })).json()).toMatchObject({ success: false });
       expect(linkExistingToOccurrence).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('POST /:id/unlink-transaction (the undo of a link)', () => {
+    const post = (body: unknown, headers: Record<string, string> = AUTH) =>
+      app.inject({ method: 'POST', url: `/recurring-transactions/${REC}/unlink-transaction`, headers, payload: body as never });
+
+    it('answers 401 without credentials and unlinks nothing', async () => {
+      expect((await post({ transactionId: TX }, {})).json()).toMatchObject({ success: false });
+      expect(unlinkOccurrence).not.toHaveBeenCalled();
+    });
+
+    it('needs an editor, requires the transaction id and unlinks it', async () => {
+      expect((await post({})).statusCode).toBeGreaterThanOrEqual(400);
+      expect(unlinkOccurrence).not.toHaveBeenCalled();
+      const res = await post({ transactionId: TX });
+      expect(requireEditor).toHaveBeenCalledWith(expect.anything(), HH);
+      expect(unlinkOccurrence).toHaveBeenCalledWith(REC, HH, { transactionId: TX });
+      expect(res.json()).toEqual({ success: true, data: { transactionId: TX, reverted: true } });
+    });
+
+    it('refuses a viewer, unlinking nothing', async () => {
+      vi.mocked(requireEditor).mockRejectedValue(new InsufficientRoleError('EDITOR'));
+      expect((await post({ transactionId: TX })).json()).toMatchObject({ success: false });
+      expect(unlinkOccurrence).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('POST /:id/unskip (undo a skipped month)', () => {
+    const post = (body: unknown, headers: Record<string, string> = AUTH) =>
+      app.inject({ method: 'POST', url: `/recurring-transactions/${REC}/unskip`, headers, payload: body as never });
+
+    it('answers 401 without credentials', async () => {
+      expect((await post({ dueDate: '2026-12-08' }, {})).json()).toMatchObject({ success: false });
+      expect(undoSkippedOccurrence).not.toHaveBeenCalled();
+    });
+
+    it('needs an editor, requires a valid date and undoes that skip', async () => {
+      expect((await post({})).statusCode).toBeGreaterThanOrEqual(400);
+      expect((await post({ dueDate: '08/12/2026' })).statusCode).toBeGreaterThanOrEqual(400);
+      expect(undoSkippedOccurrence).not.toHaveBeenCalled();
+      const res = await post({ dueDate: '2026-12-08' });
+      expect(requireEditor).toHaveBeenCalledWith(expect.anything(), HH);
+      expect(undoSkippedOccurrence).toHaveBeenCalledWith(REC, HH, { dueDate: '2026-12-08' });
+      expect(res.json()).toEqual({ success: true, data: { restoredDate: '2026-12-08', nextRunAt: '2026-12-08' } });
     });
   });
 });

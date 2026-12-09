@@ -237,3 +237,13 @@ export const detectApplySchema = z
   .refine(minMonthsFitsWindow, { message: 'minMonths cannot exceed months', path: ['minMonths'] });
 
 export type DetectApplyInput = z.infer<typeof detectApplySchema>;
+
+/** Undo a skipped month (POST /recurring-transactions/:id/unskip): the due date that was skipped. */
+export const undoSkipSchema = z.object({
+  dueDate: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/, 'dueDate must be YYYY-MM-DD'),
+});
+
+/** Undo the link of an entry to the recurrence (POST /recurring-transactions/:id/unlink-transaction). */
+export const unlinkOccurrenceSchema = z.object({
+  transactionId: z.string().uuid(),
+});

@@ -30,6 +30,7 @@ describe.skipIf(!adminUrl)('actions on one occurrence of a recurrence (P34 L3), 
   let cashFlow: typeof import('../dashboard/cash-flow.loader.js');
   let occurrence: typeof import('./recurring-occurrence.js');
   let service: typeof import('./recurring-transactions.service.js');
+  let unlink: typeof import('./recurring-unlink.js');
 
   beforeAll(async () => {
     await admin.connect();
@@ -44,6 +45,7 @@ describe.skipIf(!adminUrl)('actions on one occurrence of a recurrence (P34 L3), 
     cashFlow = await import('../dashboard/cash-flow.loader.js');
     occurrence = await import('./recurring-occurrence.js');
     service = await import('./recurring-transactions.service.js');
+    unlink = await import('./recurring-unlink.js');
   }, 180_000);
 
   afterAll(async () => {
@@ -56,8 +58,9 @@ describe.skipIf(!adminUrl)('actions on one occurrence of a recurrence (P34 L3), 
   async function world() {
     const household = await prisma.household.create({ data: { name: 'Casa Teste' } });
     const checking = await prisma.account.create({ data: { householdId: household.id, name: 'Conta', type: 'CHECKING', balance: 10000, availableBalance: 10000 } });
-    const card = await prisma.account.create({ data: { householdId: household.id, name: 'Cartao', type: 'CREDIT', closingDay: 2, dueDay: 9, creditLimit: 5000, totalLimit: 5000, availableLimit: 5000 } });
-    return { householdId: household.id, checkingId: checking.id, cardId: card.id };
+    const card = await prisma.account.create({ data: { householdId: household.id, name: 'Cartao', type: 'CREDIT', closingDay: 2, dueDay: 9, creditLimit: 5000, totalLimit: 5000, availableLimit: 5000, linkedAccountId: checking.id } });
+    const herCard = await prisma.account.create({ data: { householdId: household.id, name: 'Cartao dela', type: 'CREDIT', closingDay: 2, dueDay: 9, creditLimit: 5000, totalLimit: 5000, availableLimit: 5000 } });
+    return { householdId: household.id, checkingId: checking.id, cardId: card.id, herCardId: herCard.id };
   }
   type World = Awaited<ReturnType<typeof world>>;
 
@@ -157,7 +160,7 @@ describe.skipIf(!adminUrl)('actions on one occurrence of a recurrence (P34 L3), 
       const w = await world();
       const rent = await recurrence(w, { description: 'Aluguel', amount: 1500 });
       const exact = await entry(w, { description: 'Aluguel', amount: 1500, date: '2026-12-08' });
-      const later = await entry(w, { description: 'Aluguel', amount: 1500, date: '2026-12-15' });
+      const later = await entry(w, { description: 'Aluguel', amount: 1500, date: '2026-12-10' });
       await entry(w, { description: 'Mercado', amount: 200, date: '2026-12-08' });
       const onCard = await entry(w, { description: 'Aluguel', amount: 1500, date: '2026-12-09', accountId: w.cardId, paid: true });
 
@@ -223,6 +226,81 @@ describe.skipIf(!adminUrl)('actions on one occurrence of a recurrence (P34 L3), 
       await prisma.transaction.update({ where: { id: first.id }, data: { recurringTransactionId: rent.id } });
       const second = await entry(w, { description: 'Aluguel', amount: 1500, date: '2026-12-09' });
       await expect(occurrence.linkExistingToOccurrence(rent.id, w.householdId, { transactionId: second.id })).rejects.toMatchObject({ statusCode: 409 });
+    });
+  });
+
+  describe('review findings on the actions of one occurrence', () => {
+    it('skip refuses a month that already holds a linked occurrence (the entry would be counted as owed again)', async () => {
+      const w = await world();
+      const rent = await recurrence(w, { description: 'Aluguel', amount: 1500 });
+      const typed = await entry(w, { description: 'Aluguel', amount: 1500, date: '2026-12-05', paid: true });
+      await prisma.transaction.update({ where: { id: typed.id }, data: { recurringTransactionId: rent.id } });
+      await expect(occurrence.skipNextOccurrence(rent.id, w.householdId)).rejects.toMatchObject({ statusCode: 409 });
+      const stored = await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: rent.id } });
+      expect(stored.nextRunAt.toISOString().slice(0, 10)).toBe('2026-12-08');
+      expect(await prisma.recurringSkip.count({ where: { recurringTransactionId: rent.id } })).toBe(0);
+    });
+
+    it('undo the skip: the date comes back, the history loses it, the forecast counts the month again', async () => {
+      const w = await world();
+      const rec = await recurrence(w, { description: 'Servico Mensal', amount: 40, categoryName: 'ENTERTAINMENT' });
+      await occurrence.skipNextOccurrence(rec.id, w.householdId);
+      expect((await flowEvents(w, 'Servico Mensal')).map((e) => e.date)).toEqual(['2027-01-08']);
+
+      const result = await occurrence.undoSkippedOccurrence(rec.id, w.householdId, { dueDate: '2026-12-08' });
+      expect(result).toEqual({ restoredDate: '2026-12-08', nextRunAt: '2026-12-08' });
+      expect((await service.getRecurringTransaction(rec.id)).skippedDates).toEqual([]);
+      expect((await flowEvents(w, 'Servico Mensal')).map((e) => e.date)).toEqual(['2026-12-08', '2027-01-08']);
+    });
+
+    it('undo the skip refuses a date that is not the latest skip, an unknown one, and a month that got an occurrence meanwhile', async () => {
+      const w = await world();
+      const rec = await recurrence(w, { description: 'Servico Mensal', amount: 40, categoryName: 'ENTERTAINMENT' });
+      await occurrence.skipNextOccurrence(rec.id, w.householdId);
+      await occurrence.skipNextOccurrence(rec.id, w.householdId);
+      await expect(occurrence.undoSkippedOccurrence(rec.id, w.householdId, { dueDate: '2026-12-08' })).rejects.toMatchObject({ statusCode: 409 }); // the recurrence already moved past January
+      await expect(occurrence.undoSkippedOccurrence(rec.id, w.householdId, { dueDate: '2026-11-08' })).rejects.toMatchObject({ statusCode: 404 });
+
+      const w2 = await world();
+      const rent = await recurrence(w2, { description: 'Aluguel', amount: 1500 });
+      await occurrence.skipNextOccurrence(rent.id, w2.householdId);
+      const paid = await entry(w2, { description: 'Aluguel', amount: 1500, date: '2026-12-09', paid: true });
+      await prisma.transaction.update({ where: { id: paid.id }, data: { recurringTransactionId: rent.id } });
+      await expect(occurrence.undoSkippedOccurrence(rent.id, w2.householdId, { dueDate: '2026-12-08' })).rejects.toMatchObject({ statusCode: 409 });
+      expect(await prisma.recurringSkip.count({ where: { recurringTransactionId: rent.id } })).toBe(1);
+    });
+
+    it('link-transaction applies the same day window as the rule: an entry 20 days before the due day is refused', async () => {
+      const w = await world();
+      const rent = await recurrence(w, { description: 'Aluguel', amount: 1500 });
+      const far = await entry(w, { description: 'Aluguel', amount: 1500, date: '2026-11-18', paid: true });
+      await expect(occurrence.linkExistingToOccurrence(rent.id, w.householdId, { transactionId: far.id })).rejects.toMatchObject({ statusCode: 400 });
+      expect((await prisma.transaction.findUniqueOrThrow({ where: { id: far.id } })).recurringTransactionId).toBeNull();
+    });
+
+    it('link-transaction fills the competence month of an early payment and the undo clears it', async () => {
+      const w = await world();
+      const rent = await recurrence(w, { description: 'Aluguel', amount: 1500, due: '2027-01-05' });
+      const early = await entry(w, { description: 'Aluguel', amount: 1500, date: '2026-12-30', paid: true });
+      await occurrence.linkExistingToOccurrence(rent.id, w.householdId, { transactionId: early.id });
+      expect((await prisma.transaction.findUniqueOrThrow({ where: { id: early.id } })).competenceMonth).toBe('2027-01');
+      await unlink.unlinkOccurrence(rent.id, w.householdId, { transactionId: early.id });
+      const after = await prisma.transaction.findUniqueOrThrow({ where: { id: early.id } });
+      expect(after).toMatchObject({ recurringTransactionId: null, competenceMonth: null, plannedAmount: null });
+    });
+
+    it('the candidates leave out the card of another person, the entries the user undid, installments, refunds and invoice payments', async () => {
+      const w = await world();
+      const rent = await recurrence(w, { description: 'Aluguel', amount: 1500 });
+      const good = await entry(w, { description: 'Aluguel', amount: 1500, date: '2026-12-08' });
+      await entry(w, { description: 'Aluguel', amount: 1500, date: '2026-12-08', accountId: w.herCardId, paid: true });
+      const undone = await entry(w, { description: 'Aluguel', amount: 1500, date: '2026-12-09' });
+      await prisma.recurringLinkMark.create({ data: { householdId: w.householdId, recurringTransactionId: rent.id, transactionId: undone.id, rejected: true } });
+      const base = { householdId: w.householdId, type: 'EXPENSE' as const, accountId: w.checkingId, categoryName: 'HOUSING', amount: 1500, description: 'Aluguel', date: utc('2026-12-08') };
+      await prisma.transaction.create({ data: { ...base, isRefund: true } });
+      await prisma.transaction.create({ data: { ...base, installmentId: 'serie-teste', totalInstallments: 3, installmentNumber: 1 } });
+      await prisma.transaction.create({ data: { ...base, invoicePaymentAccountId: w.cardId, invoicePaymentMonth: '2026-12' } });
+      expect((await occurrence.listOccurrenceCandidates(rent.id, w.householdId)).candidates.map((c) => c.transactionId)).toEqual([good.id]);
     });
   });
 });

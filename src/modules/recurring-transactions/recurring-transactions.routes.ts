@@ -12,6 +12,8 @@ import {
   executeRecurringTransactionSchema,
   payNextOccurrenceSchema,
   skipOccurrenceSchema,
+  undoSkipSchema,
+  unlinkOccurrenceSchema,
   linkOccurrenceSchema,
   recurringTransactionIdParamSchema,
   listRecurringTransactionsQuerySchema,
@@ -19,7 +21,8 @@ import {
   detectApplySchema,
 } from './recurring-transactions.schema.js';
 import { applyDetectedRecurrences, detectRecurringTransactions } from './recurring-detect.service.js';
-import { linkExistingToOccurrence, listOccurrenceCandidates, skipNextOccurrence } from './recurring-occurrence.js';
+import { linkExistingToOccurrence, listOccurrenceCandidates, skipNextOccurrence, undoSkippedOccurrence } from './recurring-occurrence.js';
+import { unlinkOccurrence } from './recurring-unlink.js';
 import * as recurringTransactionsService from './recurring-transactions.service.js';
 import { requestLocale } from '../../shared/i18n/locale.js';
 
@@ -585,5 +588,64 @@ export async function recurringTransactionRoutes(app: FastifyInstance) {
       return reply.send({ success: true, data: await linkExistingToOccurrence(recurringId, existing.householdId, input) });
     }
   );
-}
 
+  /**
+   * POST /recurring-transactions/:recurringId/unskip
+   * "Desfazer pulo": the skipped month comes back as the next occurrence (EDITOR+). Only the latest skip, while the month
+   * has no occurrence meanwhile.
+   */
+  app.post<{ Params: { recurringId: string } }>(
+    '/:recurringId/unskip',
+    {
+      schema: {
+        description: 'Undo the latest skipped month of the recurrence: the date comes back as the next occurrence (EDITOR+)',
+        tags: ['Recurring Transactions'],
+        security: [{ bearerAuth: [] }],
+        params: { type: 'object', required: ['recurringId'], properties: { recurringId: { type: 'string', format: 'uuid' } } },
+        response: {
+          200: {
+            type: 'object',
+            properties: { success: { type: 'boolean' }, data: { type: 'object', additionalProperties: true } },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { recurringId } = recurringTransactionIdParamSchema.parse(request.params);
+      const input = undoSkipSchema.parse(request.body ?? {});
+      const existing = await recurringTransactionsService.getRecurringTransaction(recurringId);
+      await requireEditor(request, existing.householdId);
+      return reply.send({ success: true, data: await undoSkippedOccurrence(recurringId, existing.householdId, input) });
+    }
+  );
+
+  /**
+   * POST /recurring-transactions/:recurringId/unlink-transaction
+   * The undo of a link: the entry leaves the recurrence, the pair is remembered as refused (the job and the forecasts do not
+   * link it again) and what the link changed is put back (EDITOR+).
+   */
+  app.post<{ Params: { recurringId: string } }>(
+    '/:recurringId/unlink-transaction',
+    {
+      schema: {
+        description: 'Undo the link of an entry to the recurrence: unlinks it, refuses the pair from now on and reverts what the link changed (EDITOR+)',
+        tags: ['Recurring Transactions'],
+        security: [{ bearerAuth: [] }],
+        params: { type: 'object', required: ['recurringId'], properties: { recurringId: { type: 'string', format: 'uuid' } } },
+        response: {
+          200: {
+            type: 'object',
+            properties: { success: { type: 'boolean' }, data: { type: 'object', additionalProperties: true } },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { recurringId } = recurringTransactionIdParamSchema.parse(request.params);
+      const input = unlinkOccurrenceSchema.parse(request.body);
+      const existing = await recurringTransactionsService.getRecurringTransaction(recurringId);
+      await requireEditor(request, existing.householdId);
+      return reply.send({ success: true, data: await unlinkOccurrence(recurringId, existing.householdId, input) });
+    }
+  );
+}

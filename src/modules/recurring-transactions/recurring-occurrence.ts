@@ -2,12 +2,12 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
 import { isInvoicePayment } from '../transactions/invoice-payment-link.js';
-import { adoptWindowStart, matchAdoptable } from './recurring-adopt-match.js';
+import { ADOPT_DAYS_AFTER, ADOPT_DAYS_BEFORE, adoptWindowStart, matchAdoptable } from './recurring-adopt-match.js';
 import { recurrenceNameKeys } from './recurring-aliases.js';
 import { amountOnDay, earlyDiscountOf } from './early-discount.js';
-import { applyDefaultSharesInTx } from './recurring-default-shares.js';
 import { anchorDayOf, dayString, localDate } from './recurring-dates.js';
-import { loadAdoptCandidates, loadForeignNames } from './recurring-equivalent.js';
+import { loadAdoptCandidates, loadForeignNames, loadOtherAccountIds, loadRejectedIds } from './recurring-equivalent.js';
+import { linkRowToOccurrence } from './recurring-link-row.js';
 import { forecastBatch, localTodayString, referenceMonthOf } from './recurring-forecast.js';
 import { monthOccupied } from './recurring-link-entry.js';
 import { calculateNextRunDate } from './recurring-transactions.service.js';
@@ -51,10 +51,44 @@ export async function skipNextOccurrence(recurringId: string, householdId: strin
     if (!current) throw new NotFoundError('Recurring transaction');
     const due = dayString(current.nextRunAt);
     if (input.dueDate && input.dueDate !== due) throw new ConflictError('This occurrence was already generated, paid or skipped');
+    // A month that already holds an occurrence (an entry linked to it, paid ahead or typed by hand) is not owed: skipping it
+    // would leave the entry counted for nothing, and the next date would move past a month that is already settled
+    if (await monthOccupied(tx, householdId, recurringId, due, referenceMonthOf(localDate(due), recurring.competenceOffsetMonths))) {
+      throw new ConflictError('This month already has an occurrence of the recurrence: there is nothing to skip');
+    }
     const nextRunAt = calculateNextRunDate(localDate(due), recurring.frequency, anchorDayOf(recurring.startDate));
     await tx.recurringSkip.create({ data: { householdId, recurringTransactionId: recurringId, dueDate: utcDay(due) } });
     await tx.recurringTransaction.update({ where: { id: recurringId }, data: { nextRunAt } });
     return { skippedDate: due, nextRunAt: dayString(nextRunAt) };
+  });
+}
+
+export interface UndoSkipResult {
+  restoredDate: string;
+  nextRunAt: string;
+}
+
+/**
+ * "Desfazer pulo": the skipped month comes back as the next occurrence. Only while the recurrence still stands right after
+ * that skip (nothing was generated, paid or skipped since) and the month has no occurrence meanwhile; else 409 and nothing
+ * changes. An unknown date is a 404.
+ */
+export async function undoSkippedOccurrence(recurringId: string, householdId: string, input: { dueDate: string }): Promise<UndoSkipResult> {
+  const recurring = await loadActive(recurringId, householdId);
+  return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey(recurring.id)}))`;
+    const skip = await tx.recurringSkip.findFirst({ where: { householdId, recurringTransactionId: recurringId, dueDate: utcDay(input.dueDate) }, select: { id: true } });
+    if (!skip) throw new NotFoundError('Skipped occurrence');
+    const current = await tx.recurringTransaction.findFirst({ where: { id: recurringId, householdId }, select: { nextRunAt: true } });
+    if (!current) throw new NotFoundError('Recurring transaction');
+    const after = calculateNextRunDate(localDate(input.dueDate), recurring.frequency, anchorDayOf(recurring.startDate));
+    if (dayString(current.nextRunAt) !== dayString(after)) throw new ConflictError('The recurrence already moved past this month: only the latest skip can be undone');
+    if (await monthOccupied(tx, householdId, recurringId, input.dueDate, referenceMonthOf(localDate(input.dueDate), recurring.competenceOffsetMonths))) {
+      throw new ConflictError('This month already has an occurrence of the recurrence');
+    }
+    await tx.recurringSkip.delete({ where: { id: skip.id } });
+    await tx.recurringTransaction.update({ where: { id: recurringId }, data: { nextRunAt: localDate(input.dueDate) } });
+    return { restoredDate: input.dueDate, nextRunAt: input.dueDate };
   });
 }
 
@@ -100,9 +134,20 @@ export async function listOccurrenceCandidates(recurringId: string, householdId:
   for (const other of others) for (const key of other.keys) if (!names.has(key)) foreignNames.add(key);
 
   const full = batch.expected(recurring, reference).amount;
+  const otherAccounts = await loadOtherAccountIds(prisma, householdId);
+  const rejected = await loadRejectedIds(prisma, householdId, [recurring.id]);
   const ranked = matchAdoptable(
-    rows.map((r) => ({ id: r.id, description: r.description, amount: r.amount.toNumber(), date: dayString(r.date), accountId: r.accountId })),
-    { names, expectedAmounts: [recurring.amount.toNumber(), full, amountOnDay(full, earlyDiscountOf(recurring), due, localTodayString())], dueDay: due, foreignNames, accountId: recurring.accountId },
+    rows.map((r) => ({ id: r.id, description: r.description, amount: r.amount.toNumber(), date: dayString(r.date), accountId: r.accountId, competenceMonth: r.competenceMonth })),
+    {
+      names,
+      expectedAmounts: [recurring.amount.toNumber(), full, amountOnDay(full, earlyDiscountOf(recurring), due, localTodayString())],
+      dueDay: due,
+      foreignNames,
+      accountId: recurring.accountId,
+      otherAccountIds: otherAccounts.get(recurring.accountId),
+      rejectedIds: rejected.get(recurring.id),
+      referenceMonth: reference,
+    },
   ).slice(0, MAX_CANDIDATES);
   if (ranked.length === 0) return none;
 
@@ -157,24 +202,26 @@ export async function linkExistingToOccurrence(recurringId: string, householdId:
   const reference = referenceMonthOf(localDate(due), recurring.competenceOffsetMonths);
   const full = batch.expected(recurring, reference).amount;
   const entryDay = dayString(entry.date);
+  // The same day window the rule uses: an entry far from the due date is another payment, not this occurrence
+  const offsetDays = Math.round((Date.parse(`${entryDay}T00:00:00Z`) - Date.parse(`${due}T00:00:00Z`)) / 86_400_000);
+  if (offsetDays < -ADOPT_DAYS_BEFORE || offsetDays > ADOPT_DAYS_AFTER) {
+    throw new BadRequestError(`The entry is dated more than ${ADOPT_DAYS_BEFORE} days before or ${ADOPT_DAYS_AFTER} days after the due date: it is not this occurrence`);
+  }
 
   return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey(recurring.id)}))`;
     const current = await tx.recurringTransaction.findFirst({ where: { id: recurringId, householdId }, select: { nextRunAt: true } });
     if (!current || dayString(current.nextRunAt) !== due) throw new ConflictError('This occurrence was already generated, paid or skipped');
     if (await monthOccupied(tx, householdId, recurring.id, due, reference)) throw new ConflictError('This month already has an occurrence of the recurrence');
-    const updated = await tx.transaction.updateMany({
-      where: { id: entry.id, householdId, recurringTransactionId: null },
-      data: {
-        recurringTransactionId: recurring.id,
-        plannedAmount: new Prisma.Decimal(full),
-        // Dated outside the occurrence's month (paid early): the job's guard finds it by the month it refers to
-        ...(entryDay.slice(0, 7) !== due.slice(0, 7) && entry.competenceMonth == null && { competenceMonth: reference }),
-      },
+    const linked = await linkRowToOccurrence(tx, {
+      householdId,
+      recurringId: recurring.id,
+      entry: { id: entry.id, day: entryDay, competenceMonth: entry.competenceMonth },
+      due,
+      reference,
+      plannedAmount: full,
     });
-    if (updated.count !== 1) throw new ConflictError('This transaction already belongs to a recurrence');
-    const row = await tx.transaction.findFirst({ where: { id: entry.id, householdId } });
-    if (row) await applyDefaultSharesInTx(tx, householdId, recurring.id, row);
+    if (!linked) throw new ConflictError('This transaction already belongs to a recurrence');
     const nextRunAt = calculateNextRunDate(localDate(due), recurring.frequency, anchorDayOf(recurring.startDate));
     await tx.recurringTransaction.update({ where: { id: recurringId }, data: { lastRunDate: localDate(due), nextRunAt } });
     return { transaction: { id: entry.id, recurringTransactionId: recurring.id }, nextRunAt: dayString(nextRunAt) };
