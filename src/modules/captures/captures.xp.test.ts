@@ -126,7 +126,7 @@ const db = vi.hoisted(() => {
   return { s, prisma };
 });
 vi.mock('../../shared/db/prisma.js', () => ({ prisma: db.prisma }));
-vi.mock('../../shared/config/env.js', () => ({ env: {}, isLocalAuth: true, isProduction: false }));
+vi.mock('../../shared/config/env.js', () => ({ env: {}, isLocalAuth: true, isProduction: false, isDevelopment: false }));
 
 import { confirmCapture, countCaptures, ingestCaptures, listCaptures, reparseCaptures } from './captures.service.js';
 import { confirmInvestmentCapture, listStudyCaptures, purgeStudyCaptures } from './captures.xp.js';

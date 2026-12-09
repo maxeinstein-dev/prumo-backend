@@ -14,6 +14,7 @@ const config = vi.hoisted(() => {
       return state.local;
     },
     isProduction: false,
+    isDevelopment: false,
   };
 });
 const db = vi.hoisted(() => ({
