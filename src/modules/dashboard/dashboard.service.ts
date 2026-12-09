@@ -1,4 +1,5 @@
 import { prisma } from '../../shared/db/prisma.js';
+import { DEFAULT_LOCALE, type AppLocale } from '../../shared/i18n/locale.js';
 import { parseMonthFilter } from '../../shared/utils/pagination.js';
 import { addMonths, effectiveMonth, effectiveMonthRangeWhere, effectiveMonthWhere } from '../../shared/utils/competence.js';
 import { deductionCents, loadTheirShares, ownAmountCents, type TheirShare } from '../people/own-share.js';
@@ -31,7 +32,7 @@ import type {
 /** Accounts whose money is cash (the invoice of a card leaves one of them when it is paid). */
 const CASH_ACCOUNT_TYPES = ['CHECKING', 'SAVINGS', 'CASH'] as const;
 
-export async function getDashboardOverview(query: DashboardOverviewQuery): Promise<DashboardOverviewResponse> {
+export async function getDashboardOverview(query: DashboardOverviewQuery, locale: AppLocale = DEFAULT_LOCALE): Promise<DashboardOverviewResponse> {
   const { householdId, month } = query;
   const { start: monthStart, end: monthEnd } = parseMonthFilter(month);
 
@@ -131,10 +132,10 @@ export async function getDashboardOverview(query: DashboardOverviewQuery): Promi
   const categoryBreakdown = calculateCategoryBreakdown(currentMonthTransactions, theirShares);
 
   // Monthly comparison (last 6 months)
-  const monthlyComparison = formatMonthlyComparison(last12MonthsData.slice(-6));
+  const monthlyComparison = formatMonthlyComparison(last12MonthsData.slice(-6), locale);
 
   // Balance evolution (last 12 months)
-  const balanceEvolution = formatBalanceEvolution(last12MonthsData);
+  const balanceEvolution = formatBalanceEvolution(last12MonthsData, locale);
 
   // Fixed vs Variable
   const fixedVsVariable = calculateFixedVsVariable(
@@ -398,10 +399,11 @@ async function getMonthlyAggregates(
  * Format monthly comparison data
  */
 function formatMonthlyComparison(
-  data: Array<{ month: string; income: number; expense: number }>
+  data: Array<{ month: string; income: number; expense: number }>,
+  locale: AppLocale,
 ): MonthlyComparisonItem[] {
   return data.map(d => ({
-    month: formatMonthLabel(d.month),
+    month: formatMonthLabel(d.month, locale),
     income: d.income,
     expense: d.expense,
   }));
@@ -411,25 +413,26 @@ function formatMonthlyComparison(
  * Format balance evolution data
  */
 function formatBalanceEvolution(
-  data: Array<{ month: string; income: number; expense: number }>
+  data: Array<{ month: string; income: number; expense: number }>,
+  locale: AppLocale,
 ): BalanceEvolutionItem[] {
   let runningBalance = 0;
   return data.map(d => {
     runningBalance += d.income - d.expense;
     return {
-      month: formatMonthLabel(d.month),
+      month: formatMonthLabel(d.month, locale),
       balance: runningBalance,
     };
   });
 }
 
 /**
- * Format month string to short label (e.g., "2024-01" -> "Jan")
+ * Short label of a month in the language of the account: "2024-01" -> "jan" (Portuguese) or "Jan" (English).
  */
-function formatMonthLabel(month: string): string {
+function formatMonthLabel(month: string, locale: AppLocale): string {
   const [year, monthNum] = month.split('-').map(Number);
-  const date = new Date(year, monthNum - 1, 1);
-  return date.toLocaleString('pt-BR', { month: 'short' }).replace('.', '');
+  const date = new Date(Date.UTC(year, monthNum - 1, 1));
+  return date.toLocaleString(locale, { month: 'short', timeZone: 'UTC' }).replace('.', '');
 }
 
 /**
