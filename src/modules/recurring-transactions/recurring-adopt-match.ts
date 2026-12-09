@@ -3,29 +3,37 @@ import { normalizeDescription } from './detect.js';
 /**
  * Which unlinked transaction is the occurrence of a monthly recurrence that some other path already entered (a confirmed
  * notification capture, the card statement OFX, the sheet, or a hand-typed row), so the job links it instead of
- * creating a second charge. Pure: the service loads the candidates (same household, account and type, unlinked, dated
- * from `adoptWindowStart(due)` to the end of the due day's month) and links the first one it can.
+ * creating a second charge. Pure: the service loads the candidates (same household, unlinked, dated from
+ * `adoptWindowStart(due)` to the end of the due day's month) and links the first one it can.
  *
+ * Every candidate must, whatever its tier:
+ *  - be dated from ADOPT_DAYS_BEFORE before to ADOPT_DAYS_AFTER after the due day (a late payment is not the next month's);
+ *  - not be marked for another month than the occurrence's (its competenceMonth is the due month or the reference month, or empty);
+ *  - not be a pair the user undid (`rejectedIds`).
  * Two tiers:
- *  1. Same name: the normalized description equals the recurrence name or one of its aliases. Any amount and any day of
- *     the window (the rule of the first adoption, PR #29, plus the days before the due day in the previous month).
- *  2. Similar name: one compact name (no spaces) contains the other, the shorter with at least
- *     SIMILAR_MIN_LENGTH characters; the amount within AMOUNT_TOLERANCE of an expected amount; the day from
- *     ADOPT_DAYS_BEFORE before to ADOPT_DAYS_AFTER after the due day. Never a row whose name is exactly the name of
+ *  1. Same name: the normalized description equals the recurrence name or one of its aliases, with the amount between
+ *     AMOUNT_BAND_MIN and AMOUNT_BAND_MAX of an expected amount (the same name with a very different value is another
+ *     charge: a market of 35 is not the market of 800). The same band serves the job, the forecasts and the manual entry,
+ *     so the job never adopts what the forecast shows as still to come.
+ *  2. Similar name: one compact name (no spaces) contains the other, the shorter with at least SIMILAR_MIN_LENGTH
+ *     characters; the amount within AMOUNT_TOLERANCE of an expected amount. Never a row whose name is exactly the name of
  *     another active recurrence of the household (that charge is theirs).
- * A row of ANOTHER account than the recurrence's (a service registered on the checking account that the card charges)
- * counts too, but only with the stricter conditions of tier 2 and the caller is told (`differentAccount`): the name (same
- * or similar), the amount within AMOUNT_TOLERANCE and the day window must ALL fit. Rows of the recurrence's own account
- * always come first.
+ * A row of ANOTHER account than the recurrence's counts only when that account is one of `otherAccountIds` (the cards
+ * linked to the recurrence account and the like: two people of one household have their own accounts, and a charge of
+ * one must not cover the other's), with the stricter conditions of tier 2 (the name, same or similar, and the amount
+ * within AMOUNT_TOLERANCE), and the caller is told (`differentAccount`). Any other account's row is left out, or, for the
+ * read-only report (`includeUnlinkable`), listed with `linkable: false`. Rows of the recurrence's own account always come first.
  * Inside a tier: the closest day to the due day, then the closest amount, then the input order (oldest first).
  *
- * The window never goes past the end of the due day's month: a row of the next month linked here would make the next
+ * The pool never goes past the end of the due day's month: a row of the next month linked here would make the next
  * month's guard believe its occurrence already exists.
  */
 export const ADOPT_DAYS_BEFORE = 7;
 export const ADOPT_DAYS_AFTER = 3;
 export const AMOUNT_TOLERANCE = 0.1;
 export const SIMILAR_MIN_LENGTH = 6;
+export const AMOUNT_BAND_MIN = 0.5;
+export const AMOUNT_BAND_MAX = 1.5;
 
 export interface AdoptCandidate {
   id: string;
@@ -35,12 +43,16 @@ export interface AdoptCandidate {
   date: string;
   /** Account of the row; absent means "the recurrence's own" (callers that already filtered by account). */
   accountId?: string | null;
+  /** 'YYYY-MM' the row is marked for, when the user marked one. */
+  competenceMonth?: string | null;
 }
 
 export interface AdoptMatch {
   id: string;
   /** The row sits on another account than the recurrence's. */
   differentAccount: boolean;
+  /** False only for a row of an account that may not stand for the recurrence's (listed by `includeUnlinkable` only). */
+  linkable: boolean;
 }
 
 export interface AdoptContext {
@@ -54,6 +66,14 @@ export interface AdoptContext {
   foreignNames: ReadonlySet<string>;
   /** Account of the recurrence. Absent: every candidate is taken as being on it. */
   accountId?: string;
+  /** Other accounts that may stand for the recurrence's (cards linked to it). Absent: none. */
+  otherAccountIds?: ReadonlySet<string>;
+  /** Ids of the rows the user undid for this recurrence. */
+  rejectedIds?: ReadonlySet<string>;
+  /** 'YYYY-MM' the occurrence refers to (the due month plus the recurrence's offset); the due month is always accepted. */
+  referenceMonth?: string;
+  /** Also return the rows of accounts that may not stand for the recurrence's, flagged `linkable: false`. */
+  includeUnlinkable?: boolean;
 }
 
 const DAY_MS = 86_400_000;
@@ -61,7 +81,10 @@ const toUtc = (day: string) => Date.UTC(Number(day.slice(0, 4)), Number(day.slic
 const fromUtc = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const compact = (key: string) => key.replace(/\s+/g, '');
 
-/** First day a candidate may be dated: ADOPT_DAYS_BEFORE before the due day, or the first of its month if later. */
+/**
+ * First day the loaders read candidates from: the EARLIER of ADOPT_DAYS_BEFORE days before the due day and the first day
+ * of its month. It is only where the loading starts: the rule itself keeps the day window (matchAdoptable).
+ */
 export function adoptWindowStart(dueDay: string): string {
   const back = fromUtc(toUtc(dueDay) - ADOPT_DAYS_BEFORE * DAY_MS);
   const monthStart = `${dueDay.slice(0, 7)}-01`;
@@ -84,28 +107,33 @@ export function similarName(key: string, names: ReadonlySet<string>): boolean {
 /** The candidates that are the occurrence, best first (empty: none, create the occurrence). */
 export function matchAdoptable(candidates: readonly AdoptCandidate[], ctx: AdoptContext): AdoptMatch[] {
   const due = toUtc(ctx.dueDay);
-  const ranked: Array<{ id: string; other: boolean; tier: number; days: number; gap: number; index: number }> = [];
+  const dueMonth = ctx.dueDay.slice(0, 7);
+  const ranked: Array<{ id: string; other: boolean; linkable: boolean; tier: number; days: number; gap: number; index: number }> = [];
   candidates.forEach((c, index) => {
+    if (ctx.rejectedIds?.has(c.id)) return;
     const key = normalizeDescription(c.description);
     if (!key) return;
+    if (c.competenceMonth && c.competenceMonth !== dueMonth && c.competenceMonth !== ctx.referenceMonth) return;
     const other = ctx.accountId !== undefined && c.accountId != null && c.accountId !== ctx.accountId;
+    const linkable = !other || (c.accountId != null && ctx.otherAccountIds?.has(c.accountId) === true);
+    if (!linkable && !ctx.includeUnlinkable) return;
     const offset = Math.round((toUtc(c.date) - due) / DAY_MS);
+    if (offset < -ADOPT_DAYS_BEFORE || offset > ADOPT_DAYS_AFTER) return;
     const gap = Math.min(...ctx.expectedAmounts.map((e) => Math.abs(c.amount - e)));
     const close = ctx.expectedAmounts.some((e) => Math.abs(c.amount - e) <= Math.max(0.01, e * AMOUNT_TOLERANCE) + 1e-9);
-    const inWindow = offset >= -ADOPT_DAYS_BEFORE && offset <= ADOPT_DAYS_AFTER;
+    const inBand = ctx.expectedAmounts.some((e) => e <= 0 || (c.amount >= e * AMOUNT_BAND_MIN - 1e-9 && c.amount <= e * AMOUNT_BAND_MAX + 1e-9));
     if (ctx.names.has(key)) {
-      // On the recurrence's own account the name alone is enough; on another account the amount and the days must fit too
-      if (other && !(close && inWindow)) return;
-      ranked.push({ id: c.id, other, tier: 0, days: Math.abs(offset), gap, index });
+      // On the recurrence's own account the name and the band are enough; on another account the amount must be close too
+      if (other ? !close : !inBand) return;
+      ranked.push({ id: c.id, other, linkable, tier: 0, days: Math.abs(offset), gap, index });
       return;
     }
-    if (!inWindow) return;
     if (ctx.foreignNames.has(key) || !similarName(key, ctx.names)) return;
     if (!close) return;
-    ranked.push({ id: c.id, other, tier: 1, days: Math.abs(offset), gap, index });
+    ranked.push({ id: c.id, other, linkable, tier: 1, days: Math.abs(offset), gap, index });
   });
-  ranked.sort((a, b) => Number(a.other) - Number(b.other) || a.tier - b.tier || a.days - b.days || a.gap - b.gap || a.index - b.index);
-  return ranked.map((r) => ({ id: r.id, differentAccount: r.other }));
+  ranked.sort((a, b) => Number(!a.linkable) - Number(!b.linkable) || Number(a.other) - Number(b.other) || a.tier - b.tier || a.days - b.days || a.gap - b.gap || a.index - b.index);
+  return ranked.map((r) => ({ id: r.id, differentAccount: r.other, linkable: r.linkable }));
 }
 
 /** Ids of the candidates that are the occurrence, best first (see matchAdoptable). */

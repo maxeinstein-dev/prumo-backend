@@ -23,7 +23,7 @@ describe('similarName', () => {
 });
 
 describe('adoptWindowStart', () => {
-  it('reaches back into the previous month only near its end', () => {
+  it('is the earlier of 7 days before the due day and the first of its month (the rule then keeps the day window)', () => {
     expect(adoptWindowStart('2026-11-03')).toBe('2026-10-27');
     expect(adoptWindowStart('2026-11-24')).toBe('2026-11-01');
     expect(ADOPT_DAYS_BEFORE).toBe(7);
@@ -32,9 +32,30 @@ describe('adoptWindowStart', () => {
 });
 
 describe('rankAdoptable', () => {
-  it('takes the same name or alias whatever the amount (the PR #29 rule)', () => {
+  it('takes the same name or alias when the amount is between half and one and a half of the expected one', () => {
     expect(rankAdoptable([row('a', 'Pg *Alfa Seguros Digital', 118.47, '2026-10-23')], base)).toEqual(['a']);
-    expect(rankAdoptable([row('a', 'SEGURO ALFA', 10, '2026-10-02')], base)).toEqual(['a']);
+    expect(rankAdoptable([row('a', 'SEGURO ALFA', 45, '2026-10-21')], base)).toEqual(['a']); // exactly 50%
+    expect(rankAdoptable([row('a', 'SEGURO ALFA', 135, '2026-10-21')], base)).toEqual(['a']); // exactly 150%
+  });
+
+  it('does not take the same name when the amount is outside that band (a market of 35 is not the market of 800)', () => {
+    expect(rankAdoptable([row('a', 'SEGURO ALFA', 10, '2026-10-21')], base)).toEqual([]);
+    expect(rankAdoptable([row('a', 'SEGURO ALFA', 44.1, '2026-10-21')], base)).toEqual([]);
+    expect(rankAdoptable([row('a', 'SEGURO ALFA', 135.7, '2026-10-21')], base)).toEqual([]);
+  });
+
+  it('keeps the day window (7 before to 3 after) for the same name on the own account too: a late payment is not the next month', () => {
+    const own = (date: string) => ({ ...row('a', 'Seguro Alfa', 90, date), accountId: 'acc' });
+    const ctx = { ...base, accountId: 'acc' };
+    expect(rankAdoptable([own('2026-10-17')], ctx)).toEqual(['a']);
+    expect(rankAdoptable([own('2026-10-27')], ctx)).toEqual(['a']);
+    expect(rankAdoptable([own('2026-10-16')], ctx)).toEqual([]);
+    expect(rankAdoptable([own('2026-10-28')], ctx)).toEqual([]);
+  });
+
+  it('the band is taken against any expected value (full or discounted)', () => {
+    expect(rankAdoptable([row('a', 'Seguro Alfa', 39, '2026-10-24')], { ...base, expectedAmounts: [90, 80] })).toEqual([]);
+    expect(rankAdoptable([row('a', 'Seguro Alfa', 39, '2026-10-24')], { ...base, expectedAmounts: [90, 80, 60] })).toEqual(['a']);
   });
 
   it('takes a similar name only with a close amount and near the due day', () => {
@@ -61,7 +82,7 @@ describe('rankAdoptable', () => {
     const ranked = rankAdoptable(
       [
         row('similar', 'Alfa Seguros Digital', 90, '2026-10-24'),
-        row('far', 'Seguro Alfa', 50, '2026-10-02'),
+        row('far', 'Seguro Alfa', 50, '2026-10-18'),
         row('close', 'Seguro Alfa', 50, '2026-10-21'),
         row('similar-off', 'Alfa Seguros Digital', 95, '2026-10-24'),
       ],
@@ -72,11 +93,11 @@ describe('rankAdoptable', () => {
 });
 
 describe('matchAdoptable (P34 L1: one rule for the job, the forecast and the manual entry)', () => {
-  const rent = { names: recurrenceNameKeys('Aluguel', []), expectedAmounts: [1500], dueDay: '2026-12-08', foreignNames: new Set<string>(), accountId: 'checking' };
+  const rent = { names: recurrenceNameKeys('Aluguel', []), expectedAmounts: [1500], dueDay: '2026-12-08', foreignNames: new Set<string>(), accountId: 'checking', otherAccountIds: new Set(['card']) };
   const entry = (id: string, description: string, amount: number, date: string, accountId: string) => ({ id, description, amount, date, accountId });
 
   it('matches the rent typed by hand on 08/12 with the recurrence of 08/12', () => {
-    expect(matchAdoptable([entry('manual', 'Aluguel', 1500, '2026-12-08', 'checking')], rent)).toEqual([{ id: 'manual', differentAccount: false }]);
+    expect(matchAdoptable([entry('manual', 'Aluguel', 1500, '2026-12-08', 'checking')], rent)).toEqual([{ id: 'manual', differentAccount: false, linkable: true }]);
   });
 
   it('does not match a row of another account with another name', () => {
@@ -84,14 +105,14 @@ describe('matchAdoptable (P34 L1: one rule for the job, the forecast and the man
   });
 
   it('matches the same service charged on another account and says the account differs', () => {
-    expect(matchAdoptable([entry('card-row', 'Aluguel', 1500, '2026-12-09', 'card')], rent)).toEqual([{ id: 'card-row', differentAccount: true }]);
-    expect(matchAdoptable([entry('card-row', 'Pg *Aluguel Digital', 1480, '2026-12-05', 'card')], rent)).toEqual([{ id: 'card-row', differentAccount: true }]);
+    expect(matchAdoptable([entry('card-row', 'Aluguel', 1500, '2026-12-09', 'card')], rent)).toEqual([{ id: 'card-row', differentAccount: true, linkable: true }]);
+    expect(matchAdoptable([entry('card-row', 'Pg *Aluguel Digital', 1480, '2026-12-05', 'card')], rent)).toEqual([{ id: 'card-row', differentAccount: true, linkable: true }]);
   });
 
   it('on another account the amount and the window must both fit (the same name alone is not enough)', () => {
     expect(matchAdoptable([entry('far-amount', 'Aluguel', 400, '2026-12-08', 'card')], rent)).toEqual([]);
     expect(matchAdoptable([entry('far-day', 'Aluguel', 1500, '2026-12-20', 'card')], rent)).toEqual([]);
-    expect(matchAdoptable([entry('early', 'Aluguel', 1500, '2026-12-01', 'card')], rent)).toEqual([{ id: 'early', differentAccount: true }]);
+    expect(matchAdoptable([entry('early', 'Aluguel', 1500, '2026-12-01', 'card')], rent)).toEqual([{ id: 'early', differentAccount: true, linkable: true }]);
   });
 
   it('prefers the row of the recurrence account over the same name on another account', () => {
@@ -100,6 +121,60 @@ describe('matchAdoptable (P34 L1: one rule for the job, the forecast and the man
   });
 
   it('keeps the old contract: rankAdoptable without account data matches as before', () => {
-    expect(rankAdoptable([{ id: 'a', description: 'Aluguel', amount: 10, date: '2026-12-02' }], { ...rent, accountId: undefined })).toEqual(['a']);
+    expect(rankAdoptable([{ id: 'a', description: 'Aluguel', amount: 1400, date: '2026-12-02' }], { ...rent, accountId: undefined })).toEqual(['a']);
+  });
+});
+
+describe('matchAdoptable: which other accounts may stand for the recurrence (two people, two accounts)', () => {
+  const sub = { names: recurrenceNameKeys('Assinatura Alfa', []), expectedAmounts: [40], dueDay: '2026-12-08', foreignNames: new Set<string>(), accountId: 'mine' };
+  const entry = (id: string, accountId: string) => ({ id, description: 'Assinatura Alfa', amount: 40, date: '2026-12-08', accountId });
+
+  it('a row on a card linked to the recurrence account covers it, flagged as another account', () => {
+    expect(matchAdoptable([entry('card', 'my-card')], { ...sub, otherAccountIds: new Set(['my-card']) })).toEqual([{ id: 'card', differentAccount: true, linkable: true }]);
+  });
+
+  it('a row on the account of someone else in the household never covers it', () => {
+    expect(matchAdoptable([entry('hers', 'her-card')], { ...sub, otherAccountIds: new Set(['my-card']) })).toEqual([]);
+    expect(matchAdoptable([entry('hers', 'her-card')], sub)).toEqual([]);
+  });
+
+  it('an unlinkable row can still be listed (the read-only report) but is flagged', () => {
+    expect(matchAdoptable([entry('hers', 'her-card')], { ...sub, includeUnlinkable: true })).toEqual([{ id: 'hers', differentAccount: true, linkable: false }]);
+  });
+
+  it('a linkable row comes before an unlinkable one', () => {
+    const rows = [entry('hers', 'her-card'), entry('card', 'my-card')];
+    expect(matchAdoptable(rows, { ...sub, otherAccountIds: new Set(['my-card']), includeUnlinkable: true }).map((m) => m.id)).toEqual(['card', 'hers']);
+  });
+});
+
+describe('matchAdoptable: pairs the user undid and the month the row is marked for', () => {
+  const rent = { names: recurrenceNameKeys('Aluguel', []), expectedAmounts: [1500], dueDay: '2026-12-08', foreignNames: new Set<string>(), accountId: 'checking' };
+  const entry = (extra: Record<string, unknown> = {}) => ({ id: 'row', description: 'Aluguel', amount: 1500, date: '2026-12-08', accountId: 'checking', ...extra });
+
+  it('never takes a row the user undid for this recurrence', () => {
+    expect(matchAdoptable([entry()], { ...rent, rejectedIds: new Set(['row']) })).toEqual([]);
+    expect(matchAdoptable([entry()], { ...rent, rejectedIds: new Set(['other']) })).toHaveLength(1);
+  });
+
+  it('a row marked for November does not cover December', () => {
+    expect(matchAdoptable([entry({ date: '2026-12-03', competenceMonth: '2026-11' })], rent)).toEqual([]);
+  });
+
+  it('a row marked for the occurrence month (or left unmarked) does cover it', () => {
+    expect(matchAdoptable([entry({ competenceMonth: '2026-12' })], rent)).toHaveLength(1);
+    expect(matchAdoptable([entry({ competenceMonth: null })], rent)).toHaveLength(1);
+  });
+
+  it('a row paid at the end of the month before and marked for the next month covers the next month', () => {
+    expect(matchAdoptable([entry({ date: '2026-12-30', competenceMonth: '2027-01' })], { ...rent, dueDay: '2027-01-05' })).toHaveLength(1);
+    expect(matchAdoptable([entry({ date: '2026-12-30', competenceMonth: '2026-12' })], { ...rent, dueDay: '2027-01-05' })).toEqual([]);
+  });
+
+  it('with a reference month (a voucher that refers to the next month) the due month and the reference month are both accepted', () => {
+    const voucher = { ...rent, referenceMonth: '2027-01' };
+    expect(matchAdoptable([entry({ competenceMonth: '2027-01' })], voucher)).toHaveLength(1);
+    expect(matchAdoptable([entry({ competenceMonth: '2026-12' })], voucher)).toHaveLength(1);
+    expect(matchAdoptable([entry({ competenceMonth: '2026-11' })], voucher)).toEqual([]);
   });
 });
