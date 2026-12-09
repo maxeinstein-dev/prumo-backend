@@ -24,7 +24,7 @@ describe('classifyNote', () => {
 
   it('strips stray stars and spaces from the name', () => {
     expect(classifyNote('*Dividir com *Ana')).toMatchObject({ person: 'Ana' });
-    expect(classifyNote('**  Ana  Maria ')).toMatchObject({ kind: 'hint', person: 'Ana Maria' });
+    expect(classifyNote('**  Ana  Zelinda ')).toMatchObject({ kind: 'hint', person: 'Ana Zelinda' });
   });
 
   it('finds the hint in the first segment of the text the importer builds', () => {
@@ -65,7 +65,7 @@ describe('readFreeText', () => {
   });
 
   it('matches multi-word names and punctuation around them', () => {
-    expect(readFreeText('Pizza (com ana maria), sábado', ['ana maria']).mentionedKeys).toEqual(['ana maria']);
+    expect(readFreeText('Pizza (com ana zelinda), sábado', ['ana zelinda']).mentionedKeys).toEqual(['ana zelinda']);
   });
 
   it('spots the sharing words, with their spelled-out form', () => {
@@ -80,7 +80,7 @@ describe('readFreeText', () => {
 describe('reimbursementName', () => {
   it('reads "Reembolso - Nome" with the usual dashes', () => {
     expect(reimbursementName('Reembolso - Otto')).toBe('Otto');
-    expect(reimbursementName('reembolso – Ana Maria')).toBe('Ana Maria');
+    expect(reimbursementName('reembolso – Ana Zelinda')).toBe('Ana Zelinda');
     expect(reimbursementName('Reembolso: *Ana')).toBe('Ana');
   });
 
@@ -111,13 +111,13 @@ describe('classifyNote: what follows the star must look like one person', () => 
   });
 
   it('sends phrases that are not names to review: digits, bills and items, very long names', () => {
-    for (const note of ['*Parcela 3/10', '*Parcela 3 de 10', 'Pagar a conta de luz', 'Pagar a fatura do cartão', 'Pagar a Ana2', '*Dividir com Maria da Silva Santos Lima']) {
+    for (const note of ['*Parcela 3/10', '*Parcela 3 de 10', 'Pagar a conta de luz', 'Pagar a fatura do cartão', 'Pagar a Ana2', '*Dividir com Zelinda da Trovoada Lumiar Lima']) {
       expect(reasonOf(note)).toMatch(/não parece o nome de uma pessoa/);
     }
   });
 
   it('keeps ordinary names as hints, accents and two words included', () => {
-    for (const [note, person] of [['*Dividir com José', 'José'], ['*Ana Paula', 'Ana Paula'], ['Pagar a Maria da Silva', 'Maria da Silva'], ['*Eduardo', 'Eduardo']] as const) {
+    for (const [note, person] of [['*Dividir com José', 'José'], ['*Ana Paula', 'Ana Paula'], ['Pagar a Zelinda da Trovoada', 'Zelinda da Trovoada'], ['*Eduardo', 'Eduardo']] as const) {
       expect(classifyNote(note)).toMatchObject({ kind: 'hint', person });
     }
     // a name that merely contains the letter e is not a conjunction
@@ -127,9 +127,9 @@ describe('classifyNote: what follows the star must look like one person', () => 
 
 describe('buildFreeTextMatcher', () => {
   it('reads many notes against the same keys, in order of appearance', () => {
-    const matcher = buildFreeTextMatcher(['ana', 'bia', 'ana maria']);
+    const matcher = buildFreeTextMatcher(['ana', 'bia', 'ana zelinda']);
     expect(matcher.read('Bia e Ana foram').mentionedKeys).toEqual(['bia', 'ana']);
-    expect(matcher.read('com Ana Maria hoje').mentionedKeys).toEqual(['ana', 'ana maria']);
+    expect(matcher.read('com Ana Zelinda hoje').mentionedKeys).toEqual(['ana', 'ana zelinda']);
     expect(matcher.read('ninguem').mentionedKeys).toEqual([]);
   });
 

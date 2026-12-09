@@ -3,12 +3,12 @@ import { parseCapture } from './index.js';
 
 const GM = 'com.google.android.gm';
 const pixText = (value: string, extra = '') =>
-  `Seu Pix foi enviado\nConfira o comprovante e os dados de quem recebeu o Pix.\nSeu Pix de R$ ${value} foi enviado\nQuinta-feira, 12 de novembro de 2026, às 10:15:30.\nMARIA FICTICIA DA SILVA\nCPF/CNPJ: ***.123.456-**\nMercado Pago${extra}`;
+  `Seu Pix foi enviado\nConfira o comprovante e os dados de quem recebeu o Pix.\nSeu Pix de R$ ${value} foi enviado\nQuinta-feira, 12 de novembro de 2026, às 10:15:30.\nZELINDA FICTICIA DA TROVOADA\nCPF/CNPJ: ***.123.456-**\nMercado Pago${extra}`;
 
 describe('Mercado Pago Pix sent, notified by Gmail', () => {
   it('reads the amount and the receiver name as an expense, never the document', () => {
     const parsed = parseCapture({ package: GM, title: 'Mercado Pago', text: pixText('1.234,56') });
-    expect(parsed).toEqual({ kind: 'PIX_OUT', type: 'EXPENSE', amountCents: 123456, amount: 1234.56, method: 'PIX', description: 'MARIA FICTICIA DA SILVA' });
+    expect(parsed).toEqual({ kind: 'PIX_OUT', type: 'EXPENSE', amountCents: 123456, amount: 1234.56, method: 'PIX', description: 'ZELINDA FICTICIA DA TROVOADA' });
     expect(JSON.stringify(parsed)).not.toContain('123.456');
   });
 

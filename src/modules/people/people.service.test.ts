@@ -50,12 +50,12 @@ function error(statusCode: number, message?: string | RegExp) {
 
 describe('people: create, list, update, delete', () => {
   it('creates a person with aliases and lists it', async () => {
-    const created = await createPerson({ householdId: HH, name: 'Bia Souza', aliases: ['Biazinha', 'B.'] });
+    const created = await createPerson({ householdId: HH, name: 'Bia Arvoredo', aliases: ['Biazinha', 'B.'] });
 
     expect(created).toEqual({
       id: expect.any(String),
       householdId: HH,
-      name: 'Bia Souza',
+      name: 'Bia Arvoredo',
       aliases: ['Biazinha', 'B.'],
       userId: null,
       isActive: true,
@@ -966,7 +966,7 @@ describe('cleanPersonName', () => {
     expect(cleaned.includes('\uFFFD')).toBe(false);
     // no lone surrogate survives
     expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(cleaned)).toBe(false);
-    expect(cleanPersonName('**  Ana   Maria ')).toBe('Ana Maria');
+    expect(cleanPersonName('**  Ana   Zelinda ')).toBe('Ana Zelinda');
   });
 });
 
