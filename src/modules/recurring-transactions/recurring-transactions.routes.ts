@@ -17,6 +17,7 @@ import {
 } from './recurring-transactions.schema.js';
 import { applyDetectedRecurrences, detectRecurringTransactions } from './recurring-detect.service.js';
 import * as recurringTransactionsService from './recurring-transactions.service.js';
+import { requestLocale } from '../../shared/i18n/locale.js';
 
 export async function recurringTransactionRoutes(app: FastifyInstance) {
   // All routes require authentication
@@ -212,7 +213,7 @@ export async function recurringTransactionRoutes(app: FastifyInstance) {
   }, async (request, reply) => {
     const input = detectApplySchema.parse(request.body);
     await requireEditor(request, input.householdId);
-    const data = await applyDetectedRecurrences(input);
+    const data = await applyDetectedRecurrences({ ...input, locale: requestLocale(request) });
     return reply.status(201).send({ success: true, data });
   });
 

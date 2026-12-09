@@ -141,4 +141,9 @@ describe('checkCards', () => {
     const result = await checkCards({ householdId: 'hh', db: db as never, client: client('LOGIN_ERROR'), loadInvoice: async () => { throw new Error('no'); } });
     expect(result).toEqual([{ prumoAccountId: 'acc-card', accountName: 'Cartão Exemplo', blocked: 'A autorização deste banco venceu: reconecte no Meu Pluggy.' }]);
   });
+
+  it('an expired authorization is reported in the language of the account asking (fase 5 do inglês)', async () => {
+    const result = await checkCards({ householdId: 'hh', db: db as never, client: client('LOGIN_ERROR'), loadInvoice: async () => { throw new Error('no'); }, locale: 'en-US' });
+    expect(result).toEqual([{ prumoAccountId: 'acc-card', accountName: 'Cartão Exemplo', blocked: "This bank's authorization expired: reconnect it in Meu Pluggy." }]);
+  });
 });

@@ -12,6 +12,7 @@ import { effectiveClosingDay } from '../accounts/closing-day.js';
 import { blockedText } from './open-finance.analyze.js';
 import { compareInstallments, invoiceMonthOf, invoiceRange, type InstallmentCheck } from './open-finance.installments.js';
 import { PluggyError, type PluggyBill, type PluggyClient } from './pluggy.client.js';
+import type { AppLocale } from '../../shared/i18n/locale.js';
 
 /**
  * Installments are checked from the last closed invoice to 11 after the open one (Pluggy lists up to ~400 days ahead).
@@ -125,6 +126,8 @@ export async function checkCards(input: {
   today?: string;
   /** Keeps the installment check of a card (the log of differences); a failure here never breaks the check. */
   record?: (accountId: string, check: InstallmentCheck) => Promise<void>;
+  /** Language of the account asking, for the "blocked" text; Portuguese when absent (the daily job). */
+  locale?: AppLocale;
 }): Promise<CardCheck[]> {
   const today = input.today ?? new Date().toISOString().slice(0, 10);
   const links = (
@@ -145,7 +148,7 @@ export async function checkCards(input: {
     const account = accounts.find((a) => a.id === link.accountId && a.type === 'CREDIT');
     if (!account) continue;
     const item = await input.client.getItem(link.pluggyItemId);
-    const blocked = blockedText(item.status, item.executionStatus);
+    const blocked = blockedText(item.status, item.executionStatus, input.locale);
     if (blocked) {
       checks.push({ prumoAccountId: account.id, accountName: account.name, blocked });
       continue;

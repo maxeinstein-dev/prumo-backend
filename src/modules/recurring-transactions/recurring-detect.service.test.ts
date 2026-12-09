@@ -133,6 +133,22 @@ describe('applyDetectedRecurrences', () => {
     expect(result.warnings.join(' ')).toMatch(/dia 31/);
   });
 
+  it('writes the warnings in English for an English account (fase 5 do inglês)', async () => {
+    seedSeries('Streaming Alfa', [6, 7, 8, 9, 10], 21.9, {}, 3);
+    seedSeries('Revista Rho', [6, 7, 8, 9, 10], 30);
+    seedRecurrence({ householdId: HH, accountId: CARD, description: 'Clube Fixo', amount: 10, nextRunAt: day(11) });
+    const a = await candidateId('Streaming Alfa');
+    const b = await candidateId('Revista Rho');
+    const result = await applyDetectedRecurrences(
+      { householdId: HH, items: [{ id: a, dayOfMonth: 31 }, { id: b, description: 'clube fixo' }], locale: 'en-US' },
+      NOW,
+    );
+    expect(result.warnings).toEqual([
+      '"Streaming Alfa": day 31; in shorter months it runs on the last day of the month.',
+      '"clube fixo" skipped: there is already an equal active recurrence on this account.',
+    ]);
+  });
+
   it('skips a month that already has a pending occurrence', async () => {
     seedSeries('Streaming Alfa', [6, 7, 8, 9], 21.9, {}, 3);
     seedTransaction({ householdId: HH, accountId: CARD, description: 'Streaming Alfa', amount: 21.9, date: day(10, 3), paid: false });

@@ -15,6 +15,7 @@ import { loadSavingsSummary } from './savings-summary.loader.js';
 import { loadIncomeSplit } from './income-split.loader.js';
 import { loadPurchaseSimulation } from './purchase-simulation.loader.js';
 import * as dashboardService from './dashboard.service.js';
+import { requestLocale } from '../../shared/i18n/locale.js';
 
 export async function dashboardRoutes(app: FastifyInstance) {
   // All routes require authentication
@@ -307,7 +308,7 @@ export async function dashboardRoutes(app: FastifyInstance) {
     const householdId = query.householdId || await ensurePersonalHousehold(request);
     await requireHouseholdMember(request, householdId);
 
-    const data = await loadCashFlow({ householdId, accountId: query.accountId, days: query.days });
+    const data = await loadCashFlow({ householdId, accountId: query.accountId, days: query.days, locale: requestLocale(request) });
     return reply.send({ success: true, data });
   });
   /**

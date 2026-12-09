@@ -4,6 +4,7 @@ import { prisma } from '../../shared/db/prisma.js';
 import { NotFoundError, ConflictError, BadRequestError } from '../../shared/errors/index.js';
 import type { CreateHouseholdInput, UpdateHouseholdInput, InviteMemberInput } from './households.schema.js';
 import { CategoryName, CategoryType, getDefaultCategoriesByType, getCategoryColor } from '../../shared/enums/index.js';
+import { resolveLocale } from '../../shared/i18n/locale.js';
 
 /**
  * Create a new household with the creator as OWNER
@@ -257,6 +258,7 @@ export async function inviteMember(householdId: string, inviterId: string, input
       inviterName: inviter?.displayName || inviter?.email || 'Usuário',
       role: input.role,
       expiresAt,
+      locale: resolveLocale(user.locale),
     });
   } catch (error) {
     // Log error but don't fail invite creation if notification fails

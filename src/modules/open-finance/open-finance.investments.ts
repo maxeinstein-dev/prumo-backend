@@ -8,6 +8,7 @@
  */
 import { blockedText } from './open-finance.analyze.js';
 import type { PluggyClient, PluggyInvestment } from './pluggy.client.js';
+import type { AppLocale } from '../../shared/i18n/locale.js';
 
 const EXCHANGE_SUBTYPES = new Set(['STOCK', 'REAL_ESTATE_FUND', 'BDR', 'ETF']);
 
@@ -93,6 +94,8 @@ export async function checkInvestments(input: {
   db: InvestmentsDb;
   client: PluggyClient;
   loadPortfolio: (accountId: string) => Promise<PrumoPortfolio>;
+  /** Language of the account asking, for the "blocked" text; Portuguese when absent (the daily job). */
+  locale?: AppLocale;
 }): Promise<InvestmentsCheck[]> {
   const links = (
     await input.db.openFinanceLink.findMany({
@@ -112,7 +115,7 @@ export async function checkInvestments(input: {
     const account = accounts.find((a) => a.id === link.accountId && a.type === 'INVESTMENT');
     if (!account) continue;
     const item = await input.client.getItem(link.pluggyItemId);
-    const blocked = blockedText(item.status, item.executionStatus);
+    const blocked = blockedText(item.status, item.executionStatus, input.locale);
     if (blocked) {
       checks.push({ prumoAccountId: account.id, accountName: account.name, blocked });
       continue;

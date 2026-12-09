@@ -77,7 +77,7 @@ describe('GET /dashboard/cash-flow', () => {
     const res = await get(`?householdId=${HH}`);
     expect(res.statusCode).toBe(200);
     expect(m.member).toHaveBeenCalledWith(expect.anything(), HH);
-    expect(m.load).toHaveBeenCalledWith({ householdId: HH, accountId: undefined, days: 90 });
+    expect(m.load).toHaveBeenCalledWith({ householdId: HH, accountId: undefined, days: 90, locale: 'pt-BR' });
     const body = res.json();
     expect(body.success).toBe(true);
     expect(body.data.startingBalance).toBe(1500);
@@ -137,7 +137,7 @@ describe('GET /dashboard/cash-flow', () => {
 
   it('passes the account and the days through', async () => {
     await get(`?householdId=${HH}&accountId=${ACC}&days=30`);
-    expect(m.load).toHaveBeenCalledWith({ householdId: HH, accountId: ACC, days: 30 });
+    expect(m.load).toHaveBeenCalledWith({ householdId: HH, accountId: ACC, days: 30, locale: 'pt-BR' });
   });
 
   it('uses the personal household when none is given', async () => {
@@ -194,3 +194,31 @@ describe('GET /dashboard/cash-flow', () => {
     expect((await get(`?householdId=${HH}&days=180`)).statusCode).toBe(200);
   });
 });
+
+// The payroll descriptions of the forecast follow the language of the account asking (fase 5 do inglês): the household
+// check reads it from the account and the route hands it to the loader.
+describe('GET /dashboard/cash-flow language', () => {
+  let app: FastifyInstance;
+  beforeAll(async () => {
+    app = Fastify({ logger: false });
+    app.setErrorHandler(errorHandler);
+    await app.register(dashboardRoutes, { prefix: '/dashboard' });
+    await app.ready();
+  });
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('passes the locale of the account to the loader', async () => {
+    vi.clearAllMocks();
+    m.member.mockImplementation(async (request: { userLocale?: string }) => {
+      request.userLocale = 'en-US';
+      return {} as never;
+    });
+    m.load.mockResolvedValue(sample() as never);
+    const res = await app.inject({ method: 'GET', url: `/dashboard/cash-flow?householdId=${HH}&days=30`, headers: AUTH });
+    expect(res.statusCode).toBe(200);
+    expect(m.load).toHaveBeenCalledWith(expect.objectContaining({ householdId: HH, locale: 'en-US' }));
+  });
+});
+

@@ -10,6 +10,8 @@
  * The secret itself is only handed to the credential check; it never reaches a notification, a log or the result.
  */
 
+import { formatDayFor, resolveLocale, type AppLocale } from '../../shared/i18n/locale.js';
+
 export const SECRET_VALIDITY_DAYS = 180;
 
 export type ReminderStage = '30d' | '7d' | 'expired' | 'refused';
@@ -19,7 +21,10 @@ export interface SecretCheckDb {
     findMany(args: { distinct: ['householdId']; select: { householdId: true } }): Promise<Array<{ householdId: string }>>;
   };
   householdMember: {
-    findMany(args: { where: { householdId: { in: string[] } }; select: { userId: true } }): Promise<Array<{ userId: string }>>;
+    findMany(args: {
+      where: { householdId: { in: string[] } };
+      select: { userId: true; user: { select: { locale: true } } };
+    }): Promise<Array<{ userId: string; user?: { locale: string | null } | null }>>;
   };
   notification: {
     findFirst(args: {
@@ -44,11 +49,6 @@ function parseDay(value: string): number | null {
   return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === value ? ms : null;
 }
 
-function brDate(ymd: string): string {
-  const [y, m, d] = ymd.split('-');
-  return `${d}/${m}/${y}`;
-}
-
 export function secretReminderStage(
   createdAt: string,
   today: string,
@@ -63,25 +63,47 @@ export function secretReminderStage(
   return { expiresOn: new Date(expires).toISOString().slice(0, 10), daysLeft, stage };
 }
 
-function messageFor(stage: ReminderStage, expiresOn: string, daysLeft: number): { title: string; message: string } {
+function messageFor(stage: ReminderStage, expiresOn: string, daysLeft: number, locale: AppLocale): { title: string; message: string } {
+  const day = formatDayFor(expiresOn, locale);
+  if (locale === 'en-US') {
+    const steps =
+      'Create a new Client Secret in the Pluggy dashboard (dashboard.pluggy.ai), replace PLUGGY_CLIENT_SECRET on Render and in ' +
+      'the prumo-ops secrets, and set PLUGGY_SECRET_CREATED_AT to today.';
+    if (stage === 'refused') {
+      return {
+        title: 'Pluggy refused the secret',
+        message: `Pluggy did not accept the Open Finance keys (the current secret would expire on ${day}). ${steps}`,
+      };
+    }
+    if (stage === 'expired') {
+      return {
+        title: 'The Pluggy secret expired',
+        message: `The Open Finance Client Secret expired on ${day} and the banks are no longer read. ${steps}`,
+      };
+    }
+    return {
+      title: 'Renew the Pluggy secret',
+      message: `The Open Finance Client Secret expires on ${day} (${daysLeft} days left). ${steps}`,
+    };
+  }
   const steps =
     'Gere um novo Client Secret no painel da Pluggy (dashboard.pluggy.ai), troque PLUGGY_CLIENT_SECRET no Render e nos ' +
     'segredos do prumo-ops e atualize PLUGGY_SECRET_CREATED_AT com a data de hoje.';
   if (stage === 'refused') {
     return {
       title: 'A Pluggy recusou o segredo',
-      message: `A Pluggy não aceitou as chaves do Open Finance (o segredo atual venceria em ${brDate(expiresOn)}). ${steps}`,
+      message: `A Pluggy não aceitou as chaves do Open Finance (o segredo atual venceria em ${day}). ${steps}`,
     };
   }
   if (stage === 'expired') {
     return {
       title: 'O segredo da Pluggy venceu',
-      message: `O Client Secret do Open Finance venceu em ${brDate(expiresOn)} e a leitura dos bancos parou. ${steps}`,
+      message: `O Client Secret do Open Finance venceu em ${day} e a leitura dos bancos parou. ${steps}`,
     };
   }
   return {
     title: 'Renove o segredo da Pluggy',
-    message: `O Client Secret do Open Finance vence em ${brDate(expiresOn)} (faltam ${daysLeft} dias). ${steps}`,
+    message: `O Client Secret do Open Finance vence em ${day} (faltam ${daysLeft} dias). ${steps}`,
   };
 }
 
@@ -105,20 +127,26 @@ export async function runPluggySecretCheck(options: {
   if (!stage) return { status: 'ok', expiresOn, daysLeft, notified: 0 };
 
   const reminderKey = `pluggy-secret:${expiresOn}:${stage}`;
-  const { title, message } = messageFor(stage, expiresOn, daysLeft);
 
   const households = (await db.openFinanceLink.findMany({ distinct: ['householdId'], select: { householdId: true } })).map(
     (row) => row.householdId,
   );
   let notified = 0;
   if (households.length > 0) {
-    const members = await db.householdMember.findMany({ where: { householdId: { in: households } }, select: { userId: true } });
-    for (const userId of [...new Set(members.map((row) => row.userId))]) {
+    const members = await db.householdMember.findMany({
+      where: { householdId: { in: households } },
+      select: { userId: true, user: { select: { locale: true } } },
+    });
+    // One reminder per person, in the language of their account
+    const localeOf = new Map<string, AppLocale>();
+    for (const row of members) if (!localeOf.has(row.userId)) localeOf.set(row.userId, resolveLocale(row.user?.locale));
+    for (const [userId, locale] of localeOf) {
       const existing = await db.notification.findFirst({
         where: { userId, metadata: { path: ['reminderKey'], equals: reminderKey } },
         select: { id: true },
       });
       if (existing) continue;
+      const { title, message } = messageFor(stage, expiresOn, daysLeft, locale);
       await db.notification.create({
         data: {
           userId,

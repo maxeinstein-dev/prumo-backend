@@ -17,6 +17,7 @@ import type { DetectApplyInput, DetectRecurringInput } from './recurring-transac
 import { lockCustomCategory } from '../../shared/utils/categoryLock.js';
 import { AppError } from '../../shared/errors/index.js';
 import { isCustomCategoryName } from '../../shared/utils/categoryHelpers.js';
+import type { AppLocale } from '../../shared/i18n/locale.js';
 
 /** The slice of the Prisma client the detection reads from (the client itself, or a transaction's). */
 type DetectClient = Pick<Prisma.TransactionClient, 'account' | 'transaction' | 'recurringTransaction'>;
@@ -139,10 +140,11 @@ function firstRunDay(candidate: DetectedCandidate, dayOfMonth: number): string {
  * each recurrence is linked to it without touching any balance. The caller has checked EDITOR on the household.
  */
 export async function applyDetectedRecurrences(
-  input: DetectApplyInput,
+  input: DetectApplyInput & { /** Language of the account asking, for the warnings. */ locale?: AppLocale },
   now: Date = new Date(),
 ): Promise<DetectApplyResult> {
   const { householdId } = input;
+  const en = input.locale === 'en-US';
   const minMonths = input.minMonths ?? DEFAULT_MIN_MONTHS;
   const months = input.months ?? DEFAULT_WINDOW_MONTHS;
 
@@ -187,7 +189,11 @@ export async function applyDetectedRecurrences(
         const equivalence = `${candidate.accountId}|${normalizeDescription(description)}`;
         if (createdKeys.has(equivalence)) {
           result.skipped += 1;
-          result.warnings.push(`"${description}" ignorada: outra recorrência igual foi criada nesta chamada.`);
+          result.warnings.push(
+            en
+              ? `"${description}" skipped: an equal recurrence was already created in this request.`
+              : `"${description}" ignorada: outra recorrência igual foi criada nesta chamada.`,
+          );
           continue;
         }
         if (item.description !== undefined && normalizeDescription(description) !== candidate.key) {
@@ -197,7 +203,11 @@ export async function applyDetectedRecurrences(
           });
           if (clash.some((r) => normalizeDescription(r.description) === normalizeDescription(description))) {
             result.skipped += 1;
-            result.warnings.push(`"${description}" ignorada: já existe uma recorrência ativa igual nesta conta.`);
+            result.warnings.push(
+              en
+                ? `"${description}" skipped: there is already an equal active recurrence on this account.`
+                : `"${description}" ignorada: já existe uma recorrência ativa igual nesta conta.`,
+            );
             continue;
           }
         }
@@ -233,7 +243,9 @@ export async function applyDetectedRecurrences(
 
         if (dayOfMonth > 28) {
           result.warnings.push(
-            `"${description}": dia ${dayOfMonth}; nos meses mais curtos a execução cai no último dia do mês.`,
+            en
+              ? `"${description}": day ${dayOfMonth}; in shorter months it runs on the last day of the month.`
+              : `"${description}": dia ${dayOfMonth}; nos meses mais curtos a execução cai no último dia do mês.`,
           );
         }
       }
