@@ -2,7 +2,8 @@ import { prisma } from '../../shared/db/prisma.js';
 import { BadRequestError, NotFoundError } from '../../shared/errors/index.js';
 import { addMonthKey } from '../transactions/credit-card-commitment.js';
 import { projectRecurrence, toCents, type ForecastRecurrence, type InvoiceState } from '../transactions/credit-card-invoice-forecast.js';
-import { calculateCreditCardInvoice, utcToday } from '../transactions/transactions.service.js';
+import { calculateCreditCardInvoice } from '../transactions/transactions.service.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 import type { InvoiceAllocation } from '../transactions/credit-card-invoice.service.js';
 import { invoicePaymentCardId, invoicePaymentOfCardWhere, isInvoicePayment } from '../transactions/invoice-payment-link.js';
 import { dayString, localDate } from '../recurring-transactions/recurring-dates.js';
@@ -139,7 +140,8 @@ export interface CashFlowParams {
  */
 export async function loadCashFlow(params: CashFlowParams): Promise<CashFlowProjection & { currency: string | null }> {
   const { householdId, days } = params;
-  const today = dayString(params.today ?? utcToday());
+  // "Today" is the Sao Paulo day (P34 L2): a bill due today is not "atrasado" before the day ends there
+  const today = params.today ? dayString(params.today) : saoPauloToday();
   const end = addDays(today, days);
   const endUtc = new Date(Date.UTC(Number(end.slice(0, 4)), Number(end.slice(5, 7)) - 1, Number(end.slice(8, 10))));
 

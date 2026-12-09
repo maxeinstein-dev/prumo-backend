@@ -38,6 +38,7 @@ export async function recurringTransactionRoutes(app: FastifyInstance) {
         type: 'object',
         properties: {
           householdId: { type: 'string', format: 'uuid' },
+          type: { type: 'string', enum: ['INCOME', 'EXPENSE'] },
         },
       },
       response: {
@@ -45,9 +46,9 @@ export async function recurringTransactionRoutes(app: FastifyInstance) {
           type: 'object',
           properties: {
             success: { type: 'boolean' },
-            data: { 
-              type: 'array', 
-              items: { type: 'object', additionalProperties: true } 
+            data: {
+              type: 'array',
+              items: { type: 'object', additionalProperties: true }
             },
           },
         },

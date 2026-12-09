@@ -301,9 +301,9 @@ export async function getRecurringTransaction(recurringId: string) {
 export async function listRecurringTransactions(
   query: ListRecurringTransactionsQuery
 ) {
-  const { householdId, isActive } = query;
+  const { householdId, isActive, type } = query;
 
-  const recurring = await prisma.recurringTransaction.findMany({
+  const found = await prisma.recurringTransaction.findMany({
     where: {
       householdId,
       ...(isActive !== undefined && { isActive }),
@@ -317,10 +317,14 @@ export async function listRecurringTransactions(
     orderBy: [{ isActive: 'desc' }, { nextRunAt: 'asc' }],
   });
 
+  // The kind is not a column: it is the category's (income or not), the same rule the forecast uses
+  const batch = await forecastBatch(prisma, found);
+  // type=INCOME / type=EXPENSE (the Renda and Despesas screens): only that kind; no filter, both
+  const recurring = type ? found.filter((r) => batch.isIncome(r) === (type === 'INCOME')) : found;
+
   const last = await lastOccurrenceDates(householdId as string, recurring.map((r) => r.id));
   // What each recurrence expects for its next occurrence (CONSERVATIVE reads the confirmed history)
   // (two queries for the whole list, not two per recurrence)
-  const batch = await forecastBatch(prisma, recurring);
   const forecasts = recurring.map((r) => batch.expected(r, referenceMonthOf(r.nextRunAt, r.competenceOffsetMonths)));
   const today = localTodayString();
   const defaultShares = await loadDefaultShares(prisma, householdId as string, recurring.map((r) => r.id));

@@ -153,6 +153,8 @@ export type RecurringTransactionIdParam = z.infer<
 export const listRecurringTransactionsQuerySchema = z.object({
   householdId: z.string().uuid().optional(), // Optional - will use personal household if not provided
   isActive: z.coerce.boolean().optional(),
+  // Kind of the recurrence, decided by its category (income categories are INCOME, the rest EXPENSE)
+  type: z.enum(['INCOME', 'EXPENSE']).optional(),
 });
 
 export type ListRecurringTransactionsQuery = z.infer<
