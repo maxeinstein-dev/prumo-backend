@@ -219,14 +219,14 @@ describe('parseShareHint', () => {
   });
 
   it('is case/accent-insensitive and keeps the person casing', () => {
-    expect(parseShareHint('  * DIVIDIR COM Maria José ')).toEqual({
+    expect(parseShareHint('  * DIVIDIR COM Zelinda José ')).toEqual({
       kind: 'split',
-      person: 'Maria José',
+      person: 'Zelinda José',
       percent: 50,
     });
-    expect(parseShareHint('pagar à Maria')).toEqual({
+    expect(parseShareHint('pagar à Zelinda')).toEqual({
       kind: 'owed_by_me',
-      person: 'Maria',
+      person: 'Zelinda',
     });
     expect(parseShareHint('*REEMBOLSAR')).toEqual({
       kind: 'reimbursable',

@@ -895,7 +895,7 @@ describe('organize: new people are a decision for the user', () => {
   });
 
   it('collective, compound and non-person phrases after the star go to review with a reason, never to a new person', async () => {
-    const cases = ['*Dividir com todo mundo', '*Dividir com a galera', '*Todos', '*Dividir com Ana e Bia', '*Dividir com Ana, Bia', '*Parcela 3/10', 'Pagar a conta de luz', '*Dividir com Maria da Silva Santos Lima'];
+    const cases = ['*Dividir com todo mundo', '*Dividir com a galera', '*Todos', '*Dividir com Ana e Bia', '*Dividir com Ana, Bia', '*Parcela 3/10', 'Pagar a conta de luz', '*Dividir com Zelinda da Trovoada Lumiar Lima'];
     const txs = cases.map((notes, i) => expense({ notes, date: `2026-10-${String(i + 1).padStart(2, '0')}` }));
 
     const p = await preview();

@@ -611,11 +611,11 @@ describe('POST /captures: Gmail senders and duplicate e-mails', () => {
   const googlePay = (over: Record<string, unknown> = {}) =>
     item({ package: GM, title: 'Google Pay', text: 'Seu Pix de R$10,00 no Google Pay foi realizado com sucesso.', postedAt: '2026-11-15T12:03:00.000Z', ...over });
   const mpSent = (over: Record<string, unknown> = {}) =>
-    item({ package: MP, title: 'Seu Pix foi enviado', text: 'O Pix de R$ 10.00 foi feito para MARIA FICTICIA, CPF: ∗∗∗.123.456-∗∗.', postedAt: '2026-11-15T12:00:00.000Z', ...over });
+    item({ package: MP, title: 'Seu Pix foi enviado', text: 'O Pix de R$ 10.00 foi feito para ZELINDA FICTICIA, CPF: ∗∗∗.123.456-∗∗.', postedAt: '2026-11-15T12:00:00.000Z', ...over });
 
   it('never stores an e-mail from a sender that is not a bank: it answers ignored', async () => {
     const token = await newToken();
-    const res = await post(token, { items: [item({ package: GM, title: 'Maria Silva', text: 'Oi, tudo bem? O almoço de domingo...' }), googlePay()] });
+    const res = await post(token, { items: [item({ package: GM, title: 'Zelinda Trovoada', text: 'Oi, tudo bem? O almoço de domingo...' }), googlePay()] });
     expect(res.statusCode).toBe(200);
     expect(res.json().data.results.map((r: { status: string }) => r.status)).toEqual(['ignored', 'created']);
     expect(store.captures).toHaveLength(1);

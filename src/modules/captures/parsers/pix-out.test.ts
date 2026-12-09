@@ -6,7 +6,7 @@ import { parseCapture } from './index.js';
 // Invented data only, in the mold of the notifications seen on the phone on 15/11/2026 (values and names changed).
 const MP = 'com.mercadopago.wallet';
 const GM = 'com.google.android.gm';
-const mpSent = (value: string, tail = 'MARIA FICTICIA DA SILVA, CPF: ∗∗∗.123.456-∗∗.') => `O Pix de R$ ${value} foi feito para ${tail}`;
+const mpSent = (value: string, tail = 'ZELINDA FICTICIA DA TROVOADA, CPF: ∗∗∗.123.456-∗∗.') => `O Pix de R$ ${value} foi feito para ${tail}`;
 
 describe('parseDotDecimalCents (amount written with a decimal point)', () => {
   it('reads two decimals after a point, with or without comma thousands', () => {
@@ -29,7 +29,7 @@ describe('Mercado Pago: Pix sent, notified by the app', () => {
     const parsed = parseCapture({ package: MP, title: 'Seu Pix foi enviado', text: mpSent('10.00') });
     expect(parsed).toEqual({
       kind: 'PIX_OUT', type: 'EXPENSE', amountCents: 1000, amount: 10, method: 'PIX',
-      merchant: 'MARIA FICTICIA DA SILVA', description: 'MARIA FICTICIA DA SILVA',
+      merchant: 'ZELINDA FICTICIA DA TROVOADA', description: 'ZELINDA FICTICIA DA TROVOADA',
     });
     expect(JSON.stringify(parsed)).not.toContain('123.456');
   });
@@ -45,7 +45,7 @@ describe('Mercado Pago: Pix sent, notified by the app', () => {
   it('falls back to "Pix enviado" without a name, and does not understand a text without a readable amount', () => {
     expect(parseCapture({ package: MP, title: null, text: 'O Pix de R$ 7.50 foi feito para , CPF: ∗∗∗.123.456-∗∗.' })).toMatchObject({ description: 'Pix enviado' });
     expect(parseCapture({ package: MP, title: null, text: mpSent('1.0') })).toBeNull();
-    expect(parseCapture({ package: MP, title: null, text: 'O Pix foi feito para MARIA.' })).toBeNull();
+    expect(parseCapture({ package: MP, title: null, text: 'O Pix foi feito para ZELINDA.' })).toBeNull();
   });
 
   it('keeps reading the Pix deposit as before', () => {
@@ -62,7 +62,7 @@ describe('Gmail: which senders are read', () => {
   });
 
   it('refuses anyone else, the banks without a reader, a grouped notification and a missing title', () => {
-    for (const s of ['Maria Silva', 'XP Investimentos', 'XP', 'Nubank', 'Inter', 'Banco Inter', 'PagBank', 'PagSeguro', 'Internacional FC', '2 novas mensagens', 'Google', 'Pay', '', null]) {
+    for (const s of ['Zelinda Trovoada', 'XP Investimentos', 'XP', 'Nubank', 'Inter', 'Banco Inter', 'PagBank', 'PagSeguro', 'Internacional FC', '2 novas mensagens', 'Google', 'Pay', '', null]) {
       expect(isAllowedGmailSender(s), String(s)).toBe(false);
     }
   });
@@ -87,7 +87,7 @@ describe('Gmail: Pix paid with Google Pay', () => {
     const both = 'Seu Pix de R$37,50 no Google Pay foi realizado com sucesso\nConfira mais detalhes na Carteira do Google\n\n' + body;
     expect(parseCapture({ package: GM, title: 'Google Pay', text: both })).toMatchObject({ amountCents: 3750 });
     expect(parseCapture({ package: GM, title: 'Google Pay', text: 'Seu Pix foi concluído com sucesso.' })).toBeNull();
-    expect(parseCapture({ package: GM, title: 'Maria Silva', text: body })).toBeNull();
+    expect(parseCapture({ package: GM, title: 'Zelinda Trovoada', text: body })).toBeNull();
   });
 
   it('reads the sentence in any line of the e-mail preview', () => {
@@ -96,7 +96,7 @@ describe('Gmail: Pix paid with Google Pay', () => {
 
   it('does not understand another Google Pay e-mail, nor this text from another sender', () => {
     expect(parseCapture({ package: GM, title: 'Google Pay', text: 'Novidades do Google Pay: até R$ 50,00 de volta.' })).toBeNull();
-    expect(parseCapture({ package: GM, title: 'Maria Silva', text: text('10,00') })).toBeNull();
+    expect(parseCapture({ package: GM, title: 'Zelinda Trovoada', text: text('10,00') })).toBeNull();
   });
 
   it('reads nothing from a bank sender without a reader', () => {

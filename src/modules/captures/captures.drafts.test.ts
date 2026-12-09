@@ -908,7 +908,7 @@ describe('POST /captures/reparse', () => {
   it('after reading again, dismisses the e-mail that repeats a Pix the older reader did not understand', async () => {
     const MP = 'com.mercadopago.wallet';
     const GM = 'com.google.android.gm';
-    addCapture(1, { package: MP, title: 'Seu Pix foi enviado', text: 'O Pix de R$ 10.00 foi feito para MARIA FICTICIA, CPF: ∗∗∗.123.456-∗∗.', parserVersion: 4 });
+    addCapture(1, { package: MP, title: 'Seu Pix foi enviado', text: 'O Pix de R$ 10.00 foi feito para ZELINDA FICTICIA, CPF: ∗∗∗.123.456-∗∗.', parserVersion: 4 });
     addCapture(2, {
       package: GM, title: 'Google Pay', text: 'Seu Pix de R$10,00 no Google Pay foi realizado com sucesso.', parserVersion: PARSER_VERSION,
       parsed: { kind: 'WALLET_PIX_OUT', type: 'EXPENSE', amountCents: 1000, amount: 10, method: 'PIX', description: 'Pix pelo Google Pay' },
@@ -1039,7 +1039,7 @@ describe('own transfer between two captures', () => {
   const GM = 'com.google.android.gm';
   const NUBANK_ACCOUNT = '11111111-2222-4333-8444-555555555555';
   const outflow = (n: number, over: Row = {}) => addCapture(n, {
-    package: MP, title: 'Seu Pix foi enviado', parsed: { kind: 'PIX_OUT', type: 'EXPENSE', amountCents: 1000, amount: 10, method: 'PIX', description: 'MARIA' }, ...over,
+    package: MP, title: 'Seu Pix foi enviado', parsed: { kind: 'PIX_OUT', type: 'EXPENSE', amountCents: 1000, amount: 10, method: 'PIX', description: 'ZELINDA' }, ...over,
   });
   const income = (n: number, over: Row = {}) => addCapture(n, {
     package: NU, title: 'Transferência recebida', parsed: { kind: 'PIX_IN', type: 'INCOME', amountCents: 1000, amount: 10, method: 'TRANSFER', description: 'Transferência recebida', warning: 'POSSIBLE_OWN_TRANSFER' }, ...over,
