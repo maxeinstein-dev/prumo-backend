@@ -2,7 +2,7 @@ import type { Prisma } from '../../generated/prisma/client.js';
 import { addMonthsClamped, anchorDayOf, dayString, daysInMonth, localDate } from '../recurring-transactions/recurring-dates.js';
 import { calculateNextRunDate, occurrenceDateFor } from '../recurring-transactions/recurring-transactions.service.js';
 import { forecastBatch, referenceMonthOf } from '../recurring-transactions/recurring-forecast.js';
-import { findEquivalents, markCovered } from '../recurring-transactions/recurring-equivalent.js';
+import { findEquivalents, loadGeneratedKeys, markCovered } from '../recurring-transactions/recurring-equivalent.js';
 
 /** Upper bound of occurrences walked per recurrence (a daily one over a month, or a very stale monthly one). */
 const MAX_STEPS = 800;
@@ -158,7 +158,7 @@ export function buildForecast(
   };
 }
 
-type Client = Pick<Prisma.TransactionClient, 'recurringTransaction' | 'transaction'> & Partial<Pick<Prisma.TransactionClient, 'category'>>;
+type Client = Pick<Prisma.TransactionClient, 'recurringTransaction' | 'transaction' | 'account' | 'recurringLinkMark'> & Partial<Pick<Prisma.TransactionClient, 'category'>>;
 
 /**
  * Loads the card's active recurrences and the occurrences already generated, then builds the forecast.
@@ -182,24 +182,14 @@ export async function loadInvoiceForecast(
   const batch = await forecastBatch(client, rows);
   const signOf = (row: (typeof rows)[number]): 1 | -1 => (batch.isIncome(row) ? -1 : 1);
 
-  // Occurrences already created inside the window months (a monthly one counts per calendar month).
-  const monthStart = localUtc(dates.windowStart.slice(0, 7) + '-01');
-  const afterEnd = localUtc(addMonthsClamped(dates.windowEnd.slice(0, 7) + '-01', 1, 1));
-  const existing = await client.transaction.findMany({
-    where: {
-      householdId,
-      recurringTransactionId: { in: rows.map((r) => r.id) },
-      date: { gte: monthStart, lt: afterEnd },
-    },
-    select: { recurringTransactionId: true, date: true },
+  // Occurrences already created inside the window months (a monthly one counts per calendar month: the month it refers to,
+  // so one paid ahead in the month before counts for the month of its occurrence)
+  const generated = await loadGeneratedKeys(client, {
+    householdId,
+    recurrences: rows.map((r) => ({ id: r.id, competenceOffsetMonths: r.competenceOffsetMonths })),
+    fromMonth: dates.windowStart.slice(0, 7),
+    toMonth: dates.windowEnd.slice(0, 7),
   });
-  const generated = new Set<string>();
-  for (const t of existing) {
-    if (!t.recurringTransactionId) continue;
-    const d = dayString(t.date);
-    generated.add(`${t.recurringTransactionId}:${d}`);
-    generated.add(`${t.recurringTransactionId}:${d.slice(0, 7)}`);
-  }
   // The month key only guards monthly recurrences (see projectRecurrence), so the extra keys are harmless to others.
 
   const recurrences: ForecastRecurrence[] = rows.map((r) => ({

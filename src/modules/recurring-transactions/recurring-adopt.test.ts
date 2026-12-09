@@ -100,12 +100,21 @@ describe('executeRecurringTransaction adopts an imported transaction of the mont
   });
 
   it('adopts the same service charged on another account (same name, close amount, inside the window) and keeps its account', async () => {
+    rowById('account', OTHER_ACC).linkedAccountId = ACC; // the card is linked to the account of the recurrence
     const rec = seedRecurrence({ householdId: HH, accountId: ACC, description: 'Seguro Alfa', amount: 90, nextRunAt: '2026-10-05' });
     const onOther = imported({ description: 'Seguro Alfa', sourceRef: 'ofx:2', accountId: OTHER_ACC });
     const result = await run(rec.id);
     expect(result.skipped).toBe(true);
     expect(rowsOf('transaction')).toHaveLength(1);
     expect(rowById('transaction', onOther.id)).toMatchObject({ recurringTransactionId: rec.id, accountId: OTHER_ACC });
+  });
+
+  it('does not adopt the same name on an account that is not linked to the recurrence account (a different person)', async () => {
+    const rec = seedRecurrence({ householdId: HH, accountId: ACC, description: 'Seguro Alfa', amount: 90, nextRunAt: '2026-10-05' });
+    const hers = imported({ description: 'Seguro Alfa', sourceRef: 'ofx:3', accountId: OTHER_ACC });
+    const result = await run(rec.id);
+    expect(result.skipped).toBe(false);
+    expect(rowById('transaction', hers.id).recurringTransactionId).toBeNull();
   });
 
   it('with several candidates adopts only the oldest and creates nothing', async () => {
@@ -139,7 +148,7 @@ describe('executeRecurringTransaction adopts an imported transaction of the mont
     const rec = seedRecurrence({ householdId: HH, accountId: ACC, description: 'Seguro Alfa', amount: 90, nextRunAt: '2026-10-05' });
     const rival = seedRecurrence({ householdId: HH, accountId: ACC, description: 'Rival', amount: 1, nextRunAt: '2026-12-01' });
     const a = imported({ description: 'Seguro Alfa', sourceRef: 'ofx:a', date: '2026-10-02' });
-    const b = imported({ description: 'Seguro Alfa', sourceRef: 'ofx:b', date: '2026-10-09' });
+    const b = imported({ description: 'Seguro Alfa', sourceRef: 'ofx:b', date: '2026-10-07' });
     const real = fakePrisma.transaction.updateMany.getMockImplementation()!;
     fakePrisma.transaction.updateMany.mockImplementationOnce(async (args: { where?: Record<string, unknown>; data: Record<string, unknown> }) => {
       rowById('transaction', a.id).recurringTransactionId = rival.id; // another writer wins the race

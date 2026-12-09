@@ -1,6 +1,7 @@
 import type { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { addMonths } from '../../shared/utils/competence.js';
+import { notInvoicePaymentWhere } from '../transactions/invoice-payment-link.js';
 import { adoptWindowStart, matchAdoptable, type AdoptCandidate } from './recurring-adopt-match.js';
 import { recurrenceNameKeys } from './recurring-aliases.js';
 import { addMonthsClamped, anchorDayOf, dayString, daysInMonth, localDate } from './recurring-dates.js';
@@ -15,7 +16,7 @@ import { forecastBatch, localTodayString, referenceMonthOf } from './recurring-f
  *  - the read-only list of rows still unlinked (what a later batch links with the user's yes).
  */
 
-type Db = Pick<Prisma.TransactionClient, 'transaction' | 'recurringTransaction'>;
+type Db = Pick<Prisma.TransactionClient, 'transaction' | 'recurringTransaction' | 'account' | 'recurringLinkMark'>;
 
 /** A recurrence to check: its row, its kind and the amounts an occurrence dated `day` could carry. */
 export interface EquivalentSubject {
@@ -25,6 +26,8 @@ export interface EquivalentSubject {
     description: string | null;
     aliases: readonly string[] | null;
     amount: { toNumber(): number } | number;
+    /** Months between the occurrence date and the month it refers to (null: the same month). */
+    competenceOffsetMonths?: number | null;
   };
   isIncome: boolean;
   /** Occurrence dates ('YYYY-MM-DD') still to be covered: the months not yet holding a linked occurrence. */
@@ -48,6 +51,12 @@ export interface Equivalent {
   accountId: string | null;
   /** The row sits on another account than the recurrence's. */
   differentAccount: boolean;
+  /** False for a row of an account that may not stand for the recurrence's (only returned with `includeUnlinkable`). */
+  linkable: boolean;
+  /** 'YYYY-MM' the row counts for: its competence month, else the month of its date. */
+  rowMonth: string;
+  /** The row counts for the occurrence's own month (its due month or reference month), not only sits near it. */
+  inOwnMonth: boolean;
 }
 
 const numberOf = (value: { toNumber(): number } | number): number => (typeof value === 'number' ? value : value.toNumber());
@@ -57,7 +66,11 @@ export function lastDayOfMonth(day: string): string {
   return `${day.slice(0, 7)}-${String(daysInMonth(Number(day.slice(0, 4)), Number(day.slice(5, 7)))).padStart(2, '0')}`;
 }
 
-/** Candidate rows of the job's window (unlinked, from a few days before `due` to the end of its month). */
+/**
+ * Candidate rows of the job's window (unlinked, from a few days before `due` to the end of its month). Only plain bills:
+ * an installment, a refund and an invoice payment are never the occurrence of a recurrence (the manual entry already
+ * refuses them; the job and the forecasts now do too).
+ */
 export async function loadAdoptCandidates(
   db: Pick<Prisma.TransactionClient, 'transaction'>,
   params: { householdId: string; from: string; toInclusive: string; accountId?: string; type?: 'INCOME' | 'EXPENSE' },
@@ -69,11 +82,41 @@ export async function loadAdoptCandidates(
       ...(params.accountId && { accountId: params.accountId }),
       type: params.type ?? { in: ['INCOME', 'EXPENSE'] },
       recurringTransactionId: null,
+      isRefund: false,
+      installmentId: null,
+      AND: [{ OR: [{ totalInstallments: null }, { totalInstallments: { lte: 1 } }] }, notInvoicePaymentWhere()],
       date: { gte: new Date(`${params.from}T00:00:00.000Z`), lt: end },
     },
     orderBy: [{ date: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-    select: { id: true, accountId: true, type: true, description: true, amount: true, date: true },
+    select: { id: true, accountId: true, type: true, description: true, amount: true, date: true, competenceMonth: true },
   });
+}
+
+/**
+ * The accounts that may stand for each account of the household: the cards linked to it (`linkedAccountId`) and the
+ * account a card is linked to. Another account of the household (the other person's) is never in the set.
+ */
+export async function loadOtherAccountIds(db: Pick<Prisma.TransactionClient, 'account'>, householdId: string): Promise<Map<string, Set<string>>> {
+  const linked = await db.account.findMany({ where: { householdId, linkedAccountId: { not: null } }, select: { id: true, linkedAccountId: true } });
+  const map = new Map<string, Set<string>>();
+  const add = (from: string, to: string) => map.set(from, (map.get(from) ?? new Set<string>()).add(to));
+  for (const account of linked) {
+    if (!account.linkedAccountId) continue;
+    add(account.linkedAccountId, account.id);
+    add(account.id, account.linkedAccountId);
+  }
+  return map;
+}
+
+/** Ids of the entries the user undid, per recurrence ("desfazer": that pair is never linked again). */
+export async function loadRejectedIds(db: Pick<Prisma.TransactionClient, 'recurringLinkMark'>, householdId: string, recurringIds?: readonly string[]): Promise<Map<string, Set<string>>> {
+  const rows = await db.recurringLinkMark.findMany({
+    where: { householdId, rejected: true, ...(recurringIds && { recurringTransactionId: { in: [...recurringIds] } }) },
+    select: { recurringTransactionId: true, transactionId: true },
+  });
+  const map = new Map<string, Set<string>>();
+  for (const row of rows) map.set(row.recurringTransactionId, (map.get(row.recurringTransactionId) ?? new Set<string>()).add(row.transactionId));
+  return map;
 }
 
 /** Normalized names of the household's OTHER active recurrences (a row named exactly like one of them is theirs). */
@@ -89,7 +132,10 @@ export async function loadForeignNames(db: Pick<Prisma.TransactionClient, 'recur
  * For each occurrence date of each recurrence, the unlinked row that already is that occurrence (none when the charge
  * really is still to come). A row is taken by one occurrence only. Only reads.
  */
-export async function findEquivalents(db: Db, params: { householdId: string; subjects: readonly EquivalentSubject[] }): Promise<Equivalent[]> {
+export async function findEquivalents(
+  db: Db,
+  params: { householdId: string; subjects: readonly EquivalentSubject[]; includeUnlinkable?: boolean },
+): Promise<Equivalent[]> {
   const subjects = params.subjects.filter((s) => s.dueDays.length > 0);
   if (subjects.length === 0) return [];
   const allDue = subjects.flatMap((s) => s.dueDays);
@@ -99,6 +145,8 @@ export async function findEquivalents(db: Db, params: { householdId: string; sub
   if (rows.length === 0) return [];
   const candidates = rows.map((r) => ({ ...r, day: dayString(r.date), amountNumber: numberOf(r.amount) }));
   const others = await loadForeignNames(db, params.householdId);
+  const otherAccounts = await loadOtherAccountIds(db, params.householdId);
+  const rejected = await loadRejectedIds(db, params.householdId, subjects.map((s) => s.row.id));
 
   const taken = new Set<string>();
   const found: Equivalent[] = [];
@@ -112,17 +160,23 @@ export async function findEquivalents(db: Db, params: { householdId: string; sub
       const start = adoptWindowStart(dueDay);
       const end = lastDayOfMonth(dueDay);
       const pool = candidates.filter((c) => c.type === type && !taken.has(c.id) && c.day >= start && c.day <= end);
-      const adoptable: AdoptCandidate[] = pool.map((c) => ({ id: c.id, description: c.description, amount: c.amountNumber, date: c.day, accountId: c.accountId }));
+      const adoptable: AdoptCandidate[] = pool.map((c) => ({ id: c.id, description: c.description, amount: c.amountNumber, date: c.day, accountId: c.accountId, competenceMonth: c.competenceMonth }));
+      const referenceMonth = referenceMonthOf(localDate(dueDay), subject.row.competenceOffsetMonths ?? null);
       const [best] = matchAdoptable(adoptable, {
         names,
         expectedAmounts: subject.expectedAmounts ? subject.expectedAmounts(dueDay) : [numberOf(subject.row.amount)],
         dueDay,
         foreignNames,
         accountId: subject.row.accountId,
+        otherAccountIds: otherAccounts.get(subject.row.accountId),
+        rejectedIds: rejected.get(subject.row.id),
+        referenceMonth,
+        includeUnlinkable: params.includeUnlinkable,
       });
       if (!best) continue;
       const row = pool.find((c) => c.id === best.id)!;
-      taken.add(row.id);
+      const rowMonth = row.competenceMonth ?? row.day.slice(0, 7);
+      if (best.linkable) taken.add(row.id);
       found.push({
         recurringId: subject.row.id,
         recurringDescription: subject.row.description,
@@ -134,18 +188,63 @@ export async function findEquivalents(db: Db, params: { householdId: string; sub
         date: row.day,
         accountId: row.accountId,
         differentAccount: best.differentAccount,
+        linkable: best.linkable,
+        rowMonth,
+        inOwnMonth: rowMonth === dueDay.slice(0, 7) || rowMonth === referenceMonth,
       });
     }
   }
   return found;
 }
 
-/** Adds the keys the projections guard with (`<id>:<YYYY-MM>` and `<id>:<YYYY-MM-DD>`) for every covered occurrence. */
-export function markCovered(generated: Set<string>, found: readonly Equivalent[]): void {
+/**
+ * Adds the keys the projections guard with (`<id>:<YYYY-MM>` and `<id>:<YYYY-MM-DD>`) for every covered occurrence. Only
+ * rows that may stand for the recurrence cover it. With `byMonth` (the screens that sum a calendar month: the income
+ * split, the spreadsheet mirror) only a row that counts for the occurrence's own month covers it: a row paid on 28/11
+ * with no month marked is November's spending, so December still owes its occurrence there. The cash flow does not ask
+ * for it: the money already left the account whatever month the row counts for.
+ */
+export function markCovered(generated: Set<string>, found: readonly Equivalent[], options: { byMonth?: boolean } = {}): void {
   for (const f of found) {
+    if (!f.linkable) continue;
+    if (options.byMonth && !f.inOwnMonth) continue;
     generated.add(`${f.recurringId}:${f.month}`);
     generated.add(`${f.recurringId}:${f.dueDate}`);
   }
+}
+
+/**
+ * Keys of the occurrences already generated ("<id>:<YYYY-MM-DD>" and "<id>:<YYYY-MM>") for the months from `fromMonth` to
+ * `toMonth`: the linked rows dated in them, and those that refer to a month in them by their competence month (an
+ * occurrence paid ahead is dated in the month before). A row counts for the month of the occurrence it is: its
+ * competence month less the recurrence's offset when it has one (a voucher paid in September for October), else the
+ * month of its date. The exact date is kept too, for the recurrences that are not monthly.
+ */
+export async function loadGeneratedKeys(
+  db: Pick<Prisma.TransactionClient, 'transaction'>,
+  params: { householdId: string; recurrences: ReadonlyArray<{ id: string; competenceOffsetMonths: number | null }>; fromMonth: string; toMonth: string },
+): Promise<Set<string>> {
+  const from = new Date(`${params.fromMonth}-01T00:00:00.000Z`);
+  const until = new Date(`${addMonths(params.toMonth, 1)}-01T00:00:00.000Z`);
+  const offsets = new Map(params.recurrences.map((r) => [r.id, r.competenceOffsetMonths ?? 0]));
+  const existing = await db.transaction.findMany({
+    where: {
+      householdId: params.householdId,
+      recurringTransactionId: { in: params.recurrences.map((r) => r.id) },
+      // The competence month of a row can be a few months after the occurrence it is (a recurrence offset)
+      OR: [{ date: { gte: from, lt: until } }, { competenceMonth: { gte: params.fromMonth, lte: addMonths(params.toMonth, 12) } }],
+    },
+    select: { recurringTransactionId: true, date: true, competenceMonth: true },
+  });
+  const generated = new Set<string>();
+  for (const t of existing) {
+    if (!t.recurringTransactionId) continue;
+    const day = dayString(t.date);
+    generated.add(`${t.recurringTransactionId}:${day}`);
+    const month = t.competenceMonth ? addMonths(t.competenceMonth, -(offsets.get(t.recurringTransactionId) ?? 0)) : day.slice(0, 7);
+    generated.add(`${t.recurringTransactionId}:${month}`);
+  }
+  return generated;
 }
 
 /** The day of `month` a monthly recurrence anchored to `anchor` is due. */
@@ -164,6 +263,8 @@ export interface UnlinkedEquivalent {
   date: string;
   accountId: string | null;
   differentAccount: boolean;
+  /** False when the row sits on an account that may not stand for the recurrence's (the other person's): reported, never linked. */
+  linkable: boolean;
 }
 
 /**
@@ -188,6 +289,7 @@ export async function listUnlinkedEquivalents(householdId: string, now: Date | s
   for (const t of linked) {
     if (!t.recurringTransactionId) continue;
     occupied.add(`${t.recurringTransactionId}:${dayString(t.date).slice(0, 7)}`);
+    if (t.competenceMonth) occupied.add(`${t.recurringTransactionId}:${t.competenceMonth}`);
   }
 
   const subjects: EquivalentSubject[] = recurrences.map((r) => {
@@ -206,7 +308,7 @@ export async function listUnlinkedEquivalents(householdId: string, now: Date | s
       expectedAmounts: (day: string) => [r.amount.toNumber(), batch.expected(r, referenceMonthOf(localDate(day), r.competenceOffsetMonths)).amount],
     };
   });
-  const found = await findEquivalents(prisma, { householdId, subjects });
+  const found = await findEquivalents(prisma, { householdId, subjects, includeUnlinkable: true });
   return found
     .map((f) => ({ ...f, recurringDescription: f.recurringDescription ?? '', transactionDescription: f.transactionDescription ?? '' }))
     .sort((a, b) => a.month.localeCompare(b.month) || a.recurringDescription.localeCompare(b.recurringDescription));

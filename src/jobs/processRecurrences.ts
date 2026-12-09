@@ -25,6 +25,7 @@ import '../shared/config/env.js';
 
 import { prisma } from '../shared/db/prisma.js';
 import { AccountType } from '../shared/enums/index.js';
+import { AppError } from '../shared/errors/index.js';
 import { anchorDayOf } from '../modules/recurring-transactions/recurring-dates.js';
 import { calculateNextRunDate, executeRecurringTransaction, occurrenceDateFor } from '../modules/recurring-transactions/recurring-transactions.service.js';
 import { utcToday } from '../modules/transactions/transactions.service.js';
@@ -127,10 +128,22 @@ export async function processDueRecurringTransactions() {
         const shouldCreateAsPaid = isCreditCard;
 
         // Execute recurring transaction (creates transaction, updates balance if paid, and updates nextRunAt/lastRunDate)
-        const result = await executeRecurringTransaction(recurring.id, recurring.householdId, {
-          date: occurrenceDate,
-          paid: shouldCreateAsPaid,
-        });
+        let result: Awaited<ReturnType<typeof executeRecurringTransaction>>;
+        try {
+          result = await executeRecurringTransaction(recurring.id, recurring.householdId, {
+            date: occurrenceDate,
+            paid: shouldCreateAsPaid,
+            // Under the lock the recurrence must still stand where this run read it (skipped or paid meanwhile: 409)
+            expectedNextRunAt: recurring.nextRunAt,
+          });
+        } catch (error) {
+          if (error instanceof AppError && error.statusCode === 409) {
+            skippedCount++;
+            console.log(`[CronJob] ⏭️  Skipping recurring ${recurring.id} - it was skipped or paid while this run was reading it`);
+            continue;
+          }
+          throw error;
+        }
 
         // Check if nextRunAt exceeds endDate
         const nextRunAt = result.nextRunAt;

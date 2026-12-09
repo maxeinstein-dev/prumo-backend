@@ -63,7 +63,7 @@ describe.skipIf(!adminUrl)('recurrence without double count (P34 L1), on a real 
   async function world() {
     const household = await prisma.household.create({ data: { name: 'Casa Teste' } });
     const checking = await prisma.account.create({ data: { householdId: household.id, name: 'Conta', type: 'CHECKING', balance: 10000, availableBalance: 10000 } });
-    const card = await prisma.account.create({ data: { householdId: household.id, name: 'Cartao', type: 'CREDIT', closingDay: 2, dueDay: 9, creditLimit: 5000, totalLimit: 5000, availableLimit: 5000 } });
+    const card = await prisma.account.create({ data: { householdId: household.id, name: 'Cartao', type: 'CREDIT', closingDay: 2, dueDay: 9, creditLimit: 5000, totalLimit: 5000, availableLimit: 5000, linkedAccountId: checking.id } });
     return { householdId: household.id, checkingId: checking.id, cardId: card.id };
   }
   type World = Awaited<ReturnType<typeof world>>;
