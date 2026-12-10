@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ZodTypeAny } from 'zod';
 
 import { NotFoundError } from '../../shared/errors/app-error.js';
+import { requestLocale } from '../../shared/i18n/locale.js';
 import { authMiddleware } from '../../shared/middleware/auth.middleware.js';
 import { requireEditor, requireHouseholdMember } from '../../shared/middleware/authorization.middleware.js';
 import {
@@ -121,8 +122,8 @@ export async function payrollRoutes(app: FastifyInstance) {
 
   app.post('/employments', { schema: docs('Create an employment; a household may have several (EDITOR+)') }, async (request, reply) => {
     const input = createEmploymentSchema.parse(request.body);
-    await requireEditor(request, input.householdId);
-    return reply.status(201).send({ success: true, data: await createEmployment(input) });
+    const { userId } = await requireEditor(request, input.householdId);
+    return reply.status(201).send({ success: true, data: await createEmployment(input, { userId, locale: requestLocale(request) }) });
   });
 
   app.get('/events', { schema: docs('Forecast events of every active employment of the household (optionally of one person) in a period, benefits included (read: member)') }, async (request, reply) => {
@@ -143,7 +144,7 @@ export async function payrollRoutes(app: FastifyInstance) {
     const { householdId: hint } = householdHintQuerySchema.parse(request.query);
     const input = updateEmploymentSchema.parse(request.body);
     const householdId = await employmentHousehold(request, id, hint, 'editor');
-    return reply.send({ success: true, data: await updateEmployment(householdId, id, input) });
+    return reply.send({ success: true, data: await updateEmployment(householdId, id, input, { locale: requestLocale(request) }) });
   });
 
   app.delete('/employments/:id', { schema: docs('Delete an employment and everything under it (EDITOR+)') }, async (request, reply) => {

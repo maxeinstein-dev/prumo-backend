@@ -113,6 +113,33 @@ export async function createPerson(input: { householdId: string; name: string; a
 }
 
 /**
+ * The person of the household that is "this is me" for the user: the one already linked to them (an active one first),
+ * else a new one, named after the user and linked, made inside `tx`. Never a second: the household/user pair is
+ * serialized with an advisory lock, so two first requests at once end with one person.
+ * When the user's name is already the name of another (unlinked) person, the new one is "<name> (eu)" instead of
+ * stealing that person. Needs the user (`BadRequestError` without one).
+ */
+export async function ensureSelfPerson(tx: Db, householdId: string, userId: string | undefined, locale: 'pt-BR' | 'en-US' = 'pt-BR'): Promise<string> {
+  if (!userId) throw new BadRequestError('Inform the owner of the employment');
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`self-person:${householdId}:${userId}`}))`;
+  const mine = await tx.person.findFirst({ where: { householdId, userId }, orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }], select: { id: true } });
+  if (mine) return mine.id;
+  if ((await tx.person.count({ where: { householdId } })) >= MAX_PEOPLE_PER_HOUSEHOLD) {
+    throw new BadRequestError(`A household can have at most ${MAX_PEOPLE_PER_HOUSEHOLD} people`);
+  }
+  const user = await tx.user.findUnique({ where: { id: userId }, select: { displayName: true, email: true } });
+  const fallback = locale === 'en-US' ? 'Me' : 'Eu';
+  const typed = (user?.displayName ?? '').replace(/\s+/g, ' ').trim() || (user?.email ?? '').split('@')[0]?.trim() || fallback;
+  const name = Array.from(typed).slice(0, 90).join('');
+  const taken = await tx.personAlias.findFirst({ where: { householdId, key: labelKey(name) }, select: { id: true } });
+  const label = taken ? `${name} (${locale === 'en-US' ? 'me' : 'eu'})` : name;
+  const rows = buildKeyRows(label, []);
+  const person = await tx.person.create({ data: { householdId, name: rows[0]!.label, userId } });
+  await tx.personAlias.createMany({ data: rows.map((r) => ({ householdId, personId: person.id, label: r.label, key: r.key, isName: r.isName })) });
+  return person.id;
+}
+
+/**
  * `isMe` links the person to the requesting user (`viewerUserId`) or unlinks it:
  * - true: the person becomes "you". Any other person of the SAME household linked to this user is unlinked in the same
  *   transaction (at most one per user per household); other households are untouched. A person already linked to

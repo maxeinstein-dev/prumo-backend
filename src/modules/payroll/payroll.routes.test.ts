@@ -201,12 +201,16 @@ describe('employment', () => {
         thirteenthSecondDay: 20,
         isActive: true,
       }),
+      expect.objectContaining({ locale: 'pt-BR' }),
     );
   });
 
-  it('the owner is required on creation and has to be a uuid', async () => {
+  it('the owner may be left out on creation (the person marked "this is me" takes it, P40 L1) but has to be a uuid when sent', async () => {
+    m.create.mockResolvedValue({ id: EMP } as never);
     const { personId: _omit, ...withoutOwner } = employmentBody;
-    expect((await call('POST', '/payroll/employments', withoutOwner)).statusCode).toBe(400);
+    expect((await call('POST', '/payroll/employments', withoutOwner)).statusCode).toBe(201);
+    expect(m.create.mock.calls[0]![0]).not.toHaveProperty('personId');
+    m.create.mockClear();
     expect((await call('POST', '/payroll/employments', { ...employmentBody, personId: 'not-a-uuid' })).statusCode).toBe(400);
     expect(m.create).not.toHaveBeenCalled();
   });
@@ -214,11 +218,11 @@ describe('employment', () => {
   it('the holiday calendar is optional with safe defaults; the uf is upper-cased; the city needs a uf', async () => {
     m.create.mockResolvedValue({ id: EMP } as never);
     expect((await call('POST', '/payroll/employments', employmentBody)).statusCode).toBe(201);
-    expect(m.create).toHaveBeenLastCalledWith(expect.objectContaining({ personId: PERSON, optionalHolidaysOff: false }));
+    expect(m.create).toHaveBeenLastCalledWith(expect.objectContaining({ personId: PERSON, optionalHolidaysOff: false }), expect.anything());
     expect(m.create.mock.calls[0]![0]).not.toHaveProperty('uf', expect.anything());
 
     expect((await call('POST', '/payroll/employments', { ...employmentBody, uf: 'se', city: 'Aracaju', optionalHolidaysOff: true })).statusCode).toBe(201);
-    expect(m.create).toHaveBeenLastCalledWith(expect.objectContaining({ uf: 'SE', city: 'Aracaju', optionalHolidaysOff: true }));
+    expect(m.create).toHaveBeenLastCalledWith(expect.objectContaining({ uf: 'SE', city: 'Aracaju', optionalHolidaysOff: true }), expect.anything());
 
     expect((await call('POST', '/payroll/employments', { ...employmentBody, city: 'Aracaju' })).statusCode).toBe(400);
     expect((await call('POST', '/payroll/employments', { ...employmentBody, uf: 'SEE' })).statusCode).toBe(400);
