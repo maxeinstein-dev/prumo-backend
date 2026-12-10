@@ -283,9 +283,17 @@ describe('POST /transactions/import/preview with a card invoice', () => {
     expect(res.statusCode).toBe(403);
   });
 
-  it('still imports bank statements on any account, and card files on non-card accounts', async () => {
+  it('refuses a card invoice on a checking account too: no line reaches the preview', async () => {
+    const res = await uploadAs('CHECKING', 'fatura.ofx', CARD_INVOICE);
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.message).toContain('/transactions/import/card-ofx/preview');
+    expect(mockedPreview).not.toHaveBeenCalled();
+  });
+
+  it('still imports bank statements on any account', async () => {
     expect((await uploadAs('CREDIT', 'extrato.ofx', BANK_STATEMENT)).statusCode).toBe(200);
-    expect((await uploadAs('CHECKING', 'fatura.ofx', CARD_INVOICE)).statusCode).toBe(200);
+    expect((await uploadAs('CHECKING', 'extrato.ofx', BANK_STATEMENT)).statusCode).toBe(200);
     expect(mockedPreview).toHaveBeenCalledTimes(2);
   });
 });
