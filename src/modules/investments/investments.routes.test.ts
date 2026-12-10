@@ -152,7 +152,7 @@ describe('GET /investments/portfolio/evolution (carteira L3)', () => {
     expect(loadPortfolioEvolution).toHaveBeenCalledWith({ householdId: HH, accountId: ACC, ownerUserId: undefined, assetClass: 'REAL_ESTATE_FUND', period: '30d' });
   });
   it('an unknown class or period, or any other parameter, is a 400 and nothing is read', async () => {
-    for (const q of ['class=CRYPTO', 'period=3m', 'today=2020-01-01']) {
+    for (const q of ['class=GOLD', 'period=3m', 'today=2020-01-01']) {
       const res = await app.inject({ method: 'GET', url: `/investments/portfolio/evolution?householdId=${HH}&${q}` });
       expect(res.statusCode).toBe(400);
     }
@@ -185,7 +185,7 @@ describe('GET /investments/portfolio/income (carteira L13)', () => {
     expect(loadPortfolioIncome).toHaveBeenCalledWith({ householdId: HH, accountId: ACC, ownerUserId: undefined, assetClass: 'FIXED_INCOME', period: 'start' });
   });
   it('an unknown class or period (30 days has no months), or any other parameter, is a 400 and nothing is read', async () => {
-    for (const q of ['class=CRYPTO', 'period=30d', 'period=3m', 'today=2020-01-01']) {
+    for (const q of ['class=GOLD', 'period=30d', 'period=3m', 'today=2020-01-01']) {
       const res = await app.inject({ method: 'GET', url: `/investments/portfolio/income?householdId=${HH}&${q}` });
       expect(res.statusCode).toBe(400);
     }
@@ -264,7 +264,7 @@ describe('the allocation plan (carteira L4)', () => {
   });
 
   it('a body that is not a list of classes and percents is a 400', async () => {
-    for (const payload of [{}, { targets: [{ assetClass: 'CRYPTO', percent: 100 }] }, { targets: [{ assetClass: 'STOCK', percent: 'cem' }] }, { targets, extra: 1 }]) {
+    for (const payload of [{}, { targets: [{ assetClass: 'OTHER', percent: 100 }] }, { targets: [{ assetClass: 'STOCK', percent: 'cem' }] }, { targets, extra: 1 }]) {
       const res = await app.inject({ method: 'PUT', url: `/investments/allocation?householdId=${HH}`, payload });
       expect(res.statusCode).toBe(400);
     }

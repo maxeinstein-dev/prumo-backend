@@ -7,8 +7,8 @@ import { ASSET_CLASSES, assertAssetClassFitsKind, effectiveAssetClass } from './
 import { createMovementSchema, createPositionSchema, updatePositionSchema } from './investments.schema.js';
 
 describe('asset class of a position (carteira L1)', () => {
-  it('the classes are the five the user chose: stock, real-estate fund, treasury, fixed income and other', () => {
-    expect([...ASSET_CLASSES].sort()).toEqual(['FIXED_INCOME', 'OTHER', 'REAL_ESTATE_FUND', 'STOCK', 'TREASURY']);
+  it('the classes are the five the user chose (stock, real-estate fund, treasury, fixed income and other) and, from P43 L1, ETF, BDR and crypto', () => {
+    expect([...ASSET_CLASSES].sort()).toEqual(['BDR', 'CRYPTO', 'ETF', 'FIXED_INCOME', 'OTHER', 'REAL_ESTATE_FUND', 'STOCK', 'TREASURY']);
   });
 
   it('a stored class wins', () => {
@@ -50,7 +50,7 @@ describe('asset class in the request schemas', () => {
   });
 
   it('create and update refuse an unknown class', () => {
-    expect(() => createPositionSchema.parse({ ...base, assetClass: 'CRYPTO' })).toThrow();
+    expect(() => createPositionSchema.parse({ ...base, assetClass: 'GOLD' })).toThrow();
     expect(() => updatePositionSchema.parse({ assetClass: 'fii' })).toThrow();
   });
 
@@ -92,5 +92,35 @@ describe('the migration is additive', () => {
   it('the Prisma model maps the same nullable column', () => {
     const schema = readFileSync(join(root, 'schema.prisma'), 'utf8');
     expect(schema).toMatch(/assetClass\s+InvestmentAssetClass\?\s+@map\("asset_class"\)/);
+  });
+});
+
+describe('the new classes ETF, BDR and crypto (P43 L1)', () => {
+  it('are in the list next to the five others', () => {
+    expect([...ASSET_CLASSES].sort()).toEqual(['BDR', 'CRYPTO', 'ETF', 'FIXED_INCOME', 'OTHER', 'REAL_ESTATE_FUND', 'STOCK', 'TREASURY']);
+  });
+  it('ETF and BDR are valued on the exchange: they fit STOCK_EXCHANGE and not FIXED_INCOME', () => {
+    for (const c of ['ETF', 'BDR'] as const) {
+      expect(() => assertAssetClassFitsKind('STOCK_EXCHANGE', c)).not.toThrow();
+      expect(() => assertAssetClassFitsKind('FIXED_INCOME', c)).toThrow(/does not fit/);
+    }
+  });
+  it('crypto is refused with a clear message until it has its own way of valuing (L2)', () => {
+    expect(() => assertAssetClassFitsKind('STOCK_EXCHANGE', 'CRYPTO')).toThrow(/CRYPTO.*not.*yet|not.*valued.*yet/i);
+    expect(() => assertAssetClassFitsKind('FIXED_INCOME', 'CRYPTO')).toThrow(/CRYPTO/);
+  });
+  it('the create schema takes the new classes', () => {
+    const base = { kind: 'STOCK_EXCHANGE', ticker: 'BOVA11', name: 'ETF Exemplo' };
+    expect(createPositionSchema.parse({ ...base, assetClass: 'ETF' }).assetClass).toBe('ETF');
+    expect(updatePositionSchema.parse({ assetClass: 'BDR' }).assetClass).toBe('BDR');
+  });
+  it('the migration only adds values to the enum', () => {
+    const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'prisma');
+    const folder = readdirSync(join(root, 'migrations')).find((d) => d.endsWith('_add_investment_classes_etf_bdr_crypto'));
+    expect(folder).toBeDefined();
+    const sql = readFileSync(join(root, 'migrations', folder!, 'migration.sql'), 'utf8');
+    for (const v of ['ETF', 'BDR', 'CRYPTO']) expect(sql).toMatch(new RegExp(`ALTER TYPE "InvestmentAssetClass" ADD VALUE IF NOT EXISTS '${v}';`));
+    const statements = sql.split('\n').filter((l) => l.trim() && !l.trim().startsWith('--')).join(' ');
+    expect(statements).not.toMatch(/DROP |UPDATE |DELETE |ALTER COLUMN|NOT NULL/i);
   });
 });

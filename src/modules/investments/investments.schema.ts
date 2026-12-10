@@ -245,8 +245,8 @@ export const registerContributionSchema = z
 export const allocationBodySchema = z
   .object({
     targets: z
-      .array(z.object({ assetClass: z.enum(['TREASURY', 'FIXED_INCOME', 'REAL_ESTATE_FUND', 'STOCK']), percent: z.number().finite() }).strict())
-      .max(4),
+      .array(z.object({ assetClass: z.enum(['TREASURY', 'FIXED_INCOME', 'REAL_ESTATE_FUND', 'STOCK', 'ETF', 'BDR', 'CRYPTO']), percent: z.number().finite() }).strict())
+      .max(7), // PLAN_CLASSES (allocation.ts): the four of before and ETF, BDR and crypto (P43 L1)
   })
   .strict();
 export const listPositionsQuerySchema = z.object({

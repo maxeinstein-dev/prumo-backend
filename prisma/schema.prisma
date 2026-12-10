@@ -1357,6 +1357,9 @@ enum InvestmentAssetClass {
   TREASURY
   FIXED_INCOME
   OTHER
+  ETF
+  BDR
+  CRYPTO
 }
 
 enum InvestmentIndexer {
