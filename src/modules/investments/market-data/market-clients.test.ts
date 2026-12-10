@@ -7,6 +7,76 @@ const TOKEN = 'tok-invented-123456';
 const json = (body: unknown, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body }) as Response;
 const asFetch = (f: unknown) => f as unknown as typeof fetch;
 
+describe('brapi client: crypto quotes in reais (P43 L2)', () => {
+  const coin = (code: string, price: unknown, time: unknown = '2026-12-09T20:07:49.000Z') =>
+    json({ coins: [{ coin: code, currency: 'BRL', regularMarketPrice: price, regularMarketTime: time }], requestedAt: '2026-12-09T20:08:00.000Z', took: '1ms' });
+  const byCoin = (table: Record<string, () => Response | Promise<Response>>) =>
+    vi.fn(async (url: string) => table[new URL(url).searchParams.get('coin')!]!());
+
+  it('asks /api/v2/crypto one coin per request, in BRL, the token only in the Authorization header', async () => {
+    const fetchFn = byCoin({ BTC: () => coin('BTC', 500000), ETH: () => coin('ETH', 15000.5) });
+    const r = await createBrapiClient({ token: TOKEN, fetch: asFetch(fetchFn), today: () => '2026-12-10' }).fetchCryptoQuotes(['btc', 'ETH', 'BTC']);
+    const calls = fetchFn.mock.calls as unknown as Array<[string, RequestInit]>;
+    expect(calls.map((c) => c[0]).sort()).toEqual([
+      'https://brapi.dev/api/v2/crypto?coin=BTC&currency=BRL',
+      'https://brapi.dev/api/v2/crypto?coin=ETH&currency=BRL',
+    ]);
+    for (const [url, init] of calls) {
+      expect(url).not.toContain(TOKEN);
+      expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${TOKEN}`);
+    }
+    expect(r.warnings).toEqual([]);
+    expect(r.quotes).toEqual([
+      { ticker: 'BTC', date: '2026-12-09', close: 500000 },
+      { ticker: 'ETH', date: '2026-12-09', close: 15000.5 },
+    ]);
+  });
+
+  it('a coin that fails is a warning about it only: no throw, the other coins are kept, no token in the text', async () => {
+    const fetchFn = byCoin({ BTC: () => json({}, 403), ETH: () => coin('ETH', 15000) });
+    const r = await createBrapiClient({ token: TOKEN, fetch: asFetch(fetchFn) }).fetchCryptoQuotes(['BTC', 'ETH']);
+    expect(r.quotes.map((q) => q.ticker)).toEqual(['ETH']);
+    expect(r.warnings).toHaveLength(1);
+    expect(r.warnings[0]).toContain('HTTP 403');
+    expect(r.warnings[0]).not.toContain(TOKEN);
+  });
+
+  it.each([
+    ['no coins in the answer', json({ coins: [] })],
+    ['an answer in another format', json({ foo: 1 })],
+    ['a price that is zero', coin('BTC', 0)],
+    ['a price that is not a number', coin('BTC', 'x')],
+  ])('%s is a warning and no quote', async (_label, answer) => {
+    const r = await createBrapiClient({ token: TOKEN, fetch: asFetch(vi.fn(async () => answer)) }).fetchCryptoQuotes(['BTC']);
+    expect(r.quotes).toEqual([]);
+    expect(r.warnings).toHaveLength(1);
+  });
+
+  it('the day of a coin quote is the day in Sao Paulo: 23:00 in Brasilia of the 9th is already the 10th in UTC', async () => {
+    const fetchFn = byCoin({ BTC: () => coin('BTC', 500000, '2026-12-10T02:00:00.000Z') });
+    const r = await createBrapiClient({ token: TOKEN, fetch: asFetch(fetchFn) }).fetchCryptoQuotes(['BTC']);
+    expect(r.quotes[0]!.date).toBe('2026-12-09');
+    const unix = byCoin({ BTC: () => coin('BTC', 500000, Date.parse('2026-12-10T02:00:00Z') / 1000) });
+    expect((await createBrapiClient({ token: TOKEN, fetch: asFetch(unix) }).fetchCryptoQuotes(['BTC'])).quotes[0]!.date).toBe('2026-12-09');
+  });
+
+  it('a network failure is a warning, never a throw', async () => {
+    const r = await createBrapiClient({ token: TOKEN, fetch: asFetch(vi.fn(async () => { throw new Error('boom'); })) }).fetchCryptoQuotes(['BTC']);
+    expect(r.quotes).toEqual([]);
+    expect(r.warnings[0]).toMatch(/unavailable/);
+  });
+
+  it('without a token nothing is asked, and a malformed code is ignored', async () => {
+    const fetchFn = vi.fn();
+    const none = await createBrapiClient({ token: undefined, fetch: asFetch(fetchFn) }).fetchCryptoQuotes(['BTC']);
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(none.warnings[0]).toMatch(/BRAPI_TOKEN/);
+    const bad = await createBrapiClient({ token: TOKEN, fetch: asFetch(fetchFn) }).fetchCryptoQuotes(['BT C?']);
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(bad.warnings).toEqual(['Ignored a malformed coin code']);
+  });
+});
+
 describe('brapi client (one request per ticker, like the Rende)', () => {
   const one = (symbol: string, price: unknown, time: unknown = '2026-11-25T20:07:49.000Z') =>
     json({ results: [{ symbol, regularMarketPrice: price, regularMarketTime: time, currency: 'BRL' }] });

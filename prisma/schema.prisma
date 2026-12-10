@@ -1348,6 +1348,7 @@ model MonthClosing {
 enum InvestmentKind {
   STOCK_EXCHANGE
   FIXED_INCOME
+  CRYPTO // coin code in `ticker`, quantity with up to 8 decimals, quote in reais (P43 L2)
 }
 
 // What the portfolio groups a position by (carteira L1). Apart from the kind, which decides how the position is valued.
@@ -1642,7 +1643,7 @@ model InvestmentMovement {
   positionId  String                 @map("position_id") @db.Uuid
   date        DateTime               @db.Date
   type        InvestmentMovementType
-  quantity    Decimal?               @db.Decimal(18, 6)
+  quantity    Decimal?               @db.Decimal(20, 8)
   unitPrice   Decimal?               @map("unit_price") @db.Decimal(15, 6)
   amount      Decimal                @db.Decimal(15, 2)
   notes       String?                @db.VarChar(255)

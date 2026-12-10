@@ -452,7 +452,7 @@ describe('validation (strict): nothing reaches the service', () => {
     ['amount with three decimals', { type: 'INCOME', date: '2026-02-10', amount: 1.005 }],
     ['negative amount', { type: 'INCOME', date: '2026-02-10', amount: -1 }],
     ['zero amount', { type: 'INCOME', date: '2026-02-10', amount: 0 }],
-    ['quantity with seven decimals', { type: 'BUY', date: '2026-02-10', quantity: 0.0000001, amount: 1 }],
+    ['quantity with nine decimals', { type: 'BUY', date: '2026-02-10', quantity: 0.000000001, amount: 1 }],
     ['future date', { type: 'INCOME', date: '2999-01-01', amount: 5 }],
     ['impossible date', { type: 'INCOME', date: '2026-02-30', amount: 5 }],
     ['hex string as amount', { type: 'INCOME', date: '2026-02-10', amount: '0x10' }],
