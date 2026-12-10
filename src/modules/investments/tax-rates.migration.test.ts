@@ -16,6 +16,13 @@ function migration(): string {
   return readFileSync(new URL(`${folder}/migration.sql`, migrationsDir), 'utf8');
 }
 
+/** P43 L4: the sale rules of ETF, BDR and crypto come in two migrations (an enum value cannot be used where it is added). */
+function migrationOf(suffix: string): string {
+  const folder = readdirSync(migrationsDir).find((name) => name.endsWith(suffix));
+  if (!folder) throw new Error(`migration ${suffix} not found`);
+  return readFileSync(new URL(`${folder}/migration.sql`, migrationsDir), 'utf8');
+}
+
 const num = (s: string): number | null => (s === 'NULL' ? null : Number(s));
 const str = (s: string): string | null => (s === 'NULL' ? null : s.slice(1, -1));
 
@@ -55,6 +62,17 @@ describe('add_investment_tax_rates migration', () => {
 
   it('seeds exactly the rates the calculation is tested with (spec section 6)', () => {
     const key = (r: TaxRate) => JSON.stringify([r.rule, r.product, r.minDays, r.maxDays, r.ratePct, r.monthlyExemptionCents, r.validFrom, r.validTo]);
-    expect(seeded(sql).map(key).sort()).toEqual(SEEDED_TAX_RATES.map(key).sort());
+    expect([...seeded(sql), ...seeded(migrationOf('_seed_tax_rates_etf_bdr_crypto'))].map(key).sort()).toEqual(SEEDED_TAX_RATES.map(key).sort());
+  });
+
+  it('P43 L4: the new rules are an additive enum change and one insert, nothing dropped, updated or deleted', () => {
+    const enumSql = migrationOf('_add_tax_rules_etf_bdr_crypto');
+    for (const value of ['ETF_SALE', 'BDR_SALE', 'CRYPTO_SALE']) {
+      expect(enumSql).toContain(`ALTER TYPE "InvestmentTaxRule" ADD VALUE IF NOT EXISTS '${value}';`);
+      expect(/enum InvestmentTaxRule \{([\s\S]*?)\}/.exec(schema)?.[1]).toContain(value);
+    }
+    const seedSql = migrationOf('_seed_tax_rates_etf_bdr_crypto');
+    expect(seedSql).not.toMatch(/\b(DROP|UPDATE|DELETE|RENAME|ALTER)\b/i);
+    expect(seeded(seedSql).map((r) => r.rule).sort()).toEqual(['BDR_SALE', 'CRYPTO_SALE', 'ETF_SALE']);
   });
 });

@@ -153,6 +153,43 @@ describe('darfEstimates: vendas com ganho, DARF até o último dia útil do mês
     expect(darf).toEqual([{ month: '2026-12', dueDate: '2027-01-29', amountCents: 16_000, gainCents: 105_000, tickers: ['DEMO11', 'OUTR11', 'DEMO3'] }]);
   });
 
+  const etf = (movements: CalcMovement[], assetClass: 'ETF' | 'BDR' = 'ETF') => ({ kind: 'STOCK_EXCHANGE' as const, assetClass, ticker: 'DEMO11', movements });
+  const coin = (movements: CalcMovement[]) => ({ kind: 'CRYPTO' as const, assetClass: 'CRYPTO' as const, ticker: 'BTC', movements });
+
+  it('ETF e BDR: venda de R$ 15 mil com ganho paga 15%, sem a isenção de R$ 20 mil das ações', () => {
+    for (const cls of ['ETF', 'BDR'] as const) {
+      const darf = darfEstimates([etf([mv('OPENING', '2026-01-10', 1_200_000, 100), mv('SELL', '2026-12-02', 1_500_000, 100)], cls)], RATES, ASOF);
+      expect(darf).toEqual([{ month: '2026-12', dueDate: '2027-01-29', amountCents: 45_000, gainCents: 300_000, tickers: ['DEMO11'] }]);
+    }
+  });
+
+  it('ETF: a perda do mês abate o ganho do ETF, mas não o do BDR (cada regra por si)', () => {
+    const darf = darfEstimates(
+      [
+        etf([mv('OPENING', '2026-01-10', 1_000_000, 100), mv('SELL', '2026-12-02', 1_100_000, 100)]), // ganho 1.000,00
+        { ...etf([mv('OPENING', '2026-01-10', 500_000, 50), mv('SELL', '2026-12-03', 450_000, 50)]), ticker: 'OUTR11' }, // perda 500,00
+        etf([mv('OPENING', '2026-01-10', 500_000, 50), mv('SELL', '2026-12-04', 450_000, 50)], 'BDR'), // perda de BDR: não abate o ETF
+      ],
+      RATES,
+      ASOF,
+    );
+    expect(darf).toEqual([{ month: '2026-12', dueDate: '2027-01-29', amountCents: 7_500, gainCents: 50_000, tickers: ['DEMO11', 'OUTR11'] }]);
+  });
+
+  it('cripto: R$ 30 mil vendidos no mês são isentos; R$ 40 mil com R$ 4 mil de ganho pagam R$ 600', () => {
+    expect(darfEstimates([coin([mv('OPENING', '2026-01-10', 2_500_000, 1), mv('SELL', '2026-12-02', 3_000_000, 1)])], RATES, ASOF)).toEqual([]);
+    expect(darfEstimates([coin([mv('OPENING', '2026-01-10', 3_600_000, 1), mv('SELL', '2026-12-02', 4_000_000, 1)])], RATES, ASOF)).toEqual([
+      { month: '2026-12', dueDate: '2027-01-29', amountCents: 60_000, gainCents: 400_000, tickers: ['BTC'] },
+    ]);
+  });
+
+  it('cripto: o limite de R$ 35 mil soma as vendas de todas as moedas do mês, e passou dele todo o ganho é tributado', () => {
+    const eth = { ...coin([mv('OPENING', '2026-01-10', 1_000_000, 10), mv('SELL', '2026-12-05', 2_000_000, 10)]), ticker: 'ETH' }; // vende 20 mil, ganho 10 mil
+    const btc = coin([mv('OPENING', '2026-01-10', 1_000_000, 1), mv('SELL', '2026-12-03', 1_600_000, 1)]); // vende 16 mil, ganho 6 mil
+    // 36 mil no mês, acima de 35 mil: 15% de 16 mil
+    expect(darfEstimates([btc, eth], RATES, ASOF)).toEqual([{ month: '2026-12', dueDate: '2027-01-29', amountCents: 240_000, gainCents: 1_600_000, tickers: ['BTC', 'ETH'] }]);
+  });
+
   it('só os meses cujo DARF ainda não venceu; renda fixa não entra (IR retido na fonte)', () => {
     const darf = darfEstimates(
       [

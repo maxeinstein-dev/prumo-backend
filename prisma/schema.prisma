@@ -1437,6 +1437,9 @@ enum InvestmentTaxRule {
   IOF
   FII_SALE
   STOCK_SALE
+  ETF_SALE
+  BDR_SALE
+  CRYPTO_SALE
 }
 
 // Carteira L17b: the sector suggested for an asset from public data, replaced whole by the weekly job of the server
