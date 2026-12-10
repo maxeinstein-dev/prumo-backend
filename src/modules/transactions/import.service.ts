@@ -35,7 +35,7 @@ export interface ImportPreview {
   total: number;
   duplicateCount: number;
   newCount: number;
-  /** Rows marked `repeatedInFile`. */
+  /** Rows marked `repeatedInFile` that are not already on the account (the ones the user has to confirm). */
   repeatedInFileCount: number;
   /** The balance the file prints (OFX LEDGERBAL), or null. Send it back on confirm to compare it with the account. */
   fileBalance: FileBalance | null;
@@ -200,17 +200,24 @@ export function flagRepeatedInFile(rows: ParsedRow[]): boolean[] {
 /** Balance of the account at the end of `asOf` ('YYYY-MM-DD'): today's balance minus what was paid after that day. */
 async function accountBalanceOn(accountId: string, asOf: string): Promise<number> {
   const account = await prisma.account.findUniqueOrThrow({ where: { id: accountId }, select: { totalBalance: true } });
+  // Everything from the day after the file's day on. The column is a calendar day, so the bound is a whole day and
+  // whatever time of day a row was saved with (local midnight is 03:00Z in São Paulo) stays on its own day.
+  const nextDay = new Date(new Date(`${asOf}T00:00:00.000Z`).getTime() + 24 * 60 * 60 * 1000);
   const later = await prisma.transaction.findMany({
     where: {
       paid: true,
-      date: { gt: new Date(`${asOf}T00:00:00.000Z`) },
+      date: { gte: nextDay },
       type: { in: ['INCOME', 'EXPENSE', 'TRANSFER'] },
       OR: [{ accountId }, { fromAccountId: accountId }, { toAccountId: accountId }],
     },
-    select: { type: true, amount: true, date: true, accountId: true, fromAccountId: true, toAccountId: true, attachmentUrl: true, invoicePaymentAccountId: true, notes: true, categoryName: true },
+    select: { type: true, amount: true, date: true, accountId: true, fromAccountId: true, toAccountId: true, attachmentUrl: true, invoicePaymentAccountId: true, notes: true, categoryName: true, isSplit: true },
   });
   let cents = Math.round(account.totalBalance.toNumber() * 100);
-  for (const tx of later) cents -= effectOn(tx, accountId) ?? 0;
+  for (const tx of later) {
+    // The parent of a split expense is on the account but never moved its balance: each member pays from their own.
+    if (tx.isSplit) continue;
+    cents -= effectOn(tx, accountId) ?? 0;
+  }
   return cents / 100;
 }
 
@@ -246,7 +253,8 @@ export async function buildImportPreview(
     total: rows.length,
     duplicateCount,
     newCount: rows.length - duplicateCount,
-    repeatedInFileCount: repeats.filter(Boolean).length,
+    // Copies that are already on the account are duplicates, not something the user has to confirm.
+    repeatedInFileCount: repeats.filter((repeated, index) => repeated && flags[index] !== true).length,
     fileBalance: parsed.balance ?? null,
     ...(parsed.needsMapping && { needsMapping: parsed.needsMapping }),
     skipped: parsed.skipped.slice(0, MAX_LISTED_SKIPPED),

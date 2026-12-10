@@ -310,6 +310,7 @@ describe('rows repeated inside the file (P38 L3)', () => {
 
     expect(preview.rows.map((r) => [r.duplicate, r.repeatedInFile])).toEqual([[true, true], [false, true]]);
     expect(preview.duplicateCount).toBe(1);
+    expect(preview.repeatedInFileCount).toBe(1); // the copy that is already on the account is not something to confirm
   });
 
   it('same description and amount on another day, or the other direction, is not a repeat', async () => {
@@ -326,7 +327,7 @@ describe('rows repeated inside the file (P38 L3)', () => {
     const balance = { amount: 100, asOf: '2026-11-30' };
     expect((await buildImportPreview('acc', 'hh', { rows: [row('A')], skipped: [], balance })).fileBalance).toEqual(balance);
     expect((await buildImportPreview('acc', 'hh', { rows: [row('A')], skipped: [] })).fileBalance).toBeNull();
-    const needsMapping = { headers: ['a', 'b'], suggested: { date: null, description: null, amount: null } };
+    const needsMapping = { headers: ['a', 'b'], suggested: { date: null, description: null, amount: null, debit: null } };
     expect((await buildImportPreview('acc', 'hh', { rows: [], skipped: [], needsMapping })).needsMapping).toEqual(needsMapping);
   });
 });

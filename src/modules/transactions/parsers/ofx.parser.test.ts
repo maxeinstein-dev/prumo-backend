@@ -160,6 +160,17 @@ describe('parseOfxBalance (the ledger balance printed in the file)', () => {
     expect(parseOfxBalance(withBalance('<LEDGERBAL><BALAMT>150.00</BALAMT><DTASOF>20261130</DTASOF></LEDGERBAL>'))).toEqual({ amount: 150, asOf: '2026-11-30' });
   });
 
+  it('reads a balance printed with a decimal comma, with or without thousands dots; one that cannot be read is not compared', () => {
+    expect(parseOfxBalance(withBalance('<LEDGERBAL><BALAMT>-1.234,56<DTASOF>20261130</LEDGERBAL>'))).toEqual({ amount: -1234.56, asOf: '2026-11-30' });
+    expect(parseOfxBalance(withBalance('<LEDGERBAL><BALAMT>150,5<DTASOF>20261130</LEDGERBAL>'))).toEqual({ amount: 150.5, asOf: '2026-11-30' });
+    expect(parseOfxBalance(withBalance('<LEDGERBAL><BALAMT>1,234<DTASOF>20261130</LEDGERBAL>'))).toBeNull(); // ambiguous: 1,234 or 1234
+    expect(parseOfxBalance(withBalance('<LEDGERBAL><BALAMT>12,5x<DTASOF>20261130</LEDGERBAL>'))).toBeNull();
+  });
+
+  it('a balance of zero is a balance (the account is empty that day)', () => {
+    expect(parseOfxBalance(withBalance('<LEDGERBAL><BALAMT>0.00<DTASOF>20261130</LEDGERBAL>'))).toEqual({ amount: 0, asOf: '2026-11-30' });
+  });
+
   it('is null when the file has no balance, or one without a date or a readable amount', () => {
     expect(parseOfxBalance(withBalance(''))).toBeNull();
     expect(parseOfxBalance(withBalance('<LEDGERBAL><BALAMT>10.00</LEDGERBAL>'))).toBeNull();

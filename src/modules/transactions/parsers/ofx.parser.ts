@@ -103,9 +103,11 @@ export function parseOfxBalance(text: string): FileBalance | null {
   const rawAmount = extract(BALAMT_REGEX, block);
   const asOf = parseOfxDay(extract(DTASOF_REGEX, block) ?? '');
   if (rawAmount === null || asOf === null) return null;
-  const plain = /^([+-]?)(\d+(?:\.\d+)?)$/.exec(rawAmount);
-  const amount = plain ? Number(`${plain[1]}${Math.round(Number(plain[2]) * 100)}`) / 100 : null;
-  if (amount === null || !Number.isFinite(amount)) return null;
+  // A balance of zero is a balance; the strict amount rules handle the decimal comma and refuse what is ambiguous.
+  const parsed = /^[+-]?0+(?:[.,]0+)?$/.test(rawAmount) ? { cents: 0, negative: false } : parseOfxAmount(rawAmount);
+  if ('error' in parsed) return null;
+  const amount = (parsed.negative ? -parsed.cents : parsed.cents) / 100;
+  if (!Number.isFinite(amount)) return null;
   return { amount, asOf: asOf.toISOString().slice(0, 10) };
 }
 

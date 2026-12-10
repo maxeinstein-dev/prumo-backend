@@ -59,6 +59,7 @@ const needsMappingSchema = {
         date: { type: 'number', nullable: true },
         description: { type: 'number', nullable: true },
         amount: { type: 'number', nullable: true },
+        debit: { type: 'number', nullable: true },
       },
     },
   },
@@ -68,6 +69,7 @@ const mappingBodySchema = z.object({
   date: z.number().int().min(0),
   description: z.number().int().min(0),
   amount: z.number().int().min(0),
+  debit: z.number().int().min(0).optional(),
 });
 
 const fileBalanceBodySchema = z.object({
@@ -118,7 +120,7 @@ export async function importRoutes(app: FastifyInstance) {
   app.post('/import/preview', {
     schema: {
       description:
-        'Preview a bank statement import (multipart/form-data only: text field `accountId` + file field `file` with a .ofx or .csv file, max 5MB). Optional text field `mapping` (JSON {"date":0,"description":1,"amount":2}, 0-based column positions) for a CSV whose header names no known columns: without it the answer has no rows and `needsMapping` ({ headers, suggested }); send the same file again with `mapping`. Rows also carry `repeatedInFile` (same type, day, amount and description more than once in the file; the client leaves them unchecked) and the answer carries `fileBalance` (OFX LEDGERBAL) or null. Returns parsed rows flagged as duplicate/new (identical rows are matched by occurrence: the Nth copy is a duplicate only when the account already holds N) and the lines that could not be read (`skipped`, each with a reason). A credit card invoice OFX (CCSTMTRS) sent to a CREDIT account answers 400 pointing to POST /transactions/import/card-ofx/preview. Requires EDITOR+ on the account household.',
+        'Preview a bank statement import (multipart/form-data only: text field `accountId` + file field `file` with a .ofx or .csv file, max 5MB). Optional text field `mapping` (JSON {"date":0,"description":1,"amount":2}, 0-based column positions; optional "debit" for a CSV with separate credit ("amount") and debit columns) for a CSV whose header names no known columns: without it the answer has no rows and `needsMapping` ({ headers, suggested }); send the same file again with `mapping`. Rows also carry `repeatedInFile` (same type, day, amount and description more than once in the file; the client leaves them unchecked) and the answer carries `fileBalance` (OFX LEDGERBAL) or null. Returns parsed rows flagged as duplicate/new (identical rows are matched by occurrence: the Nth copy is a duplicate only when the account already holds N) and the lines that could not be read (`skipped`, each with a reason). A credit card invoice OFX (CCSTMTRS) sent to a CREDIT account answers 400 pointing to POST /transactions/import/card-ofx/preview. Requires EDITOR+ on the account household.',
       tags: ['Transactions'],
       security: [{ bearerAuth: [] }],
       consumes: ['multipart/form-data'],

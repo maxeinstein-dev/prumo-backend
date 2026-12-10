@@ -31,13 +31,16 @@ export interface FileBalance {
 export interface CsvMapping {
   date: number;
   description: number;
+  /** The amount column; with `debit`, the credit column (what comes in). */
   amount: number;
+  /** Optional: a separate debit column (what goes out). A line has a value in one of the two. */
+  debit?: number;
 }
 
 /** A CSV whose header names no known columns: the header cells and the guess for each column (null = no guess). */
 export interface CsvMappingRequest {
   headers: string[];
-  suggested: { date: number | null; description: number | null; amount: number | null };
+  suggested: { date: number | null; description: number | null; amount: number | null; debit: number | null };
 }
 
 export interface ParseResult {

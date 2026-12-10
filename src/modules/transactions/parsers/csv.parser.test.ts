@@ -102,7 +102,7 @@ describe('parseCsvStatement', () => {
 
     expect(parsed.rows).toEqual([]);
     expect(parsed.skipped).toEqual([]);
-    expect(parsed.needsMapping).toEqual({ headers: ['a', 'b', 'c', 'd'], suggested: { date: null, description: null, amount: null } });
+    expect(parsed.needsMapping).toEqual({ headers: ['a', 'b', 'c', 'd'], suggested: { date: null, description: null, amount: null, debit: null } });
   });
 
   it('"Valor;Histórico;Dia" asks for the mapping instead of refusing every line, and suggests what it recognises', () => {
@@ -112,8 +112,34 @@ describe('parseCsvStatement', () => {
     expect(parsed.skipped).toEqual([]);
     expect(parsed.needsMapping).toEqual({
       headers: ['Valor', 'Histórico', 'Dia'],
-      suggested: { date: null, description: 1, amount: 0 },
+      // two columns recognised in three: the one left over is the date
+      suggested: { date: 2, description: 1, amount: 0, debit: null },
     });
+  });
+
+  it('suggests nothing for the leftover when more than one column is unknown', () => {
+    expect(parseCsvStatement('Valor;Quando;Outro\n-45,90;05/11/2026;x\n').needsMapping?.suggested).toEqual({ date: null, description: null, amount: 0, debit: null });
+  });
+
+  it('separate Crédito and Débito columns: the header asks for the mapping and suggests both, and the debit column becomes the expense', () => {
+    const text = 'Data;Histórico;Crédito;Débito\n05/11/2026;Ride app;;45,90\n06/11/2026;Salary;1.200,00;\n07/11/2026;Nothing;;\n08/11/2026;Both;1,00;2,00\n';
+    const request = parseCsvStatement(text);
+
+    expect(request.needsMapping).toEqual({ headers: ['Data', 'Histórico', 'Crédito', 'Débito'], suggested: { date: 0, description: 1, amount: 2, debit: 3 } });
+    const parsed = parseCsvStatement(text, { date: 0, description: 1, amount: 2, debit: 3 });
+    expect(parsed.rows).toEqual([
+      { date: new Date('2026-11-05T00:00:00.000Z'), description: 'Ride app', amount: 45.9, type: 'EXPENSE' },
+      { date: new Date('2026-11-06T00:00:00.000Z'), description: 'Salary', amount: 1200, type: 'INCOME' },
+    ]);
+    // a line with neither, or with both a credit and a debit, cannot be told apart: it is reported, not guessed
+    expect(parsed.skipped).toEqual([{ line: 4, reason: 'invalid-amount' }, { line: 5, reason: 'invalid-amount' }]);
+  });
+
+  it('a debit column must be a fourth, different column of the header', () => {
+    const text = 'Data;Histórico;Crédito;Débito\n05/11/2026;Ride app;;45,90\n';
+
+    expect(() => parseCsvStatement(text, { date: 0, description: 1, amount: 2, debit: 2 })).toThrow(/mapping/i);
+    expect(() => parseCsvStatement(text, { date: 0, description: 1, amount: 2, debit: 9 })).toThrow(/mapping/i);
   });
 
   it('reads the file with the mapping the user chose (column positions), skipping the header line', () => {

@@ -179,13 +179,24 @@ describe('POST /transactions/import/preview', () => {
     expect(res.statusCode).toBe(200);
     expect(mockedPreview).toHaveBeenCalledWith(ACCOUNT_ID, 'household-1', expect.objectContaining({
       rows: [],
-      needsMapping: { headers: ['Valor', 'Histórico', 'Dia'], suggested: { date: null, description: 1, amount: 0 } },
+      needsMapping: { headers: ['Valor', 'Histórico', 'Dia'], suggested: { date: 2, description: 1, amount: 0, debit: null } },
     }));
   });
 
   it('reads the file with the "mapping" field (JSON with the three column positions)', async () => {
     const res = await upload('x.csv', ['Valor;Histórico;Dia', '-45,90;Ride app;05/11/2026'].join(String.fromCharCode(10)), ACCOUNT_ID, {
       mapping: JSON.stringify({ date: 2, description: 1, amount: 0 }),
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(mockedPreview).toHaveBeenCalledWith(ACCOUNT_ID, 'household-1', expect.objectContaining({
+      rows: [expect.objectContaining({ description: 'Ride app', amount: 45.9, type: 'EXPENSE' })],
+    }));
+  });
+
+  it('reads the optional "debit" position of the mapping (separate Crédito and Débito columns)', async () => {
+    const res = await upload('x.csv', ['Data;Histórico;Crédito;Débito', '05/11/2026;Ride app;;45,90'].join(String.fromCharCode(10)), ACCOUNT_ID, {
+      mapping: JSON.stringify({ date: 0, description: 1, amount: 2, debit: 3 }),
     });
 
     expect(res.statusCode).toBe(200);
@@ -207,7 +218,7 @@ describe('POST /transactions/import/preview', () => {
       rows: [{ index: 0, date: new Date('2026-11-05T00:00:00.000Z'), description: 'A', amount: 1, type: 'EXPENSE', duplicate: false, repeatedInFile: true }],
       total: 1, duplicateCount: 0, newCount: 1, repeatedInFileCount: 1, skipped: [], skippedCount: 0,
       fileBalance: { amount: 10, asOf: '2026-11-30' },
-      needsMapping: { headers: ['a', 'b'], suggested: { date: null, description: 1, amount: 0 } },
+      needsMapping: { headers: ['a', 'b'], suggested: { date: 2, description: 1, amount: 0, debit: null } },
     } as never);
 
     const body = (await upload('extrato.ofx', OFX)).json().data;
