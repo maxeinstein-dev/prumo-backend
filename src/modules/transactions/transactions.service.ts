@@ -19,6 +19,7 @@ import { executeRecurringTransaction } from '../recurring-transactions/recurring
 import { invoicePaymentCardId, invoicePaymentColumnsFromTag, isInvoicePayment } from './invoice-payment-link.js';
 import { reverseInvoicePayment, updateInvoicePayment, PAYMENT_ONLY_BY_PAY_ROUTE } from './credit-card-invoice.service.js';
 import { isInvestmentContribution } from '../budgets/budget-spending.js';
+import { SETTLEMENT_LINK, isSettlement } from '../people/settlement-income.js';
 import { applyTransfer, applyAllocation, applyDeallocation, recalculateCreditCardLimit, updateBalanceForNormalTransaction } from '../../shared/services/balance.service.js';
 import type {
   CreateTransactionInput,
@@ -922,6 +923,8 @@ export async function listTransactions(query: ListTransactionsQuery) {
       relatedAccount: {
         select: { id: true, name: true, type: true },
       },
+      // The statement still lists a settlement, marked so the screen can call it "Acerto recebido"
+      settlement: { select: { id: true, personId: true, direction: true } },
     },
     orderBy: PAGINATED_TRANSACTION_ORDER,
   });
@@ -933,6 +936,7 @@ export async function listTransactions(query: ListTransactionsQuery) {
   const convertedTransactions = transactions.map(t => ({
     ...t,
     amount: t.amount.toNumber(),
+    isSettlement: isSettlement(t),
     // Under an account filter a transfer row says what it did to that account (negative out, positive in)
     ...(accountId && t.type === TransactionType.TRANSFER ? { accountAmount: transferEffectOnAccount(t, accountId) } : {}),
     splits: t.splits?.map(split => ({
@@ -1798,6 +1802,8 @@ export async function getTransactionSummary(query: TransactionSummaryQuery) {
       account: {
         select: { type: true },
       },
+      // A settlement with a person is not income (P37 L1)
+      ...SETTLEMENT_LINK,
     },
   });
 
@@ -1825,7 +1831,7 @@ export async function getTransactionSummary(query: TransactionSummaryQuery) {
     if (t.type === TransactionType.INCOME && t.isRefund) {
       expenses -= Math.abs(amount); // A refund cancels an expense: it is not income
     } else if (t.type === TransactionType.INCOME) {
-      income += amount;
+      if (!isSettlement(t)) income += amount;
     } else if (t.type === TransactionType.EXPENSE) {
       expenses += Math.abs(amount);
     } else if (t.categoryName) {
@@ -1935,6 +1941,7 @@ export async function getMonthlyRecap(query: { householdId: string; month?: stri
       account: {
         select: { type: true },
       },
+      ...SETTLEMENT_LINK,
     },
     orderBy: {
       date: 'desc',
@@ -1951,6 +1958,7 @@ export async function getMonthlyRecap(query: { householdId: string; month?: stri
       account: {
         select: { type: true },
       },
+      ...SETTLEMENT_LINK,
     },
   });
 
@@ -1983,7 +1991,7 @@ export async function getMonthlyRecap(query: { householdId: string; month?: stri
         categoryTotals.set(t.categoryName, { total: current.total - absAmount, count: current.count });
       }
     } else if (t.type === TransactionType.INCOME) {
-      income += amount;
+      if (!isSettlement(t)) income += amount;
     } else if (t.type === TransactionType.EXPENSE) {
       const absAmount = Math.abs(amount);
       expenses += absAmount;
@@ -2029,7 +2037,7 @@ export async function getMonthlyRecap(query: { householdId: string; month?: stri
     if (t.type === TransactionType.INCOME && t.isRefund) {
       prevExpenses -= Math.abs(amount);
     } else if (t.type === TransactionType.INCOME) {
-      prevIncome += amount;
+      if (!isSettlement(t)) prevIncome += amount;
     } else if (t.type === TransactionType.EXPENSE) {
       prevExpenses += Math.abs(amount);
     }

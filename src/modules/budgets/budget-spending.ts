@@ -1,6 +1,7 @@
 import type { Prisma } from '../../generated/prisma/client.js';
 import { CategoryType, GENERAL_BUDGET_CATEGORY } from '../../shared/enums/index.js';
 import { deductionCents, type TheirShare } from '../people/own-share.js';
+import { NOT_SETTLEMENT_INCOME_WHERE, isSettlement } from '../people/settlement-income.js';
 import { notInvoicePaymentWhere } from '../transactions/invoice-payment-link.js';
 
 /**
@@ -52,7 +53,7 @@ export function budgetSpendingWhere(
   // An expense budget takes the expenses, the refunds and the aportes; an income budget takes the income that is not a refund
   const typeConditions = isExpense
     ? [{ OR: [{ type: CategoryType.EXPENSE }, { type: CategoryType.INCOME, isRefund: true }, INVESTMENT_CONTRIBUTION_WHERE] }]
-    : [{ type: budget.type as CategoryType }, { NOT: { isRefund: true } }];
+    : [{ type: budget.type as CategoryType }, { NOT: { isRefund: true } }, NOT_SETTLEMENT_INCOME_WHERE];
   return {
     householdId: budget.householdId,
     ...(budget.categoryName === GENERAL_BUDGET_CATEGORY ? {} : { categoryName: budget.categoryName }),
@@ -66,7 +67,7 @@ export function isRefundRow(row: { type: string; isRefund?: boolean | null }): b
   return row.type === 'INCOME' && row.isRefund === true;
 }
 
-type AmountRow = { type: string; isRefund?: boolean | null; amount: { toNumber(): number } | number };
+type AmountRow = { type: string; isRefund?: boolean | null; amount: { toNumber(): number } | number; settlement?: { id: string } | null };
 const amountOf = (row: AmountRow): number => (typeof row.amount === 'number' ? row.amount : row.amount.toNumber());
 
 /** What a row adds to the expense of the month, in reais: its amount for an expense, minus it for a refund, else 0. */
@@ -75,9 +76,9 @@ export function expenseDelta(row: AmountRow): number {
   return isRefundRow(row) ? -Math.abs(amountOf(row)) : 0;
 }
 
-/** What a row adds to the income of the month, in reais: income that is not a refund. */
+/** What a row adds to the income of the month, in reais: income that is not a refund nor a settlement with a person. */
 export function incomeDelta(row: AmountRow): number {
-  if (row.type !== 'INCOME' || row.isRefund === true) return 0;
+  if (row.type !== 'INCOME' || row.isRefund === true || isSettlement(row)) return 0;
   return amountOf(row);
 }
 

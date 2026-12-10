@@ -6,6 +6,7 @@ import { dayString } from '../recurring-transactions/recurring-dates.js';
 import { buildFgtsForecast } from '../payroll/payroll-events.js';
 import { employmentInclude, toEmploymentData } from '../payroll/payroll.links.js';
 import { saoPauloToday, saoPauloTodayDate } from '../../shared/utils/sao-paulo-today.js';
+import { SETTLEMENT_LINK, isSettlement } from '../people/settlement-income.js';
 import { listPositions, loadAccount } from '../investments/investments.service.js';
 import {
   buildNetWorth,
@@ -243,7 +244,7 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
       date: { gte: windowStart, lte: windowEnd },
       type: { in: [TransactionType.INCOME, TransactionType.EXPENSE, TransactionType.TRANSFER] },
     },
-    select: { type: true, isRefund: true, amount: true, date: true, accountId: true, fromAccountId: true, toAccountId: true, attachmentUrl: true, invoicePaymentAccountId: true, notes: true, categoryName: true },
+    select: { type: true, isRefund: true, amount: true, date: true, accountId: true, fromAccountId: true, toAccountId: true, attachmentUrl: true, invoicePaymentAccountId: true, notes: true, categoryName: true, ...SETTLEMENT_LINK },
   });
   const investIds = new Set(invest.map((a) => a.id));
   for (const r of flowRows) {
@@ -259,6 +260,8 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
     if (r.notes?.startsWith(ADJUSTMENT_NOTE_PREFIX)) continue; // a balance adjustment is not income or expense
     // A refund is not income: it takes its amount off the expense (budget-spending.ts), so the saving rate does not rise
     if (r.type === TransactionType.INCOME && r.isRefund) flowOf(month).expenseCents -= cents(r.amount);
+    // A settlement with a person moved the balance but is not income (P37 L1)
+    else if (isSettlement(r)) continue;
     else if (r.type === TransactionType.INCOME) flowOf(month).incomeCents += cents(r.amount);
     else flowOf(month).expenseCents += cents(r.amount);
   }
