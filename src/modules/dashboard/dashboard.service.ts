@@ -10,6 +10,7 @@ import { budgetStatusOf } from '../budgets/budget-status.js';
 import { pickEffectiveBudgets } from '../budgets/budget-effective.js';
 import { effectiveLimit } from '../budgets/budget-income-share.js';
 import { loadIncomeBasesFor } from '../budgets/income-base.loader.js';
+import { SETTLEMENT_LINK, isSettlement } from '../transactions/settlement-income.js';
 import { isInvoicePayment } from '../transactions/invoice-payment-link.js';
 import { NOT_INVOICE_PAYMENT, expenseDelta, incomeDelta, isInvestmentContribution, isRefundRow } from '../budgets/budget-spending.js';
 import type {
@@ -65,6 +66,8 @@ export async function getDashboardOverview(query: DashboardOverviewQuery, locale
         // The two accounts of a transfer: an aporte counts in the budgets (P24)
         fromAccount: { select: { type: true } },
         toAccount: { select: { type: true } },
+        // A settlement with a person is not income (P37 L1)
+        ...SETTLEMENT_LINK,
       },
     }),
     // Previous month transactions
@@ -75,6 +78,7 @@ export async function getDashboardOverview(query: DashboardOverviewQuery, locale
       },
       include: {
         account: { select: { type: true } },
+        ...SETTLEMENT_LINK,
       },
     }),
     // Budgets that started on or before the month: the ones in force in it are picked below (a budget repeats)
@@ -379,7 +383,7 @@ async function getMonthlyAggregates(
       householdId,
       AND: [effectiveMonthRangeWhere(monthList[0]!, currentMonth), NOT_INVOICE_PAYMENT],
     },
-    select: { type: true, amount: true, isRefund: true, date: true, competenceMonth: true },
+    select: { type: true, amount: true, isRefund: true, date: true, competenceMonth: true, ...SETTLEMENT_LINK },
   });
 
   const byMonth = new Map(monthList.map((m) => [m, { month: m, income: 0, expense: 0 }]));
@@ -528,7 +532,7 @@ function calculateBudgetVsRealized(
       categorySpending.set(t.categoryName, (categorySpending.get(t.categoryName) || 0) + expenseDelta(t));
       const own = ownExpenseOf(t, amount, theirShares);
       categoryOwnSpending.set(t.categoryName, (categoryOwnSpending.get(t.categoryName) || 0) + own);
-    } else if (t.type === TransactionType.INCOME) {
+    } else if (t.type === TransactionType.INCOME && !isSettlement(t)) {
       categoryIncome.set(t.categoryName, (categoryIncome.get(t.categoryName) || 0) + amount);
     }
   }

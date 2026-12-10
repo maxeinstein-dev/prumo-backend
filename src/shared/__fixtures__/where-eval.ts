@@ -1,6 +1,6 @@
 /**
  * Tiny evaluator of the Prisma `where` shapes the month filters build (AND / OR / NOT, equality, null, in, not, gte / lte,
- * contains, startsWith, and a to-one relation filter `is` over an object the row carries), over rows whose `date` is a
+ * contains, startsWith, and a to-one relation filter `is` / `isNot` over an object the row carries), over rows whose `date` is a
  * 'YYYY-MM-DD' string. A Date bound is read by its UTC calendar day, which is what the driver does with a bound on a
  * `@db.Date` column (it sends the UTC date part), so a bound that is not built as a UTC-midnight day is judged here exactly as the database judges it, in every time zone.
  */
@@ -40,6 +40,13 @@ export function matchesWhere(row: Row, where: Record<string, unknown> | undefine
       if (c.is === null) {
         if (value !== null && value !== undefined) return false;
       } else if (value === null || value === undefined || !matchesWhere(value as Row, c.is as Record<string, unknown>)) return false;
+      continue;
+    }
+    // The other side of `is`: `isNot: null` asks for a related row to exist
+    if ('isNot' in c) {
+      if (c.isNot === null) {
+        if (value === null || value === undefined) return false;
+      } else if (value !== null && value !== undefined && matchesWhere(value as Row, c.isNot as Record<string, unknown>)) return false;
       continue;
     }
     if ('not' in c && value === c.not) return false;
