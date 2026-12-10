@@ -5,6 +5,7 @@ const config = vi.hoisted(() => ({
   env: { AUTH_MODE: 'local', AUTH_JWT_SECRET: 'x'.repeat(40), AUTH_TOKEN_TTL_HOURS: 1, AUTH_ALLOW_REGISTRATION: true, AUTH_FIREBASE_WEB_API_KEY: undefined as string | undefined },
   isLocalAuth: true,
   isProduction: false,
+    isDevelopment: false,
 }));
 
 type Row = Record<string, unknown>;

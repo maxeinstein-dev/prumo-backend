@@ -101,7 +101,9 @@ function validateEnv() {
 export const env = validateEnv();
 
 export const isProduction = env.NODE_ENV === 'production';
-export const isDevelopment = env.NODE_ENV === 'development';
+// Only an explicit NODE_ENV=development counts: the schema defaults a missing NODE_ENV to 'development', and a
+// deploy that forgot the variable must not expose stacks and raw error messages (error-handler.ts).
+export const isDevelopment = process.env.NODE_ENV === 'development';
 export const isTest = env.NODE_ENV === 'test';
 export const isLocalAuth = env.AUTH_MODE === 'local';
 

@@ -1,7 +1,7 @@
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { ZodError } from 'zod';
 import { AppError, TooManyRequestsError, ValidationError } from './app-error.js';
-import { isProduction } from '../config/env.js';
+import { isDevelopment } from '../config/env.js';
 
 /** Codes for the Fastify/plugin client errors that carry no AppError code of their own. */
 const CLIENT_ERROR_CODES: Record<number, string> = {
@@ -9,6 +9,9 @@ const CLIENT_ERROR_CODES: Record<number, string> = {
   415: 'UNSUPPORTED_MEDIA_TYPE',
   429: 'TOO_MANY_REQUESTS',
 };
+
+/** The only text a 5xx carries outside development: stack, paths, Prisma and SQL messages stay in the server log. */
+const GENERIC_MESSAGE = 'An unexpected error occurred';
 
 interface ErrorResponse {
   success: false;
@@ -21,7 +24,7 @@ interface ErrorResponse {
 }
 
 /**
- * Centralized error handler for Fastify
+ * Centralized error handler for Fastify. Only NODE_ENV=development may expose `stack` and raw messages.
  * Converts all errors to a consistent format
  */
 export function errorHandler(
@@ -39,11 +42,7 @@ export function errorHandler(
       error: {
         code: 'BAD_REQUEST',
         message: 'Invalid JSON in request body',
-        ...(!isProduction && { 
-          details: { 
-            _root: [error.message] 
-          } 
-        }),
+        ...(isDevelopment && { details: { _root: [error.message] } }),
       },
     };
     reply.status(400).send(response);
@@ -71,9 +70,11 @@ export function errorHandler(
       success: false,
       error: {
         code: error.code,
-        message: error.message,
-        ...(error instanceof ValidationError && { details: error.details }),
-        ...(!isProduction && { stack: error.stack }),
+        // A 5xx AppError may carry an internal message; only development sees it, the log always has it
+        message: error.statusCode >= 500 && !isDevelopment ? GENERIC_MESSAGE : error.message,
+        // AppError resets the prototype chain, so test the field instead of using instanceof on the subclass
+        ...('details' in error && { details: (error as ValidationError).details }),
+        ...(isDevelopment && { stack: error.stack }),
       },
     };
     // AppError resets the prototype chain, so test the field instead of using instanceof on the subclass
@@ -128,8 +129,8 @@ export function errorHandler(
     success: false,
     error: {
       code: 'INTERNAL_ERROR',
-      message: isProduction ? 'An unexpected error occurred' : error.message,
-      ...(!isProduction && { stack: error.stack }),
+      message: isDevelopment ? error.message : GENERIC_MESSAGE,
+      ...(isDevelopment && { stack: error.stack }),
     },
   };
   reply.status(500).send(response);
