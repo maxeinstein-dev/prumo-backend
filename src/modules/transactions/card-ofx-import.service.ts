@@ -704,19 +704,33 @@ async function loadCardContext(
     paymentReference = net > 0 ? net / 100 : null;
   }
 
-  // Where each stored series began (its purchase day): the "Compra original" note of one of its rows, else the day of its installment 1.
+  // Where each stored series began (its purchase day), only when that is trustworthy: the "Compra original" note of its rows (rows that
+  // disagree with each other: no origin), or the day of installment 1 of a series the OFX import created (`ofx:`). A MaxFin sheet series
+  // (`maxfin:<slug>:<total>`) has no purchase day of its own: the sheet dates every row on the 1st of its tab and the id is shared by
+  // every purchase of that slug and total, so without a note it is not checked (it reconciles as it always did).
   const seriesIds = Array.from(new Set([...sheetRows, ...futures].map((r) => r.installmentId).filter((id): id is string => !!id)));
   const seriesOrigin = new Map<string, string>();
   if (seriesIds.length > 0) {
     const members = await prisma.transaction.findMany({
       where: { householdId, accountId: card.id, installmentId: { in: seriesIds } },
       select: { installmentId: true, installmentNumber: true, date: true, notes: true },
+      orderBy: [{ installmentNumber: 'asc' }, { date: 'asc' }, { id: 'asc' }],
     });
+    const noted = new Map<string, Set<string>>();
+    const firstDay = new Map<string, string>();
     for (const m of members) {
       if (!m.installmentId) continue;
-      const noted = parseOriginNote(m.notes);
-      if (noted) seriesOrigin.set(m.installmentId, noted);
-      else if (m.installmentNumber === 1 && !seriesOrigin.has(m.installmentId)) seriesOrigin.set(m.installmentId, storedDateString(m.date));
+      const day = parseOriginNote(m.notes);
+      if (day) noted.set(m.installmentId, (noted.get(m.installmentId) ?? new Set<string>()).add(day));
+      else if (m.installmentNumber === 1 && m.installmentId.startsWith('ofx:') && !firstDay.has(m.installmentId)) firstDay.set(m.installmentId, storedDateString(m.date));
+    }
+    for (const id of seriesIds) {
+      const days = noted.get(id);
+      if (days) {
+        if (days.size === 1) seriesOrigin.set(id, [...days][0]!);
+      } else if (firstDay.has(id)) {
+        seriesOrigin.set(id, firstDay.get(id)!);
+      }
     }
   }
 

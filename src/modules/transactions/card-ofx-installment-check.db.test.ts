@@ -236,4 +236,77 @@ describe.skipIf(!adminUrl)('card OFX installment check on a real database', () =
     expect(preview.proposals[0]).toMatchObject({ kind: 'consume-future', target: { transactionId: b.id } });
     void a;
   });
+
+  // The monthly sheet dates every row on the 1st of its tab and its installmentId (maxfin:<slug>:<total>) is not unique per purchase:
+  // neither is a purchase day. A MaxFin series without a "Compra original" note must reconcile as it did before.
+  const sheetRow = (cardId: string, line: number, description: string, n: number, total: number, slug: string, extra: Record<string, unknown> = {}) =>
+    prisma.transaction.create({
+      data: { householdId, accountId: cardId, type: 'EXPENSE', amount: 100, date: new Date('2026-12-01T00:00:00Z'), description, paid: true, categoryName: 'OTHER_EXPENSES',
+        sourceRef: `maxfin:2026-12:credit:${seq * 10 + line}`, installmentId: `maxfin:${slug}:${total}`, installmentNumber: n, totalInstallments: total, ...extra } as never,
+    });
+
+  it('sheet 1/3 against the bank line 1/3 on its real day: reconciles (enrich-exact, ticked), no second purchase', async () => {
+    const card = await cardOf('Cartao planilha 1', 2, 9);
+    const tag = `${seq += 1}`;
+    await sheetRow(card.id, 1, 'Loja Alfa 1/3', 1, 3, `lojaalfa${tag}`);
+    const preview = await ofxService.buildCardOfxPreview({
+      account: card,
+      buffer: ofx([{ fitid: `m${tag}`, date: '20261115', amount: '-100.00', memo: 'Loja Alfa - Parcela 1/3' }], '20261102', '20261202'),
+    });
+
+    expect(preview.proposals.map((p) => [p.kind, p.defaultSelected])).toEqual([['enrich-exact', true]]);
+  });
+
+  it('the same with installment 3/6 dated by the bank before the window', async () => {
+    const card = await cardOf('Cartao planilha 3', 2, 9);
+    const tag = `${seq += 1}`;
+    await sheetRow(card.id, 1, 'Loja Beta 3/6', 3, 6, `lojabeta${tag}`);
+    await sheetRow(card.id, 2, 'Loja Beta 2/6', 2, 6, `lojabeta${tag}`, { date: new Date('2026-11-01T00:00:00Z'), sourceRef: `maxfin:2026-11:credit:${seq * 10 + 2}` });
+    const preview = await ofxService.buildCardOfxPreview({
+      account: card,
+      buffer: ofx([{ fitid: `n${tag}`, date: '20260815', amount: '-100.00', memo: 'Loja Beta - Parcela 3/6' }], '20261102', '20261202'),
+    });
+
+    expect(preview.proposals.map((p) => [p.kind, p.defaultSelected])).toEqual([['enrich-exact', true]]);
+  });
+
+  it('two "Loja Zeta 3x" purchases of the sheet with the same slug and total: nothing becomes a second purchase', async () => {
+    const card = await cardOf('Cartao duas lojazeta', 2, 9);
+    const tag = `${seq += 1}`;
+    await sheetRow(card.id, 1, 'Loja Zeta 1/3', 1, 3, `lojazeta${tag}`);
+    await sheetRow(card.id, 2, 'Loja Zeta 1/3', 1, 3, `lojazeta${tag}`);
+    const preview = await ofxService.buildCardOfxPreview({
+      account: card,
+      buffer: ofx(
+        [
+          { fitid: `a1${tag}`, date: '20261110', amount: '-100.00', memo: 'Loja Zeta - Parcela 1/3' },
+          { fitid: `a2${tag}`, date: '20261120', amount: '-100.00', memo: 'Loja Zeta - Parcela 1/3' },
+        ],
+        '20261102', '20261202',
+      ),
+    });
+
+    expect(preview.proposals.map((p) => p.kind)).toEqual(['enrich-exact', 'enrich-exact']);
+    expect(preview.proposals.some((p) => p.kind === 'create')).toBe(false);
+  });
+
+  it('a series with a note that disagrees with another row\'s note has no origin: not checked', async () => {
+    const card = await cardOf('Cartao notas', 2, 9);
+    const tag = `${seq += 1}`;
+    const id = `ofx:nt${tag}`;
+    const future = (n: number, date: string, note: string) =>
+      prisma.transaction.create({
+        data: { householdId, accountId: card.id, type: 'EXPENSE', amount: 100, date: new Date(`${date}T00:00:00Z`), description: `Compra nt - Parcela ${n}/10`, paid: true,
+          sourceRef: `ofx:nt${tag}:0a1b2c3d:f${n}`, installmentId: id, installmentNumber: n, totalInstallments: 10, notes: note } as never,
+      });
+    await future(3, '2026-11-15', 'Compra original: 2026-05-02');
+    await future(4, '2026-12-15', 'Compra original: 2026-06-30');
+    const preview = await ofxService.buildCardOfxPreview({
+      account: card,
+      buffer: ofx([{ fitid: `nt${tag}`, date: '20260815', amount: '-100.00', memo: 'Compra nt - Parcela 3/10' }], '20261002', '20261102'),
+    });
+
+    expect(preview.proposals[0]!.kind).toBe('consume-future');
+  });
 });
+
