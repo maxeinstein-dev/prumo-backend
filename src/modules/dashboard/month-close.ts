@@ -14,6 +14,9 @@ import { saoPauloTodayDate } from '../../shared/utils/sao-paulo-today.js';
  * - cash accounts: the balance the system had on the last day of the month, and the unpaid entries of the month;
  * - cards: the invoice of the month (total, state) and the rows still without a bank line (the review queue);
  * - household: rows without a category and bank notifications still waiting for a decision.
+ * Two things also stop a month since P39 L4: a closed invoice whose due date has passed without being paid
+ * (`invoice_overdue`), and a conferred account or card whose informed statement balance still differs from what the
+ * system computes now (`statement_difference`; no informed balance, no difference). Nothing here locks the month.
  * Every block carries `ok` and the list of what prevents it. The invoice and the review queue are the existing
  * functions; the month rule is the reference month (`effectiveMonthWhere`), like the rest of the planning.
  */
@@ -23,10 +26,15 @@ const CASH_TYPES: readonly string[] = CASH_ACCOUNT_TYPES;
 const MONEY_TYPES = [TransactionType.INCOME, TransactionType.EXPENSE];
 
 export interface MonthCloseBlocker {
-  code: 'pending_entries' | 'invoice_open' | 'review_queue' | 'uncategorized' | 'pending_captures';
+  code: 'pending_entries' | 'invoice_open' | 'invoice_overdue' | 'statement_difference' | 'review_queue' | 'uncategorized' | 'pending_captures';
   count: number;
-  /** Sum of the rows, when the blocker is made of rows with an amount. */
+  /**
+   * Sum of the rows, when the blocker is made of rows with an amount. For `invoice_overdue` it is what is still owed;
+   * for `statement_difference` it is informed - system, as of now (negative when the statement is lower).
+   */
   amount?: number;
+  /** `invoice_overdue` only: the due date of the invoice, 'YYYY-MM-DD'. */
+  dueDate?: string;
 }
 
 /** The user's conference of one account for the month (see `MonthClosing` in the schema). */
@@ -154,6 +162,11 @@ export async function loadMonthClose(params: { householdId: string; month: strin
     const queue = await listReviewQueue({ account: resolved, monthKey: month, limit: 1 });
     const blockers: MonthCloseBlocker[] = [];
     if (invoice.state === 'open') blockers.push({ code: 'invoice_open', count: 1 });
+    // Closed (so not paid) and past its due date: today is already after it. Nothing owed, nothing overdue.
+    const owed = cents(invoice.remainingToPay ?? invoice.statementTotal);
+    if (invoice.state === 'closed' && invoice.dueDate && invoice.dueDate < today.toISOString().slice(0, 10) && owed > 0) {
+      blockers.push({ code: 'invoice_overdue', count: 1, amount: owed / 100, dueDate: invoice.dueDate });
+    }
     if (queue.totals.count > 0) blockers.push({ code: 'review_queue', count: queue.totals.count });
     cardBlocks.push({
       accountId: card.id,
@@ -199,8 +212,22 @@ export async function loadMonthClose(params: { householdId: string; month: strin
         changedSince: cents(currentSystem) !== cents(recorded) || touchedAfter,
       };
     };
-    for (const a of accounts) a.closing = conferenceOf(a.accountId, a.systemBalance);
-    for (const c of cardBlocks) c.closing = conferenceOf(c.accountId, c.invoiceTotal);
+    // A conferred statement that still disagrees with the system, measured now: fixing the balance clears it.
+    const withDifference = (target: { closing: MonthCloseConference | null; blockers: MonthCloseBlocker[]; ok: boolean }, current: number) => {
+      if (!target.closing) return;
+      const diff = cents(target.closing.informedBalance) - cents(current);
+      if (diff === 0) return;
+      target.blockers.push({ code: 'statement_difference', count: 1, amount: diff / 100 });
+      target.ok = false;
+    };
+    for (const a of accounts) {
+      a.closing = conferenceOf(a.accountId, a.systemBalance);
+      withDifference(a, a.systemBalance);
+    }
+    for (const c of cardBlocks) {
+      c.closing = conferenceOf(c.accountId, c.invoiceTotal);
+      withDifference(c, c.invoiceTotal);
+    }
   }
 
   const generalOk = general.length === 0;
