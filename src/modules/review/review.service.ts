@@ -4,6 +4,7 @@
  */
 import type { Prisma, PrismaClient } from '../../generated/prisma/client.js';
 import { monthStartOf, pickEffectiveBudgets } from '../budgets/budget-effective.js';
+import { usualMeasure } from '../budgets/budget-usual-measure.js';
 import { effectiveLimitCents } from '../budgets/budget-income-share.js';
 import { loadIncomeBasesFor } from '../budgets/income-base.loader.js';
 import { loadTheirShares } from '../people/own-share.js';
@@ -366,7 +367,7 @@ export async function reduceCategory(
     await lockCustomCategory(tx, householdId, categoryName);
     const saved = await tx.budget.upsert({
       where: { householdId_categoryName_month: { householdId, categoryName, month: monthStart } },
-      create: { householdId, categoryName, month: monthStart, type: 'EXPENSE', measure: inForce?.measure ?? 'WHOLE', ...amounts },
+      create: { householdId, categoryName, month: monthStart, type: 'EXPENSE', measure: inForce?.measure ?? usualMeasure(budgets, currentMonth), ...amounts },
       update: { ...amounts, endMonth: null },
     });
     const key = `${categoryName}@${month}`;

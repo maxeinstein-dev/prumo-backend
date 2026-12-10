@@ -188,3 +188,12 @@ describe('ending a budget', () => {
     expect(updateBudgetSchema.parse({}).endMonth).toBeUndefined();
   });
 });
+
+describe('the usual measure in the summary (P39 L1)', () => {
+  it('the summary of a month says how a new ceiling there is measured: the measure of the budgets in force, WHOLE with none', async () => {
+    expect(((await summary('2026-12')) as unknown as { usualMeasure: string }).usualMeasure).toBe('WHOLE');
+    budget({ categoryName: 'GROCERIES', measure: 'OWN_SHARE' });
+    budget({ categoryName: 'FUEL', measure: 'OWN_SHARE' });
+    expect(((await summary('2026-12')) as unknown as { usualMeasure: string }).usualMeasure).toBe('OWN_SHARE');
+  });
+});

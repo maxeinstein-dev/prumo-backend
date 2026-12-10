@@ -331,6 +331,18 @@ describe('reduceCategory (L4): a budget with a starting point', () => {
     expect(none).toMatchObject({ currentLimitCents: null, higherThanCurrent: false });
   });
 
+  it('a new budget (the category had none) takes the measure the other budgets have (P39 L1)', async () => {
+    const budgets = [{ id: 'b-1', categoryName: 'TRANSPORT', type: 'EXPENSE', measure: 'OWN_SHARE', month: utc('2026-10-01'), endMonth: null, monthlyLimit: dec(300) }];
+    const { db, raw } = fakeDb({ transactions: food(), budgets });
+    await reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10 }, NOW);
+    const [arg] = raw.budget.upsert.mock.calls[0] as unknown as [Upsert];
+    expect(arg.create).toMatchObject({ categoryName: 'FOOD', measure: 'OWN_SHARE' });
+    // and without any budget anywhere it stays WHOLE
+    const none = fakeDb({ transactions: food() });
+    await reduceCategory(none.db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10 }, NOW);
+    expect((none.raw.budget.upsert.mock.calls[0] as unknown as [Upsert])[0].create).toMatchObject({ measure: 'WHOLE' });
+  });
+
   it('hides the INCREASE suggestion of that category and month: it was acted on', async () => {
     const { db, raw } = fakeDb({ transactions: food() });
     await reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10 }, NOW);
