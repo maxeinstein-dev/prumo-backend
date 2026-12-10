@@ -39,8 +39,41 @@ const previewRowSchema = {
     amount: { type: 'number' },
     type: { type: 'string', enum: ['INCOME', 'EXPENSE'] },
     duplicate: { type: 'boolean' },
+    repeatedInFile: { type: 'boolean' },
   },
 } as const;
+
+const fileBalanceSchema = {
+  type: 'object',
+  nullable: true,
+  properties: { amount: { type: 'number' }, asOf: { type: 'string' } },
+} as const;
+
+const needsMappingSchema = {
+  type: 'object',
+  properties: {
+    headers: { type: 'array', items: { type: 'string' } },
+    suggested: {
+      type: 'object',
+      properties: {
+        date: { type: 'number', nullable: true },
+        description: { type: 'number', nullable: true },
+        amount: { type: 'number', nullable: true },
+      },
+    },
+  },
+} as const;
+
+const mappingBodySchema = z.object({
+  date: z.number().int().min(0),
+  description: z.number().int().min(0),
+  amount: z.number().int().min(0),
+});
+
+const fileBalanceBodySchema = z.object({
+  amount: z.number().finite(),
+  asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+});
 
 const skippedRowSchema = {
   type: 'object',
@@ -60,7 +93,18 @@ const confirmImportBodySchema = z.object({
       type: z.enum(['INCOME', 'EXPENSE']),
     }),
   ),
+  fileBalance: fileBalanceBodySchema.optional(),
 });
+
+/** The optional `mapping` field: JSON with the 0-based positions of the date, description and amount columns. */
+function parseMappingField(raw: unknown): z.infer<typeof mappingBodySchema> | undefined {
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined;
+  try {
+    return mappingBodySchema.parse(JSON.parse(raw));
+  } catch {
+    throw new BadRequestError('The "mapping" field must be JSON like {"date":0,"description":1,"amount":2} (column positions).');
+  }
+}
 
 export async function importRoutes(app: FastifyInstance) {
   // All routes require authentication
@@ -74,7 +118,7 @@ export async function importRoutes(app: FastifyInstance) {
   app.post('/import/preview', {
     schema: {
       description:
-        'Preview a bank statement import (multipart/form-data only: text field `accountId` + file field `file` with a .ofx or .csv file, max 5MB). Returns parsed rows flagged as duplicate/new (identical rows are matched by occurrence: the Nth copy is a duplicate only when the account already holds N) and the lines that could not be read (`skipped`, each with a reason). A credit card invoice OFX (CCSTMTRS) sent to a CREDIT account answers 400 pointing to POST /transactions/import/card-ofx/preview. Requires EDITOR+ on the account household.',
+        'Preview a bank statement import (multipart/form-data only: text field `accountId` + file field `file` with a .ofx or .csv file, max 5MB). Optional text field `mapping` (JSON {"date":0,"description":1,"amount":2}, 0-based column positions) for a CSV whose header names no known columns: without it the answer has no rows and `needsMapping` ({ headers, suggested }); send the same file again with `mapping`. Rows also carry `repeatedInFile` (same type, day, amount and description more than once in the file; the client leaves them unchecked) and the answer carries `fileBalance` (OFX LEDGERBAL) or null. Returns parsed rows flagged as duplicate/new (identical rows are matched by occurrence: the Nth copy is a duplicate only when the account already holds N) and the lines that could not be read (`skipped`, each with a reason). A credit card invoice OFX (CCSTMTRS) sent to a CREDIT account answers 400 pointing to POST /transactions/import/card-ofx/preview. Requires EDITOR+ on the account household.',
       tags: ['Transactions'],
       security: [{ bearerAuth: [] }],
       consumes: ['multipart/form-data'],
@@ -90,6 +134,9 @@ export async function importRoutes(app: FastifyInstance) {
                 total: { type: 'number' },
                 duplicateCount: { type: 'number' },
                 newCount: { type: 'number' },
+                repeatedInFileCount: { type: 'number' },
+                fileBalance: fileBalanceSchema,
+                needsMapping: needsMappingSchema,
                 skipped: { type: 'array', items: skippedRowSchema },
                 skippedCount: { type: 'number' },
               },
@@ -103,6 +150,7 @@ export async function importRoutes(app: FastifyInstance) {
     },
   }, async (request, reply) => {
     let accountIdRaw: unknown;
+    let mappingRaw: unknown;
     let filename = 'upload';
     let buffer: Buffer | null = null;
 
@@ -117,6 +165,8 @@ export async function importRoutes(app: FastifyInstance) {
         }
       } else if (part.fieldname === 'accountId') {
         accountIdRaw = part.value;
+      } else if (part.fieldname === 'mapping') {
+        mappingRaw = part.value;
       }
     }
 
@@ -135,7 +185,8 @@ export async function importRoutes(app: FastifyInstance) {
     // A card invoice on a card goes to the card importer, which reconciles instead of duplicating.
     assertNotCardInvoice(account.type, filename, buffer);
 
-    const parsed = parseImportBuffer(filename, buffer);
+    const mapping = parseMappingField(mappingRaw);
+    const parsed = parseImportBuffer(filename, buffer, mapping);
     const preview = await buildImportPreview(accountId, account.householdId, parsed);
 
     return reply.send({ success: true, data: preview });
@@ -149,7 +200,7 @@ export async function importRoutes(app: FastifyInstance) {
   app.post('/import/confirm', {
     schema: {
       description:
-        'Confirm a bank statement import (application/json only: { accountId, rows: [{ date, description, amount, type }] }). Send every row of the file, duplicates included: duplicates are found again at write time with the same rule as the preview (by occurrence) and skipped. A second confirm on the same account while one runs answers 409. Requires EDITOR+ on the account household.',
+        'Confirm a bank statement import (application/json only: { accountId, rows: [{ date, description, amount, type }] }). Send every row of the file, duplicates included: duplicates are found again at write time with the same rule as the preview (by occurrence) and skipped. Optional `fileBalance` ({ amount, asOf } from `fileBalance` of the preview): after importing, the answer carries `balanceCheck` ({ fileBalance, asOf, appBalance, difference = app minus file, matches = within one cent }), null when none was sent. A second confirm on the same account while one runs answers 409. Requires EDITOR+ on the account household.',
       tags: ['Transactions'],
       security: [{ bearerAuth: [] }],
       body: {
@@ -157,6 +208,11 @@ export async function importRoutes(app: FastifyInstance) {
         required: ['accountId', 'rows'],
         properties: {
           accountId: { type: 'string', format: 'uuid' },
+          fileBalance: {
+            type: 'object',
+            required: ['amount', 'asOf'],
+            properties: { amount: { type: 'number' }, asOf: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' } },
+          },
           rows: {
             type: 'array',
             items: {
@@ -183,6 +239,17 @@ export async function importRoutes(app: FastifyInstance) {
                 imported: { type: 'number' },
                 skipped: { type: 'number' },
                 ids: { type: 'array', items: { type: 'string', format: 'uuid' } },
+                balanceCheck: {
+                  type: 'object',
+                  nullable: true,
+                  properties: {
+                    fileBalance: { type: 'number' },
+                    asOf: { type: 'string' },
+                    appBalance: { type: 'number' },
+                    difference: { type: 'number' },
+                    matches: { type: 'boolean' },
+                  },
+                },
               },
             },
           },
@@ -208,6 +275,7 @@ export async function importRoutes(app: FastifyInstance) {
       account.householdId,
       input.rows,
       user.id,
+      input.fileBalance,
     );
 
     return reply.status(201).send({ success: true, data: result });

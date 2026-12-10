@@ -3,6 +3,7 @@ import {
   buildUtcDate,
   parseAmountText,
   toRow,
+  type CsvMapping,
   type ParseResult,
   type ParsedRow,
   type SkipReason,
@@ -74,8 +75,11 @@ const looksNumeric = (cell: string) => /\d/.test(cell) && /^[\s\-+()R$\d.,]+$/.t
 /**
  * The rows of a bank statement CSV, with the lines that could not be read and why. The header, when there is one,
  * names the columns (any order, extra columns ignored); without it the file has exactly date, description and amount.
+ * A header that does not name the three columns is not guessed by position: the result has no rows and `needsMapping`,
+ * and the file is read again with `mapping` (the positions the user chose; the header line is skipped).
+ * @throws BadRequestError (400) for a mapping that is not three different columns of the header.
  */
-export function parseCsvStatement(text: string): ParseResult {
+export function parseCsvStatement(text: string, mapping?: CsvMapping): ParseResult {
   const result: ParseResult = { rows: [], skipped: [] };
   const lines = text.split(/\r?\n/);
   const first = lines.findIndex((line) => line.trim().length > 0);
@@ -92,14 +96,26 @@ export function parseCsvStatement(text: string): ParseResult {
   if (hasHeader) {
     const names = firstCells.map(normalizeHeader);
     const found = COLUMNS.map((column) => names.findIndex((name) => HEADER_ALIASES[column].includes(name)));
-    if (found.every((index) => index >= 0)) {
+    if (mapping) {
+      const chosen = [mapping.date, mapping.description, mapping.amount];
+      if (chosen.some((at) => !Number.isInteger(at) || at < 0 || at >= firstCells.length) || new Set(chosen).size !== 3) {
+        throw new BadRequestError('The column mapping must pick three different columns of the header (date, description and amount).');
+      }
+      columns = { ...mapping };
+      exactCells = null;
+    } else if (found.every((index) => index >= 0)) {
       columns = { date: found[0] as number, description: found[1] as number, amount: found[2] as number };
       exactCells = null; // columns chosen by name: extra columns after the amount are not part of the value
-    } else if (firstCells.length !== 3) {
-      throw new BadRequestError(
-        'The CSV header must name the date, description and amount columns (for example "Date;Description;Amount").',
-      );
+    } else {
+      const at = (index: number) => (index >= 0 ? index : null);
+      result.needsMapping = {
+        headers: firstCells.map((cell) => cell.trim()),
+        suggested: { date: at(found[0] as number), description: at(found[1] as number), amount: at(found[2] as number) },
+      };
+      return result;
     }
+  } else if (mapping) {
+    throw new BadRequestError('The column mapping only applies to a CSV with a header line.');
   }
 
   const needed = Math.max(columns.date, columns.description, columns.amount) + 1;

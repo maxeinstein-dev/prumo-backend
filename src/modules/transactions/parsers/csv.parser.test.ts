@@ -97,12 +97,41 @@ describe('parseCsvStatement', () => {
     expect(skipped).toEqual([{ line: 1, reason: 'column-count' }]);
   });
 
-  it('refuses a header that names neither the three columns nor has exactly three columns', () => {
-    expect(() => parseCsvStatement('a;b;c;d\n1;2;3;4\n')).toThrow(/header must name/);
+  it('asks for the column mapping when the header does not name the three columns', () => {
+    const parsed = parseCsvStatement('a;b;c;d\n1;2;3;4\n');
+
+    expect(parsed.rows).toEqual([]);
+    expect(parsed.skipped).toEqual([]);
+    expect(parsed.needsMapping).toEqual({ headers: ['a', 'b', 'c', 'd'], suggested: { date: null, description: null, amount: null } });
   });
 
-  it('uses the position when a three-column header has names it does not know', () => {
-    expect(summary('When;What;How much\n05/11/2026;Rent;-100,00\n')).toEqual([['Rent', 100, 'EXPENSE']]);
+  it('"Valor;Histórico;Dia" asks for the mapping instead of refusing every line, and suggests what it recognises', () => {
+    const parsed = parseCsvStatement('Valor;Histórico;Dia\n-45,90;Ride app;05/11/2026\n');
+
+    expect(parsed.rows).toEqual([]);
+    expect(parsed.skipped).toEqual([]);
+    expect(parsed.needsMapping).toEqual({
+      headers: ['Valor', 'Histórico', 'Dia'],
+      suggested: { date: null, description: 1, amount: 0 },
+    });
+  });
+
+  it('reads the file with the mapping the user chose (column positions), skipping the header line', () => {
+    const parsed = parseCsvStatement('Valor;Histórico;Dia\n-45,90;Ride app;05/11/2026\n', { date: 2, description: 1, amount: 0 });
+
+    expect(parsed.needsMapping).toBeUndefined();
+    expect(parsed.rows).toEqual([{ date: new Date('2026-11-05T00:00:00.000Z'), description: 'Ride app', amount: 45.9, type: 'EXPENSE' }]);
+  });
+
+  it('refuses a mapping that repeats a column or points outside the header', () => {
+    const text = 'Valor;Histórico;Dia\n-45,90;Ride app;05/11/2026\n';
+
+    expect(() => parseCsvStatement(text, { date: 0, description: 0, amount: 1 })).toThrow(/mapping/i);
+    expect(() => parseCsvStatement(text, { date: 2, description: 1, amount: 3 })).toThrow(/mapping/i);
+  });
+
+  it('a three-column header with unknown names also asks for the mapping (the position is no longer guessed)', () => {
+    expect(parseCsvStatement('When;What;How much\n05/11/2026;Rent;-100,00\n').needsMapping?.headers).toEqual(['When', 'What', 'How much']);
   });
 
   it('reads quoted cells, so a decimal comma or a comma in the text does not split the line', () => {

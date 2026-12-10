@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { OFX_DEFAULT_DESCRIPTION, parseOfx, parseOfxDate, parseOfxStatement } from './ofx.parser.js';
+import { OFX_DEFAULT_DESCRIPTION, parseOfx, parseOfxBalance, parseOfxDate, parseOfxStatement } from './ofx.parser.js';
 
 const OFX_TWO_ENTRIES = `OFXHEADER:100
 DATA:OFXSGML
@@ -149,5 +149,25 @@ describe('parseOfxDate (kept for the card invoice parser)', () => {
 
   it('exports the default description both parsers use', () => {
     expect(OFX_DEFAULT_DESCRIPTION).toBe('Importação OFX');
+  });
+});
+
+describe('parseOfxBalance (the ledger balance printed in the file)', () => {
+  const withBalance = (block: string) => `<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><BANKTRANLIST>\n<STMTTRN><DTPOSTED>20261105\n<TRNAMT>-1.00\n<MEMO>x\n</STMTTRN>\n</BANKTRANLIST>\n${block}\n</STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>`;
+
+  it('reads the amount and the day of LEDGERBAL (SGML and XML), keeping the sign', () => {
+    expect(parseOfxBalance(withBalance('<LEDGERBAL>\n<BALAMT>-1234.56\n<DTASOF>20261130235959[-3:BRT]\n</LEDGERBAL>'))).toEqual({ amount: -1234.56, asOf: '2026-11-30' });
+    expect(parseOfxBalance(withBalance('<LEDGERBAL><BALAMT>150.00</BALAMT><DTASOF>20261130</DTASOF></LEDGERBAL>'))).toEqual({ amount: 150, asOf: '2026-11-30' });
+  });
+
+  it('is null when the file has no balance, or one without a date or a readable amount', () => {
+    expect(parseOfxBalance(withBalance(''))).toBeNull();
+    expect(parseOfxBalance(withBalance('<LEDGERBAL><BALAMT>10.00</LEDGERBAL>'))).toBeNull();
+    expect(parseOfxBalance(withBalance('<LEDGERBAL><BALAMT>abc<DTASOF>20261130</LEDGERBAL>'))).toBeNull();
+  });
+
+  it('parseOfxStatement carries it, and a file without one has none', () => {
+    expect(parseOfxStatement(withBalance('<LEDGERBAL><BALAMT>10.00<DTASOF>20261130</LEDGERBAL>')).balance).toEqual({ amount: 10, asOf: '2026-11-30' });
+    expect(parseOfxStatement(withBalance('')).balance).toBeUndefined();
   });
 });

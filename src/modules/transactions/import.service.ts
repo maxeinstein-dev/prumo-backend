@@ -5,17 +5,29 @@ import { CategoryName, TransactionType } from '../../shared/enums/index.js';
 import { parseCsvStatement } from './parsers/csv.parser.js';
 import { isCardStatementOfx } from './parsers/ofx-card.parser.js';
 import { parseOfxStatement } from './parsers/ofx.parser.js';
-import { decodeStatement, type ParsedRow, type ParseResult, type SkippedRow } from './parsers/statement.common.js';
+import {
+  decodeStatement,
+  type CsvMapping,
+  type CsvMappingRequest,
+  type FileBalance,
+  type ParsedRow,
+  type ParseResult,
+  type SkippedRow,
+} from './parsers/statement.common.js';
+import { effectOn } from '../dashboard/net-worth.loader.js';
 import { createTransaction } from './transactions.service.js';
 
-export type { ParsedRow };
+export type { ParsedRow, FileBalance, CsvMapping };
 
 /** The preview lists at most this many skipped lines; `skippedCount` always has the real total. */
 const MAX_LISTED_SKIPPED = 100;
 
 export interface ImportPreviewRow extends ParsedRow {
   index: number;
+  /** Already on the account (counted by occurrence). */
   duplicate: boolean;
+  /** The same line (type, day, amount, description) appears more than once in this file: the user confirms them. */
+  repeatedInFile: boolean;
 }
 
 export interface ImportPreview {
@@ -23,6 +35,12 @@ export interface ImportPreview {
   total: number;
   duplicateCount: number;
   newCount: number;
+  /** Rows marked `repeatedInFile`. */
+  repeatedInFileCount: number;
+  /** The balance the file prints (OFX LEDGERBAL), or null. Send it back on confirm to compare it with the account. */
+  fileBalance: FileBalance | null;
+  /** CSV with an unknown header: no rows; the client asks which column is which and sends the preview again with `mapping`. */
+  needsMapping?: CsvMappingRequest;
   /** Lines of the file that could not be read, with the reason, so nothing disappears silently. */
   skipped: SkippedRow[];
   skippedCount: number;
@@ -32,6 +50,20 @@ export interface ConfirmImportResult {
   imported: number;
   skipped: number;
   ids: string[];
+  /** Only when the file printed a balance: the file's against the account's on that day. */
+  balanceCheck: BalanceCheck | null;
+}
+
+export interface BalanceCheck {
+  fileBalance: number;
+  /** 'YYYY-MM-DD' */
+  asOf: string;
+  /** Balance of the account at the end of that day, as the app computes it. */
+  appBalance: number;
+  /** app minus file, in reais (rounded to cents). */
+  difference: number;
+  /** True when they are within one cent. */
+  matches: boolean;
 }
 
 /** Tolerance for in-memory amount comparison (half a cent). */
@@ -63,7 +95,7 @@ export function amountsEqual(a: number, b: number, tolerance = AMOUNT_TOLERANCE)
  * Parse an uploaded statement file. Selects the parser by extension.
  * @throws BadRequestError (400) for unsupported extensions or a CSV header that names no columns.
  */
-export function parseImportBuffer(filename: string, buffer: Buffer): ParseResult {
+export function parseImportBuffer(filename: string, buffer: Buffer, mapping?: CsvMapping): ParseResult {
   const dot = filename.lastIndexOf('.');
   const ext = dot >= 0 ? filename.slice(dot).toLowerCase() : '';
 
@@ -74,9 +106,9 @@ export function parseImportBuffer(filename: string, buffer: Buffer): ParseResult
   }
 
   const text = decodeStatement(buffer);
-  const parsed = ext === '.ofx' ? parseOfxStatement(text) : parseCsvStatement(text);
+  const parsed = ext === '.ofx' ? parseOfxStatement(text) : parseCsvStatement(text, mapping);
 
-  if (parsed.rows.length === 0 && parsed.skipped.length === 0) {
+  if (!parsed.needsMapping && parsed.rows.length === 0 && parsed.skipped.length === 0) {
     throw new BadRequestError('No readable transactions found in the file.');
   }
 
@@ -153,16 +185,60 @@ export async function flagDuplicates(
   });
 }
 
+/**
+ * Rows whose same line (type, day, amount, description) appears more than once in the file: all the copies are marked,
+ * so the preview can leave them unchecked until the user confirms them (the bank sometimes sends two equal purchases
+ * for real). Independent of what the account already holds (`flagDuplicates`, by occurrence).
+ */
+export function flagRepeatedInFile(rows: ParsedRow[]): boolean[] {
+  const keys = rows.map((row) => rowKey(row.type, row.date, row.amount, row.description));
+  const count = new Map<string, number>();
+  for (const key of keys) count.set(key, (count.get(key) ?? 0) + 1);
+  return keys.map((key) => (count.get(key) ?? 0) > 1);
+}
+
+/** Balance of the account at the end of `asOf` ('YYYY-MM-DD'): today's balance minus what was paid after that day. */
+async function accountBalanceOn(accountId: string, asOf: string): Promise<number> {
+  const account = await prisma.account.findUniqueOrThrow({ where: { id: accountId }, select: { totalBalance: true } });
+  const later = await prisma.transaction.findMany({
+    where: {
+      paid: true,
+      date: { gt: new Date(`${asOf}T00:00:00.000Z`) },
+      type: { in: ['INCOME', 'EXPENSE', 'TRANSFER'] },
+      OR: [{ accountId }, { fromAccountId: accountId }, { toAccountId: accountId }],
+    },
+    select: { type: true, amount: true, date: true, accountId: true, fromAccountId: true, toAccountId: true, attachmentUrl: true, invoicePaymentAccountId: true, notes: true, categoryName: true },
+  });
+  let cents = Math.round(account.totalBalance.toNumber() * 100);
+  for (const tx of later) cents -= effectOn(tx, accountId) ?? 0;
+  return cents / 100;
+}
+
+/** The file's balance against the account's on the same day: a difference of more than one cent is a mismatch. */
+export async function checkFileBalance(accountId: string, fileBalance: FileBalance): Promise<BalanceCheck> {
+  const appBalance = await accountBalanceOn(accountId, fileBalance.asOf);
+  const differenceCents = Math.round(appBalance * 100) - Math.round(fileBalance.amount * 100);
+  return {
+    fileBalance: fileBalance.amount,
+    asOf: fileBalance.asOf,
+    appBalance,
+    difference: differenceCents / 100,
+    matches: Math.abs(differenceCents) <= 1,
+  };
+}
+
 export async function buildImportPreview(
   accountId: string,
   householdId: string,
   parsed: ParseResult,
 ): Promise<ImportPreview> {
   const flags = await flagDuplicates(accountId, householdId, parsed.rows);
+  const repeats = flagRepeatedInFile(parsed.rows);
   const rows: ImportPreviewRow[] = parsed.rows.map((row, index) => ({
     ...row,
     index,
     duplicate: flags[index] === true,
+    repeatedInFile: repeats[index] === true,
   }));
   const duplicateCount = flags.filter(Boolean).length;
   return {
@@ -170,6 +246,9 @@ export async function buildImportPreview(
     total: rows.length,
     duplicateCount,
     newCount: rows.length - duplicateCount,
+    repeatedInFileCount: repeats.filter(Boolean).length,
+    fileBalance: parsed.balance ?? null,
+    ...(parsed.needsMapping && { needsMapping: parsed.needsMapping }),
     skipped: parsed.skipped.slice(0, MAX_LISTED_SKIPPED),
     skippedCount: parsed.skipped.length,
   };
@@ -194,8 +273,9 @@ export async function confirmImport(
   householdId: string,
   rows: ParsedRow[],
   userId?: string,
+  fileBalance?: FileBalance,
 ): Promise<ConfirmImportResult> {
-  return prisma.$transaction(
+  const result = await prisma.$transaction(
     async (lock) => {
       const [{ locked }] = await lock.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext(${`statement-import:${accountId}`})) AS locked`;
       if (!locked) throw new ConflictError('An import is already running for this account.');
@@ -232,4 +312,7 @@ export async function confirmImport(
     // The loop can run for minutes on a large file; the default 5 s would abort it midway.
     { timeout: 10 * 60 * 1000, maxWait: 30 * 1000 },
   );
+  // After the import, outside the lock: the balance already holds the rows that were just saved.
+  const balanceCheck = fileBalance ? await checkFileBalance(accountId, fileBalance) : null;
+  return { ...result, balanceCheck };
 }

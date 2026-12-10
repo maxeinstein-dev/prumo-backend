@@ -21,9 +21,32 @@ export interface SkippedRow {
   reason: SkipReason;
 }
 
+/** The balance a statement file prints for itself: signed amount and the calendar day it is from ('YYYY-MM-DD'). */
+export interface FileBalance {
+  amount: number;
+  asOf: string;
+}
+
+/** Positions (0-based) of the three columns of a CSV, as the user chose them. */
+export interface CsvMapping {
+  date: number;
+  description: number;
+  amount: number;
+}
+
+/** A CSV whose header names no known columns: the header cells and the guess for each column (null = no guess). */
+export interface CsvMappingRequest {
+  headers: string[];
+  suggested: { date: number | null; description: number | null; amount: number | null };
+}
+
 export interface ParseResult {
   rows: ParsedRow[];
   skipped: SkippedRow[];
+  /** OFX only: the ledger balance of the file, when it prints one. */
+  balance?: FileBalance;
+  /** CSV only: set (with no rows) when the header is unknown and the user has to say which column is which. */
+  needsMapping?: CsvMappingRequest;
 }
 
 export const MAX_CENTS = 99_999_999_999_999; // Decimal(15,2)
