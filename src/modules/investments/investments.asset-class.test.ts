@@ -105,8 +105,8 @@ describe('the new classes ETF, BDR and crypto (P43 L1)', () => {
       expect(() => assertAssetClassFitsKind('FIXED_INCOME', c)).toThrow(/does not fit/);
     }
   });
-  it('crypto is refused with a clear message until it has its own way of valuing (L2)', () => {
-    expect(() => assertAssetClassFitsKind('STOCK_EXCHANGE', 'CRYPTO')).toThrow(/CRYPTO.*not.*yet|not.*valued.*yet/i);
+  it('the class crypto fits only the kind CRYPTO (P43 L2)', () => {
+    expect(() => assertAssetClassFitsKind('STOCK_EXCHANGE', 'CRYPTO')).toThrow(/CRYPTO.*does not fit/);
     expect(() => assertAssetClassFitsKind('FIXED_INCOME', 'CRYPTO')).toThrow(/CRYPTO/);
   });
   it('the create schema takes the new classes', () => {

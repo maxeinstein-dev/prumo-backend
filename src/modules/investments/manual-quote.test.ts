@@ -45,3 +45,18 @@ describe('saveManualQuote', () => {
     expect(db.assetQuote.upsert).not.toHaveBeenCalled();
   });
 });
+
+describe('saveManualQuote for a crypto position (P43 L2)', () => {
+  it('stores the close under the key of the coin ("BTC-BRL"), source manual, and answers with the coin code', async () => {
+    const r = await saveManualQuote(position({ kind: 'CRYPTO', ticker: 'BTC' }) as never, { date: '2026-12-09', close: 498765.4321 });
+    const call = db.assetQuote.upsert.mock.calls[0]![0];
+    expect(call.where).toEqual({ ticker_date: { ticker: 'BTC-BRL', date: day('2026-12-09') } });
+    expect(call.create).toMatchObject({ ticker: 'BTC-BRL', source: 'manual' });
+    expect(r).toEqual({ ticker: 'BTC', date: '2026-12-09', close: 498765.4321, source: 'manual' });
+  });
+
+  it('a closed crypto position is refused', async () => {
+    await expect(saveManualQuote(position({ kind: 'CRYPTO', ticker: 'BTC', closedAt: day('2026-11-30') }) as never, { date: '2026-12-09', close: 1 })).rejects.toMatchObject({ statusCode: 400 });
+    expect(db.assetQuote.upsert).not.toHaveBeenCalled();
+  });
+});

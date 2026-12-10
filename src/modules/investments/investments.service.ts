@@ -13,6 +13,7 @@ import {
   type PositionKind,
 } from './investments.calc.js';
 import { assertAssetClassFitsKind, effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
+import { COIN_CODE } from './crypto.js';
 import { loadMarketData, valuePosition, type MarketData } from './investments.valuation.js';
 import type { CreateMovementInput, CreatePositionInput, UpdatePositionInput } from './investments.schema.js';
 import { lookupSectorSuggestion } from './sector-suggestions.loader.js';
@@ -328,6 +329,7 @@ export async function createPosition(account: AccountRow, input: CreatePositionI
     if (!input.indexer || input.rate === undefined) throw new BadRequestError('A fixed income position needs the indexer and the rate');
   } else {
     if (!input.ticker) throw new BadRequestError('A stock exchange position needs the ticker');
+    if (input.kind === 'CRYPTO' && !COIN_CODE.test(input.ticker)) throw new BadRequestError('A crypto position needs the code of the coin (letters and digits, such as BTC)');
     if (input.indexer || input.rate !== undefined || input.maturityDate || input.anchor) {
       throw new BadRequestError('Indexer, rate, maturity and anchor are for fixed income only');
     }

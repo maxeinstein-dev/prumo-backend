@@ -35,6 +35,12 @@ export interface BrapiClient {
    * the window. A range the plan refuses falls back to the shorter ones, with a warning that the history was cut.
    */
   fetchIndexHistory(from: string, to: string): Promise<IndexHistoryResult>;
+  /**
+   * P43 L2: the quote of each coin in reais (`/api/v2/crypto?coin=BTC&currency=BRL`), one request per coin: a wrong code
+   * makes brapi answer 400 for the whole request, and the free plan takes one asset per request. `ticker` of a quote is
+   * the coin code. Same rules as fetchQuotes: warnings, never a throw.
+   */
+  fetchCryptoQuotes(coins: readonly string[]): Promise<QuotesResult>;
 }
 
 /** Ranges of brapi and the days each covers, shortest first. */
@@ -50,6 +56,7 @@ const RANGES: ReadonlyArray<[string, number]> = [
   ['max', Number.POSITIVE_INFINITY],
 ];
 const IBOV_PATH = '%5EBVSP';
+const COIN = /^[A-Z0-9]{2,10}$/;
 
 export interface BrapiOptions {
   token: string | undefined;
@@ -58,6 +65,8 @@ export interface BrapiOptions {
   /** 'YYYY-MM-DD' used when the answer carries no time for a quote. */
   today?: () => string;
   baseUrl?: string;
+  /** The crypto endpoint (brapi v2). */
+  cryptoUrl?: string;
   /** Waits between retries after HTTP 429 (tests pass a fake). */
   sleep?: (ms: number) => Promise<void>;
 }
@@ -86,6 +95,7 @@ export function createBrapiClient(options: BrapiOptions): BrapiClient {
   const doFetch = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? 15_000;
   const baseUrl = options.baseUrl ?? 'https://brapi.dev/api/quote';
+  const cryptoUrl = options.cryptoUrl ?? 'https://brapi.dev/api/v2/crypto';
   const today = options.today ?? (() => saoPauloToday());
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
@@ -118,6 +128,36 @@ export function createBrapiClient(options: BrapiOptions): BrapiClient {
       return { quote: { ticker, date: dayOfTime(item.regularMarketTime) ?? today(), close: price } };
     } catch {
       return { warning: `brapi unavailable (${controller.signal.aborted ? 'timeout' : 'network error'}) for ${ticker}: quote not updated` };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** One coin: HTTP 429 retried as for the tickers; any other problem is a warning that names only the coin. */
+  async function fetchCoin(coin: string): Promise<{ quote?: FetchedQuote; warning?: string }> {
+    const url = `${cryptoUrl}?coin=${coin}&currency=BRL`;
+    const controller = new AbortController();
+    let timer = setTimeout(() => controller.abort(), timeoutMs);
+    const ask = () => doFetch(url, { headers: { Authorization: `Bearer ${options.token!.trim()}`, Accept: 'application/json' }, signal: controller.signal });
+    try {
+      let response = await ask();
+      for (const delay of RETRY_DELAYS_MS) {
+        if (response.status !== 429) break;
+        clearTimeout(timer);
+        await sleep(retryAfterMs(response, delay));
+        timer = setTimeout(() => controller.abort(), timeoutMs);
+        response = await ask();
+      }
+      if (!response.ok) return { warning: `brapi answered HTTP ${response.status} for ${coin}: quote not updated` };
+      const body = (await response.json()) as { coins?: unknown } | null;
+      if (!Array.isArray(body?.coins)) return { warning: `brapi answered in an unexpected format for ${coin}: quote not updated` };
+      const item = body!.coins.find((c) => (c as Record<string, unknown> | null)?.coin === coin) as Record<string, unknown> | undefined ?? (body!.coins[0] as Record<string, unknown> | undefined);
+      if (!item) return { warning: `No quote returned for ${coin}` };
+      const price = item.regularMarketPrice;
+      if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) return { warning: `No usable price for ${coin}` };
+      return { quote: { ticker: coin, date: dayOfTime(item.regularMarketTime) ?? today(), close: price } };
+    } catch {
+      return { warning: `brapi unavailable (${controller.signal.aborted ? 'timeout' : 'network error'}) for ${coin}: quote not updated` };
     } finally {
       clearTimeout(timer);
     }
@@ -170,6 +210,30 @@ export function createBrapiClient(options: BrapiOptions): BrapiClient {
         if (i === 0) return { closes: [], warnings: [got.warning] };
       }
       return { closes: [], warnings: [] };
+    },
+
+    async fetchCryptoQuotes(requested) {
+      const warnings: string[] = [];
+      const wanted = [...new Set(requested.map((c) => c.trim().toUpperCase()).filter((c) => c.length > 0))];
+      if (wanted.length === 0) return { quotes: [], warnings };
+      if (!options.token || options.token.trim() === '') return { quotes: [], warnings: ['BRAPI_TOKEN is not set: quotes skipped'] };
+      const valid = wanted.filter((c) => COIN.test(c));
+      for (const c of wanted) if (!COIN.test(c)) warnings.push('Ignored a malformed coin code');
+      const outcomes = new Array<{ quote?: FetchedQuote; warning?: string }>(valid.length);
+      let next = 0;
+      const worker = async (): Promise<void> => {
+        while (next < valid.length) {
+          const i = next++;
+          outcomes[i] = await fetchCoin(valid[i]!);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(MAX_IN_FLIGHT, valid.length) }, worker));
+      const quotes: FetchedQuote[] = [];
+      for (const o of outcomes) {
+        if (o?.quote) quotes.push(o.quote);
+        if (o?.warning) warnings.push(o.warning);
+      }
+      return { quotes, warnings };
     },
 
     async fetchQuotes(requested) {

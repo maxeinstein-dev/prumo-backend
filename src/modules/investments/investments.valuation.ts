@@ -1,5 +1,6 @@
 import { prisma } from '../../shared/db/prisma.js';
 import type { CalcMovement, PositionKind } from './investments.calc.js';
+import { quoteKeyOf } from './crypto.js';
 import { valueFixedIncomePosition, valueStockPosition, type QuoteRow, type RateRow } from './investments.value.js';
 
 /**
@@ -24,7 +25,7 @@ export interface MarketData {
  * evolution needs to value a position on any past day (valueStockPosition picks the last close up to that day).
  */
 export async function loadMarketHistory(positions: readonly ValuablePosition[], asOf: string): Promise<MarketData> {
-  const tickers = [...new Set(positions.filter((p) => p.kind === 'STOCK_EXCHANGE' && p.ticker).map((p) => p.ticker!))];
+  const tickers = [...new Set(positions.map(quoteKeyOf).filter((k): k is string => k !== null))];
   const indexes = [...new Set(positions.filter((p) => p.kind === 'FIXED_INCOME' && (p.indexer === 'CDI' || p.indexer === 'SELIC' || p.indexer === 'IPCA')).map((p) => p.indexer as MarketIndex))];
   const quotes = new Map<string, QuoteRow[]>();
   if (tickers.length > 0) {
@@ -58,7 +59,7 @@ const asDate = (day: string): Date => new Date(`${day}T00:00:00.000Z`);
 
 export async function loadMarketData(positions: readonly ValuablePosition[], asOf: string): Promise<MarketData> {
   const open = positions.filter((p) => p.closedAt === null);
-  const tickers = [...new Set(open.filter((p) => p.kind === 'STOCK_EXCHANGE' && p.ticker).map((p) => p.ticker!))];
+  const tickers = [...new Set(open.map(quoteKeyOf).filter((k): k is string => k !== null))];
   const indexes = [...new Set(open.filter((p) => p.kind === 'FIXED_INCOME' && (p.indexer === 'CDI' || p.indexer === 'SELIC' || p.indexer === 'IPCA')).map((p) => p.indexer as MarketIndex))];
 
   const quotes = new Map<string, QuoteRow[]>();
@@ -102,8 +103,9 @@ export function valuePosition(p: ValuablePosition, movements: CalcMovement[], ma
   if (p.closedAt !== null) {
     return { valueCents: 0, costCents: 0, valueMark: 'CLOSED', valueDate: null, estimated: false, noQuote: false, ratesCarried: false, ratesMissing: false, lastQuote: null };
   }
-  if (p.kind === 'STOCK_EXCHANGE') {
-    const v = valueStockPosition({ movements, quotes: (p.ticker ? market.quotes.get(p.ticker) : undefined) ?? [], asOf });
+  if (p.kind === 'STOCK_EXCHANGE' || p.kind === 'CRYPTO') {
+    const key = quoteKeyOf(p);
+    const v = valueStockPosition({ movements, quotes: (key ? market.quotes.get(key) : undefined) ?? [], asOf });
     return {
       valueCents: v.valueCents,
       costCents: v.costCents,
