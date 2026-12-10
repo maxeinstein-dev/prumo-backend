@@ -415,6 +415,12 @@ export async function updateRecurringTransaction(
     await assertDefaultSharesUsable(prisma, householdId, newDefaultShares, userId, new Set(stored.map((s) => s.personId)));
   }
 
+  // An end date before the next run leaves no occurrence to generate: the recurrence stops now, not after one more run
+  // (the job and the other routes refuse it anyway; this keeps the stored state, the lists and the forecasts honest)
+  const mergedEnd = input.endDate !== undefined ? input.endDate : existing.endDate;
+  const mergedNext = input.nextRunAt ?? existing.nextRunAt;
+  const endsBeforeNextRun = !!mergedEnd && dayString(mergedEnd) < dayString(mergedNext);
+
   const recurring = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
   await lockCustomCategory(tx, householdId, input.categoryName);
   const updated = await tx.recurringTransaction.update({
@@ -428,7 +434,7 @@ export async function updateRecurringTransaction(
       ...(input.startDate && { startDate: input.startDate }),
       ...(input.endDate !== undefined && { endDate: input.endDate }),
       ...(input.nextRunAt && { nextRunAt: input.nextRunAt }),
-      ...(input.isActive !== undefined && { isActive: input.isActive }),
+      ...(endsBeforeNextRun && (input.endDate !== undefined || input.nextRunAt) ? { isActive: false } : input.isActive !== undefined && { isActive: input.isActive }),
       // Only the LAST strategy follows the last confirmed value: leaving it clears the flag
       ...(mergedStrategy !== 'LAST'
         ? { followLastAmount: false }
@@ -570,6 +576,12 @@ export async function executeRecurringTransaction(
   }
 
   const transactionDate = input.date || recurring.nextRunAt;
+  // Nothing is generated after the end date: neither when the recurrence already ended before its next run, nor for a
+  // date past the end (the same rule of payNextOccurrence and the skip/link routes, which refuse an ended recurrence)
+  const endDay = recurring.endDate ? dayString(recurring.endDate) : null;
+  if (endDay && (endDay < dayString(recurring.nextRunAt) || (!payNow && recurring.frequency === 'MONTHLY' && endDay < dayString(transactionDate)))) {
+    throw new BadRequestError('The recurring transaction has ended: there is no occurrence left');
+  }
   // The occurrence being generated: the scheduled one (nextRunAt) when paying ahead, else the one dated like the transaction
   const occurrenceDate = payNow ? recurring.nextRunAt : transactionDate;
   const isPaid = payNow ? true : input.paid ?? false; // Default: false (pendente)
@@ -900,6 +912,7 @@ export async function getDueRecurringTransactions(householdId: string) {
     orderBy: { nextRunAt: 'asc' },
   });
 
-  return due;
+  // One that ended before its due date has nothing left to run (the job deactivates it on its next pass)
+  return due.filter((r) => !(r.endDate && dayString(r.endDate) < dayString(r.nextRunAt)));
 }
 

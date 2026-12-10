@@ -67,4 +67,11 @@ describe('dashboard forecast by strategy', () => {
     expect(o.forecast.predictedExpense).toBe(95);
     expect(store.historyCalls).toBe(1);
   });
+  it('leaves out a recurrence whose end date is before the forecast month, and keeps one that ends inside it', async () => {
+    store.rec.push(rec({ id: 'ended', amount: 500, categoryName: 'UTILITIES', endDate: new Date('2026-10-31T00:00:00.000Z') }));
+    store.rec.push(rec({ id: 'ends-inside', amount: 70, categoryName: 'UTILITIES', endDate: new Date('2026-11-15T00:00:00.000Z') }));
+    store.rec.push(rec({ id: 'open', amount: 30, categoryName: 'UTILITIES', endDate: null }));
+    const o = await getDashboardOverview({ householdId: HH, month: '2026-10' });
+    expect(o.forecast.predictedExpense).toBe(100);
+  });
 });

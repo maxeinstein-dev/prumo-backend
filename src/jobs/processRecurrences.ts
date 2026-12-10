@@ -11,7 +11,8 @@
  *    - Se cartão: cria confirmada (paid: true) e consome limite
  *    - Se conta: cria pendente (paid: false) para revisão
  *    - Atualiza lastRunDate e nextRunAt
- *    - Se nextRunAt > endDate: marca como inativa
+ *    - Se endDate < nextRunAt (terminou antes desta ocorrência): não cria, desativa e conta como pulada
+ *    - Se nextRunAt > endDate depois de criar: marca como inativa
  * 3. Loga recurrence_id + data processada
  * 4. Encerra processo
  */
@@ -26,7 +27,7 @@ import '../shared/config/env.js';
 import { prisma } from '../shared/db/prisma.js';
 import { AccountType } from '../shared/enums/index.js';
 import { AppError } from '../shared/errors/index.js';
-import { anchorDayOf } from '../modules/recurring-transactions/recurring-dates.js';
+import { anchorDayOf, dayString } from '../modules/recurring-transactions/recurring-dates.js';
 import { calculateNextRunDate, executeRecurringTransaction, occurrenceDateFor } from '../modules/recurring-transactions/recurring-transactions.service.js';
 import { utcToday } from '../modules/transactions/transactions.service.js';
 import { saoPauloTodayDate } from '../shared/utils/sao-paulo-today.js';
@@ -78,6 +79,14 @@ export async function processDueRecurringTransactions() {
 
     for (const recurring of dueRecurring) {
       try {
+        // REGRA DE NEGÓCIO: a recorrência terminou antes desta ocorrência (endDate definida depois da última execução).
+        // Nada é criado depois do fim: desativa e segue.
+        if (recurring.endDate && dayString(recurring.endDate) < dayString(recurring.nextRunAt)) {
+          await prisma.recurringTransaction.update({ where: { id: recurring.id }, data: { isActive: false } });
+          skippedCount++;
+          console.log(`[CronJob] ⏭️  Skipping recurring ${recurring.id} - it ended before its next occurrence; deactivated`);
+          continue;
+        }
         const occurrenceDate = occurrenceDateFor(recurring.frequency, recurring.nextRunAt, today);
         // REGRA DE NEGÓCIO: Idempotência - verificar se transação já existe
         const existingTransaction = await prisma.transaction.findFirst({

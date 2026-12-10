@@ -4,6 +4,7 @@ import { parseMonthFilter } from '../../shared/utils/pagination.js';
 import { addMonths, effectiveMonth, effectiveMonthRangeWhere, effectiveMonthWhere } from '../../shared/utils/competence.js';
 import { deductionCents, loadTheirShares, ownAmountCents, type TheirShare } from '../people/own-share.js';
 import { forecastBatch } from '../recurring-transactions/recurring-forecast.js';
+import { dayString } from '../recurring-transactions/recurring-dates.js';
 import { TransactionType, CategoryType, GENERAL_BUDGET_CATEGORY, getCategoriesByType, getCategoryColor, CATEGORY_NAME_DISPLAY } from '../../shared/enums/index.js';
 import { isCustomCategoryName, toCustomCategoryName } from '../../shared/utils/categoryHelpers.js';
 import { budgetStatusOf } from '../budgets/budget-status.js';
@@ -113,7 +114,11 @@ export async function getDashboardOverview(query: DashboardOverviewQuery, locale
   // What each recurrence is expected to carry next month (its forecast strategy decides, not the stored amount)
   const nextMonth = addMonths(month, 1);
   const forecastBatchOf = await forecastBatch(prisma, recurringTransactionsRaw);
-  const recurringTransactions = recurringTransactionsRaw.map(rt => ({
+  // One that ends before the forecast month starts adds nothing to it (it stays active until the job notices the end)
+  const forecastMonthStart = `${nextMonth}-01`;
+  const recurringTransactions = recurringTransactionsRaw
+    .filter((rt) => !(rt.endDate && dayString(rt.endDate) < forecastMonthStart))
+    .map(rt => ({
     ...rt,
     expectedAmount: forecastBatchOf.expected(rt, nextMonth).amount,
     type: incomeCategories.includes(rt.categoryName as any) 
