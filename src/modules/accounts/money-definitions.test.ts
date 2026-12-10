@@ -60,6 +60,16 @@ describe('accumulated', () => {
     expect(goalsHeldCents(goals, new Set(['fii-goal']))).toBe(80000);
   });
 
+  it('a goal linked to an investment account is not added: that account is already in the investments', () => {
+    const goals = [
+      { id: 'trip', currentCents: 80000, accountId: null },
+      { id: 'broker-goal', currentCents: 40000, accountId: 'broker' },
+      // a goal in a checking account stays in the accumulated (and in the money in accounts too, decision 3)
+      { id: 'checking-goal', currentCents: 25000, accountId: 'checking' },
+    ];
+    expect(goalsHeldCents(goals, new Set(), new Set(['broker']))).toBe(105000);
+  });
+
   it('goals plus investments', () => {
     expect(accumulatedCents({ goalsCents: 80000, investmentsCents: 520000 })).toBe(600000);
     expect(accumulatedCents({ investmentsCents: 520000 })).toBe(520000);

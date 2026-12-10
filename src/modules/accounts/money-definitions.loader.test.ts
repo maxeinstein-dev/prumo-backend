@@ -52,10 +52,24 @@ describe('loadGoalsHeld', () => {
       { id: 'g3', currentAmount: dec(999) },
     ]);
     db.investmentPosition.findMany.mockResolvedValue([{ savingsGoalId: 'g3' }]);
+    db.account.findMany.mockResolvedValue([]);
     expect(await loadGoalsHeld('hh-1')).toEqual({ cents: 20000, count: 3 });
   });
 
+  it('a goal linked to an investment account is left out; one linked to a checking account stays', async () => {
+    db.savingsGoal.findMany.mockResolvedValue([
+      { id: 'g1', currentAmount: dec(100), accountId: 'broker' },
+      { id: 'g2', currentAmount: dec(50), accountId: 'checking' },
+      { id: 'g3', currentAmount: dec(25), accountId: null },
+    ]);
+    db.investmentPosition.findMany.mockResolvedValue([]);
+    db.account.findMany.mockResolvedValue([{ id: 'broker' }]);
+    expect(await loadGoalsHeld('hh-1')).toEqual({ cents: 7500, count: 3 });
+    expect(db.account.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { householdId: 'hh-1', isActive: true, type: 'INVESTMENT' } }));
+  });
+
   it('no goal', async () => {
+    db.account.findMany.mockResolvedValue([]);
     db.savingsGoal.findMany.mockResolvedValue([]);
     expect(await loadGoalsHeld('hh-1')).toEqual({ cents: 0, count: 0 });
   });

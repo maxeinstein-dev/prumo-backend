@@ -51,7 +51,7 @@ describe.skipIf(!adminUrl)('P36 L1: the same money number on every route, on a r
   const MONEY_CENTS = 125_680;
   const DEBT_CENTS = 128_360;
   const INVOICE_CENTS = 42_410;
-  const ACCUMULATED_CENTS = 511_325 + 73_290;
+  const ACCUMULATED_CENTS = 511_325 + 73_290 + 25_000; // a goal on the investment account adds nothing; one on the checking account adds 250
 
   const get = async (url: string) => {
     const res = await app.inject({ method: 'GET', url, headers: { authorization: 'Bearer test' } });
@@ -78,12 +78,15 @@ describe.skipIf(!adminUrl)('P36 L1: the same money number on every route, on a r
     globalThis.__p36Household = householdId;
     const account = (name: string, type: string, balance: number) =>
       prisma.account.create({ data: { householdId, name, type: type as never, balance, totalBalance: balance, availableBalance: balance } });
-    await account('Conta Corrente Teste', 'CHECKING', 1021.4);
+    const checking = await account('Conta Corrente Teste', 'CHECKING', 1021.4);
     await account('Carteira Teste', 'CASH', 47.3);
     await account('Poupanca Teste', 'SAVINGS', 188.1);
     const invest = await account('Corretora Teste', 'INVESTMENT', 4871);
     await prisma.accountValuation.create({ data: { accountId: invest.id, date: new Date(Date.UTC(2026, 11, 1)), amount: 5113.25 } });
     await prisma.savingsGoal.create({ data: { householdId, name: 'Viagem Teste', targetAmount: 2950, currentAmount: 732.9 } });
+    // a goal linked to the investment account (its value is already in the investments) and one linked to the checking account
+    await prisma.savingsGoal.create({ data: { householdId, accountId: invest.id, name: 'Meta na Corretora Teste', targetAmount: 9000, currentAmount: 400 } });
+    await prisma.savingsGoal.create({ data: { householdId, accountId: checking.id, name: 'Meta em Corrente Teste', targetAmount: 900, currentAmount: 250 } });
 
     const card = await prisma.account.create({
       data: { householdId, name: 'Cartao Teste', type: 'CREDIT', closingDay: 5, dueDay: 12, creditLimit: 4800, totalLimit: 4800, availableLimit: 4800 },
@@ -157,7 +160,7 @@ describe.skipIf(!adminUrl)('P36 L1: the same money number on every route, on a r
     expect(home.savings.accumulatedCents).toBe(ACCUMULATED_CENTS);
     expect(savings.savings.accumulatedCents).toBe(ACCUMULATED_CENTS);
     expect(savings.accumulated.totalCents).toBe(ACCUMULATED_CENTS);
-    expect(savings.accumulated.goals.cents).toBe(73_290);
+    expect(savings.accumulated.goals.cents).toBe(73_290 + 25_000);
     expect(savings.accumulated.investments.cents).toBe(511_325);
   });
 });
