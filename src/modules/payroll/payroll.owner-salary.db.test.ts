@@ -190,13 +190,19 @@ describe.skipIf(!adminUrl)('own employment: owner and salary recurrence (P40 L1)
       expect(await prisma.recurringTransaction.count()).toBe(0);
     });
 
-    it('linking a recurrence that already exists changes nothing in it and creates no other', async () => {
+    it('linking a recurrence that already exists creates no other; with the salary informed it takes the net, without it stays as it was', async () => {
       const mine = await prisma.recurringTransaction.create({
         data: { householdId, accountId: account, categoryName: 'SALARY', description: 'Meu salario', amount: 2500, frequency: 'MONTHLY', startDate: new Date(2026, 0, 5), nextRunAt: new Date(2027, 0, 5) },
       });
-      const out = await service.createEmployment(input({ createSalaryRecurrence: false, recurringTransactionId: mine.id }), ctx());
+      const out = await service.createEmployment(input({ createSalaryRecurrence: false, grossSalary: undefined, recurringTransactionId: mine.id }), ctx());
       expect(out.recurringTransactionId).toBe(mine.id);
       expect(await prisma.recurringTransaction.count({ where: { householdId } })).toBe(1);
+      expect((await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: mine.id } })).amount.toNumber()).toBe(2500);
+      await prisma.employment.deleteMany();
+      await service.createEmployment(input({ createSalaryRecurrence: false, recurringTransactionId: mine.id }), ctx());
+      const amount = (await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: mine.id } })).amount.toNumber();
+      expect(amount).not.toBe(2500);
+      expect(amount).toBeGreaterThan(2000);
     });
 
     it('a salary that changes carries the net to the linked recurrence (create, edit and remove of an entry)', async () => {

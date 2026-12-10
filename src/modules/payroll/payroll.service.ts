@@ -261,7 +261,11 @@ export async function createEmployment(input: CreateEmploymentInput, ctx: Payrol
         },
         ...full,
       });
-      if (!input.createSalaryRecurrence) return created;
+      if (!input.createSalaryRecurrence) {
+        // A recurrence linked at creation follows the salary just informed, like it will on every later change
+        if (input.recurringTransactionId && input.grossSalary !== undefined) await syncSalaryRecurrence(tx, created, { today });
+        return created;
+      }
       await createSalaryRecurrence(tx, created, input.accountId ?? null, today, ctx.locale ?? DEFAULT_LOCALE);
       return tx.employment.findUniqueOrThrow({ where: { id: created.id }, ...full });
     }),
