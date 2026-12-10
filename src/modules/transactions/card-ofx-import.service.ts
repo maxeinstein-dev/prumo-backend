@@ -884,6 +884,29 @@ function toProposalDto(p: ReconcileProposal): CardOfxProposal {
   };
 }
 
+/** What the statement changed in a recorded line, said by name: the day, the description and/or the value, each with before and after. */
+export function describeChange(
+  row: Pick<StoredCardRow, 'description' | 'amount' | 'date'>,
+  line: Pick<CardOfxStatementLine, 'memo' | 'amount' | 'date'>,
+): string {
+  const names: string[] = [];
+  const details: string[] = [];
+  if (toCents(row.amount) !== toCents(line.amount)) {
+    names.push('o valor');
+    details.push(`${formatBRL(row.amount)} no Prumo, ${formatBRL(line.amount)} no OFX`);
+  }
+  if (row.date !== line.date) {
+    names.push('o dia');
+    details.push(`${formatDay(row.date)} no Prumo, ${formatDay(line.date)} no OFX`);
+  }
+  if (row.description !== line.memo) {
+    names.push('a descrição');
+    details.push(`"${row.description}" no Prumo, "${line.memo}" no OFX`);
+  }
+  if (names.length === 0) return `${row.description} (${formatBRL(row.amount)} em ${formatDay(row.date)}; igual no OFX, com outra referência)`;
+  return `${row.description} (mudou ${names.join(' e ')}: ${details.join('; ')})`;
+}
+
 export interface BuildCardOfxPreviewParams {
   /** Resolved (and authorized) by the route. */
   account: ResolvedCardAccount;
@@ -1042,7 +1065,7 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
   if (held.length > 0) {
     warnings.push(
       `${held.length} lançamento(s) mudaram de valor, data ou descrição no OFX em relação ao que já foi importado e vieram desmarcados para não duplicar: ` +
-        `${held.map((p) => `${p.counterpart!.description} (${formatBRL(p.counterpart!.amount)} em ${formatDay(p.counterpart!.date)} no Prumo; ${formatBRL(lineByRef.get(p.refs[0]!)!.amount)} em ${formatDay(lineByRef.get(p.refs[0]!)!.date)} no OFX)`).slice(0, 5).join('; ')}. ` +
+        `${held.map((p) => describeChange(p.counterpart!, lineByRef.get(p.refs[0]!)!)).slice(0, 5).join('; ')}. ` +
         'Corrija o lançamento existente à mão (ou apague-o) antes de marcar o novo.',
     );
   }
@@ -1070,6 +1093,13 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
   if (ambiguousAdvances.length > 0) {
     warnings.push(
       `${ambiguousAdvances.length} pagamento(s) antecipado(s) vieram desmarcados porque não deu para distinguir, entre os pagamentos recebidos desta fatura, qual quita a fatura anterior: ${ambiguousAdvances.map(advanceText).join('; ')}. Confira antes de marcar.`,
+    );
+  }
+  const thirdParty = result.proposals.filter((p) => p.kind === 'create' && p.reason === 'third-party-paid');
+  if (thirdParty.length > 0) {
+    const listed = thirdParty.slice(0, 5).map((p) => `${lineByRef.get(p.refs[0]!)!.memo} (${formatBRL(lineByRef.get(p.refs[0]!)!.amount)} em ${formatDay(lineByRef.get(p.refs[0]!)!.date)})`).join('; ');
+    warnings.push(
+      `${thirdParty.length} compra(s) com um "Pagamento recebido" de mesmo valor parecem compras de terceiro pagas antecipadamente: ${listed}. A prévia não lança essas despesas nem os pagamentos (vêm desmarcados, juntos); o que ficou de fora explica a diferença do fechamento. Para registrar uma delas, marque a compra e o pagamento juntos.`,
     );
   }
   const selectedAdvances = advanceProposals.filter((p) => p.defaultSelected);

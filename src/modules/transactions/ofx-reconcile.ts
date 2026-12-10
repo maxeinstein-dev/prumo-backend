@@ -46,6 +46,8 @@
  *     the month's sheet is reported, never deleted;
  *  7b. a left-over purchase whose FITID (and installment number) is already tied to a row of the file's date range under
  *     another ref (the updated statement changed its amount, date or memo) is held back as 'changed-in-statement';
+ *  9. a new purchase and an advance payment of exactly the same amount (a third person's purchase paid in advance) are
+ *     both held back, one to one ('third-party-paid');
  *  8. advance payments: the "Pagamento recebido" lines that are neither the previous invoice's payment nor paired with a
  *     sheet credit are real payments the card never recorded: one `advance-payment` proposal per line (a credit on the
  *     card dated on the bank day), selected unless a sheet credit of the month is left over within 5 cents of it.
@@ -1243,6 +1245,29 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
       reason,
       counterpart: changed?.row ?? lookAlike ?? null,
     });
+  }
+
+  // 9. A purchase paid in advance by someone else (P38): a new purchase and an advance "Pagamento recebido" of exactly the same
+  // amount, one to one (closest date first). The holder does not record such an expense, and a credit without its purchase
+  // would understate the card, so both come unselected ('third-party-paid') and the warning says what the default does. The user
+  // can still tick the pair together (and name the person in the dialog).
+  const pairedAdvances = new Set<ReconcileProposal>();
+  const lineByRef = new Map(lines.map((s) => [s.line.ref, s] as const));
+  for (const create of proposals) {
+    if (create.kind !== 'create' || create.reason !== null || create.refs.length !== 1 || create.futureNumbers.length > 0) continue;
+    const purchase = lineByRef.get(create.refs[0]!)!;
+    if (purchase.line.kind !== 'purchase' || purchase.line.installment) continue;
+    const match = proposals
+      .filter((p) => p.kind === 'advance-payment' && !pairedAdvances.has(p) && lineByRef.get(p.refs[0]!)!.cents === purchase.cents)
+      .sort((a, b) => dayDistance(lineByRef.get(a.refs[0]!)!.line.date, purchase.line.date) - dayDistance(lineByRef.get(b.refs[0]!)!.line.date, purchase.line.date))[0];
+    if (!match) continue;
+    pairedAdvances.add(match);
+    create.defaultSelected = false;
+    create.reason = 'third-party-paid';
+    if (match.reason === null) {
+      match.defaultSelected = false;
+      match.reason = 'third-party-paid';
+    }
   }
 
   return {

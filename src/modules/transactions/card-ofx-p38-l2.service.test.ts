@@ -238,3 +238,109 @@ describe('card OFX import (P38 L2): the payment against the invoice it pays', ()
     expect(preview.warnings.join(' ')).not.toMatch(/3 contas/);
   });
 });
+
+describe('card OFX import (P38 L2): a purchase paid in advance by someone else', () => {
+  let card: ResolvedCardAccount;
+
+  // Purchases of the holder (Padaria) and one made by a third person (Loja Gama, 90,00) who paid it the next day: the file
+  // lists the purchase and a "Pagamento recebido" of exactly 90,00. The previous invoice's payment (500,00) is the other one.
+  const THIRD: Trn[] = [
+    { fitid: 'pay', date: '20260903', amount: '500.00', memo: 'Pagamento recebido' },
+    { fitid: 'g1', date: '20260915', amount: '-90.00', memo: 'Loja Gama' },
+    { fitid: 'adv', date: '20260916', amount: '90.00', memo: 'Pagamento recebido' },
+    { fitid: 'd1', date: '20260920', amount: '-30.00', memo: 'Padaria Delta' },
+  ];
+
+  beforeEach(() => {
+    card = seedCard();
+    seedTransaction({ householdId: HH, accountId: BANK, type: 'EXPENSE', amount: 500, date: '2026-09-03', description: 'Pagamento de fatura - 09/2026', attachmentUrl: PAYMENT_TAG });
+  });
+
+  it('leaves both the purchase and its payment unticked by default and says so; the holder\'s own purchase stays ticked', async () => {
+    const preview = await buildCardOfxPreview({ account: card, buffer: ofx(THIRD) });
+
+    const byMemo = (memo: string) => preview.proposals.find((p) => preview.lines.find((l) => l.ref === p.refs[0])!.memo === memo && (memo !== 'Pagamento recebido' || p.kind === 'advance-payment'))!;
+    expect(byMemo('Loja Gama')).toMatchObject({ kind: 'create', defaultSelected: false, reason: 'third-party-paid' });
+    expect(byMemo('Pagamento recebido')).toMatchObject({ kind: 'advance-payment', defaultSelected: false, reason: 'third-party-paid' });
+    expect(byMemo('Padaria Delta')).toMatchObject({ kind: 'create', defaultSelected: true, reason: null });
+
+    const text = preview.warnings.join(' ');
+    expect(text).toMatch(/terceiro/);
+    expect(text).toMatch(/não lança|não são lançad/);
+    // No sentence tells the user an advance payment WILL be recorded when none is ticked.
+    expect(text).not.toMatch(/pagamento\(s\) antecipado\(s\) a registrar como crédito/);
+  });
+
+  it('does not call the difference "not explained": it is exactly what was left out on purpose', async () => {
+    const preview = await buildCardOfxPreview({ account: card, buffer: ofx(THIRD) });
+
+    expect(preview.closing).toMatchObject({ ofxTotal: 120, recordedTotal: 30, delta: 90, explained: true, leftOutOnPurpose: 90 });
+    expect(preview.closing.components).toMatchObject({ uncreated: 90, residual: 0 });
+  });
+
+  it('applies the default without writing the third person\'s purchase or payment', async () => {
+    const preview = await buildCardOfxPreview({ account: card, buffer: ofx(THIRD) });
+
+    const result = await confirmCardOfxImport({ request: confirmRequest(preview), account: card });
+
+    expect(result).toMatchObject({ created: 1, advancePayments: 0 });
+    expect(store.transactions.filter((t) => t.accountId === CARD).map((t) => t.description)).toEqual(['Padaria Delta']);
+  });
+
+  it('pairs only equal values: a payment of another amount leaves the purchase ticked', async () => {
+    const preview = await buildCardOfxPreview({
+      account: card,
+      buffer: ofx([THIRD[0]!, THIRD[1]!, { ...THIRD[2]!, amount: '95.00' }, THIRD[3]!]),
+    });
+
+    const gama = preview.proposals.find((p) => preview.lines.find((l) => l.ref === p.refs[0])!.memo === 'Loja Gama')!;
+    expect(gama).toMatchObject({ defaultSelected: true, reason: null });
+  });
+});
+
+describe('card OFX import (P38 L2): the warning about a line the statement changed says what changed', () => {
+  const opts = { start: '20261002', end: '20261102' };
+  let card: ResolvedCardAccount;
+
+  beforeEach(() => {
+    card = seedCard();
+  });
+
+  async function importFirst(trns: Trn[]) {
+    const preview = await buildCardOfxPreview({ account: card, buffer: ofx(trns, opts) });
+    await confirmCardOfxImport({ request: confirmRequest(preview), account: card });
+  }
+
+  it('names the day when only the day changed, never the same value on both sides as if it explained anything', async () => {
+    await importFirst([{ fitid: 'c1', date: '20261006', amount: '-71.46', memo: 'Loja Beta' }]);
+
+    const changed = await buildCardOfxPreview({ account: card, buffer: ofx([{ fitid: 'c1', date: '20261007', amount: '-71.46', memo: 'Loja Beta' }], opts) });
+
+    const text = changed.warnings.find((w) => w.includes('mudaram'))!;
+    expect(text).toMatch(/mudou o dia/);
+    expect(text).toContain('06/10/2026');
+    expect(text).toContain('07/10/2026');
+    expect(text).not.toMatch(/71,46 [^;.]*no Prumo; [^;.]*71,46 [^;.]*no OFX/);
+  });
+
+  it('names the description when only the description changed', async () => {
+    await importFirst([{ fitid: 'c2', date: '20261006', amount: '-71.46', memo: 'Loja Beta' }]);
+
+    const changed = await buildCardOfxPreview({ account: card, buffer: ofx([{ fitid: 'c2', date: '20261006', amount: '-71.46', memo: 'Loja Beta Centro' }], opts) });
+
+    const text = changed.warnings.find((w) => w.includes('mudaram'))!;
+    expect(text).toMatch(/mudou a descrição/);
+    expect(text).toContain('Loja Beta Centro');
+  });
+
+  it('names the value when the value changed, with both values', async () => {
+    await importFirst([{ fitid: 'c3', date: '20261006', amount: '-71.46', memo: 'Loja Beta' }]);
+
+    const changed = await buildCardOfxPreview({ account: card, buffer: ofx([{ fitid: 'c3', date: '20261006', amount: '-70.00', memo: 'Loja Beta' }], opts) });
+
+    const text = changed.warnings.find((w) => w.includes('mudaram'))!;
+    expect(text).toMatch(/mudou o valor/);
+    expect(text).toContain('71,46');
+    expect(text).toContain('70,00');
+  });
+});

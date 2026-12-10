@@ -68,7 +68,7 @@ export interface CardOfxProposal {
   absorbed: CardOfxTransactionRef[];
   /**
    * Why the proposal is not selected by default: 'ambiguous', 'no-shared-words', 'mixed-categories' (merges),
-   * 'neighbour-ambiguous' (the line or the row of the adjacent month has other candidates), 'pool-too-large' (groups), 'near-amount' (a few cents apart without a strong signal), 'value-differs' (enrich-near: same day, similar name, another amount: a possible pair, never ticked), 'near-ambiguous', 'neighbour-weak', 'neighbour-month-not-imported',
+   * 'neighbour-ambiguous' (the line or the row of the adjacent month has other candidates), 'pool-too-large' (groups), 'near-amount' (a few cents apart without a strong signal), 'value-differs' (enrich-near: same day, similar name, another amount: a possible pair, never ticked), 'third-party-paid' (create and advance-payment: a purchase and an advance "Pagamento recebido" of exactly the same amount, a third person's purchase paid in advance; both held back), 'near-ambiguous', 'neighbour-weak', 'neighbour-month-not-imported',
    * 'sheet-residue' (new purchases while sheet rows of the month are left without a bank line), 'sheet-credit-near' (advance-payment: a left-over sheet credit within 5 cents may be the same payment), 'changed-in-statement' (create and advance-payment: the same purchase or payment is already recorded under another ref because the statement changed its amount, date or memo; counterpart = the recorded row), 'payment-ambiguous' (advance-payment: the previous invoice's payment could not be told apart from the advances), or null.
    */
   reason: string | null;
@@ -147,6 +147,11 @@ export interface CardOfxClosing {
    * until the user decides. While any is pending the closing is not "explained", whatever the residual.
    */
   pendingPairs: number;
+  /**
+   * Part of `components.uncreated` that is a third person's purchase paid in advance (reason 'third-party-paid'), left out on
+   * purpose: the difference it causes is the choice, not an unexplained rest.
+   */
+  leftOutOnPurpose: number;
   /** |residual| within 5 cents and no pending pair. */
   explained: boolean;
 }

@@ -67,6 +67,8 @@ export function computeClosing(input: ClosingInput): CardOfxClosing {
   // Possible pairs (same day, similar name, another value) still waiting for the user: the held match adds up on paper
   // but the difference is a decision, not an explanation.
   let pendingPairs = 0;
+  // New purchases held back on purpose (a third person's purchase paid in advance): part of `uncreated`, named apart.
+  let leftOutOnPurpose = 0;
   // Sheet credits tied to advance payment lines (already reconciled, or paired by a selected proposal).
   const advanceIds = new Set<string>();
   input.lines.forEach((line, i) => {
@@ -80,6 +82,7 @@ export function computeClosing(input: ClosingInput): CardOfxClosing {
         // Not in the OFX total (payments are left out) and not recorded: nothing to explain.
       } else if (proposal.kind === 'create' || proposal.kind === 'reversal') {
         uncreated += lineNet;
+        if (proposal.reason === 'third-party-paid') leftOutOnPurpose += lineNet;
       } else if (proposal.target) {
         const rows = [proposal.target, ...proposal.absorbed];
         if (proposal.reason === 'value-differs') pendingPairs += 1;
@@ -151,6 +154,7 @@ export function computeClosing(input: ClosingInput): CardOfxClosing {
     },
     sheetOnlyOutsidePeriod: to(sheetOnlyOutside),
     pendingPairs,
+    leftOutOnPurpose: to(leftOutOnPurpose),
     // Explained only when the numbers add up AND no possible pair is left undecided.
     explained: Math.abs(residual) <= CLOSING_TOLERANCE_CENTS && pendingPairs === 0,
   };
