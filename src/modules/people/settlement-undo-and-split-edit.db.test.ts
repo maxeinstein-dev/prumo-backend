@@ -162,6 +162,55 @@ describe.skipIf(!adminUrl)('P37 L2: undo a settlement and edit a split purchase'
     });
   });
 
+  describe('where the entry of a settlement came from (transactionOrigin)', () => {
+    const originOf = async (w: Awaited<ReturnType<typeof world>>, settlementId: string) =>
+      (await settlements.listSettlements(w.householdId, w.anaId)).find((s) => s.id === settlementId)!.transactionOrigin;
+    const linkTo = (w: Awaited<ReturnType<typeof world>>, transactionId: string, createdAt?: string) =>
+      settlements.createSettlement(w.householdId, w.anaId, { householdId: w.householdId, direction: 'RECEIVED', amount: 50, date: '2026-12-08', transactionId } as never)
+        .then(async (s) => {
+          if (createdAt) await prisma.settlement.update({ where: { id: s.id }, data: { createdAt: new Date(createdAt) } });
+          return s;
+        });
+    const income = async (w: Awaited<ReturnType<typeof world>>, extra: Record<string, unknown> = {}) => {
+      const row = await tx.createTransaction({ householdId: w.householdId, accountId: w.accountId, type: 'INCOME' as never, categoryName: 'OTHER_INCOME', amount: 50, description: 'Entrada teste', date: day('2026-12-08'), paid: true, isSplit: false, ...extra } as never);
+      return row.id as string;
+    };
+
+    it("is 'settlement' for the entry the settlement created itself", async () => {
+      const w = await world();
+      const s = await settlements.createSettlement(w.householdId, w.anaId, { householdId: w.householdId, direction: 'RECEIVED', amount: 50, date: '2026-12-08', createTransaction: { accountId: w.accountId } } as never);
+      expect(s.transactionOrigin).toBe('settlement');
+      expect(await originOf(w, s.id)).toBe('settlement');
+    });
+
+    it("is null with no entry", async () => {
+      const w = await world();
+      const s = await settlements.createSettlement(w.householdId, w.anaId, { householdId: w.householdId, direction: 'RECEIVED', amount: 5, date: '2026-12-08' } as never);
+      expect(await originOf(w, s.id)).toBeNull();
+    });
+
+    it("is 'bank' for an imported entry (sourceRef), a captured Pix, and an entry that already existed and was linked later", async () => {
+      const w = await world();
+      const imported = await linkTo(w, await income(w, { sourceRef: 'ofx:fitid-l2:abc' }));
+      expect(await originOf(w, imported.id)).toBe('bank');
+
+      const pixTx = await income(w);
+      const user = await prisma.user.create({ data: { email: 'user-l2b@example.com', firebaseUid: 'firebase-l2b', displayName: 'Usuario Teste' } as never });
+      await prisma.capturedNotification.create({ data: { householdId: w.householdId, userId: user.id, package: 'com.example.bank', text: 'Pix recebido', postedAt: new Date(), dedupKey: 'dedup-l2b', status: 'CONFIRMED', transactionId: pixTx } });
+      expect(await originOf(w, (await linkTo(w, pixTx)).id)).toBe('bank');
+
+      const older = await income(w);
+      await prisma.transaction.update({ where: { id: older }, data: { createdAt: new Date('2026-12-01T10:00:00.000Z') } });
+      expect(await originOf(w, (await linkTo(w, older)).id)).toBe('bank');
+    });
+
+    it("an entry with no bank trace created within seconds of the link is 'settlement' (the limit of the rule: nothing else tells them apart)", async () => {
+      const w = await world();
+      const typed = await income(w);
+      expect(await originOf(w, (await linkTo(w, typed)).id)).toBe('settlement');
+    });
+  });
+
   describe('edit the amount of a split purchase', () => {
     it('120 split half and half, edited to 140: the person owes 70 and my part is 70', async () => {
       const w = await world();
