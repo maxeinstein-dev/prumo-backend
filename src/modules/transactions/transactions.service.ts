@@ -807,9 +807,13 @@ export async function getTransactionWithHousehold(
   };
 }
 
-/** Rows of the statement of an account: its own lines, plus the transfers it is the origin or the destination of. */
+/**
+ * Rows of the statement of an account: its own lines, plus the transfers it is the origin or the destination of.
+ * The transfer branch only takes rows with no accountId: the older POST /accounts/transfer shape writes two rows, each
+ * with accountId AND fromAccountId/toAccountId, and those are already found by the first branch (one per side).
+ */
 function accountStatementWhere(accountId: string): Prisma.TransactionWhereInput {
-  return { OR: [{ accountId }, { type: TransactionType.TRANSFER, OR: [{ fromAccountId: accountId }, { toAccountId: accountId }] }] };
+  return { OR: [{ accountId }, { type: TransactionType.TRANSFER, accountId: null, OR: [{ fromAccountId: accountId }, { toAccountId: accountId }] }] };
 }
 
 /**
