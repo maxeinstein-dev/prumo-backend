@@ -9,7 +9,7 @@
  *   the P30 invoice amounts: previousOpenAmount + remainingToPay of each unpaid invoice). The invoice of the month is
  *   shown apart (`currentInvoiceCents`), never as the debt.
  * - "Acumulado": the savings goals and piggy banks plus the investments (the value of the portfolio, P29). A goal worth
- *   its investment positions is not added: its value is already in the investments.
+ *   its investment positions, or linked to an investment account, is not added: its value is already in the investments.
  */
 import type { CardDebt } from '../transactions/credit-card-commitment.js';
 
@@ -73,11 +73,19 @@ export function buildCardDebtSummary(cards: ReadonlyArray<{ accountId: string; n
 }
 
 /**
- * What the savings goals and piggy banks hold, in cents. A goal worth its open investment positions holds nothing of
- * its own (its value is in the positions, hence in the investments): it is left out so nothing is counted twice.
+ * What the savings goals and piggy banks hold, in cents. Nothing is counted twice:
+ * - a goal worth its open investment positions holds nothing of its own (its value is in the positions);
+ * - a goal linked to an investment account is left out: the whole account already enters the investments.
+ * A goal linked to a checking, savings or cash account stays in the accumulated AND its account balance stays in
+ * "dinheiro em conta": the goal is a part of that balance set aside, and the two numbers answer two questions (how
+ * much do I have to spend vs how much have I put aside), so they are not meant to be added (decision 3 of the P36).
  */
-export function goalsHeldCents(goals: ReadonlyArray<{ id: string; currentCents: number }>, withPositions: ReadonlySet<string>): number {
-  return goals.reduce((sum, g) => (withPositions.has(g.id) ? sum : sum + g.currentCents), 0);
+export function goalsHeldCents(
+  goals: ReadonlyArray<{ id: string; currentCents: number; accountId?: string | null }>,
+  withPositions: ReadonlySet<string>,
+  investmentAccountIds: ReadonlySet<string> = new Set(),
+): number {
+  return goals.reduce((sum, g) => (withPositions.has(g.id) || (g.accountId != null && investmentAccountIds.has(g.accountId)) ? sum : sum + g.currentCents), 0);
 }
 
 /** "Acumulado": the goals and piggy banks plus the investments (and the reserves kept outside the accounts, none today). */

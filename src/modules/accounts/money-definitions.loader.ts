@@ -26,7 +26,11 @@ export async function loadCardDebtSummary(householdId: string, today: string): P
 
 /** What the savings goals and piggy banks hold (cents) and how many there are; see goalsHeldCents. */
 export async function loadGoalsHeld(householdId: string): Promise<{ cents: number; count: number }> {
-  const rows = await prisma.savingsGoal.findMany({ where: { householdId }, select: { id: true, currentAmount: true } });
+  const rows = await prisma.savingsGoal.findMany({ where: { householdId }, select: { id: true, accountId: true, currentAmount: true } });
   const withPositions = await goalIdsWithOpenPositions(rows.map((g) => g.id));
-  return { cents: goalsHeldCents(rows.map((g) => ({ id: g.id, currentCents: cents(g.currentAmount) })), withPositions), count: rows.length };
+  // the investment accounts are the ones the investments of the accumulated already hold (net worth: every active one)
+  const investmentAccounts = await prisma.account.findMany({ where: { householdId, isActive: true, type: AccountType.INVESTMENT }, select: { id: true } });
+  const investmentIds = new Set(investmentAccounts.map((a) => a.id));
+  const goals = rows.map((g) => ({ id: g.id, accountId: g.accountId, currentCents: cents(g.currentAmount) }));
+  return { cents: goalsHeldCents(goals, withPositions, investmentIds), count: rows.length };
 }
