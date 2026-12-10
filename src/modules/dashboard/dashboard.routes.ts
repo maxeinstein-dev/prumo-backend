@@ -562,7 +562,7 @@ export async function dashboardRoutes(app: FastifyInstance) {
    * income and the confirmed economy are null when their own read fails.
    */
   const nullable = (schema: Record<string, unknown>) => ({ ...schema, nullable: true });
-  const goalsLine = { type: 'object', properties: { cents: { type: 'integer' }, count: { type: 'integer' } } };
+  const goalsLine = { type: 'object', properties: { cents: { type: 'integer' }, count: { type: 'integer' }, inInvestmentsCount: { type: 'integer' } } };
   const valueLine = { type: 'object', properties: { cents: { type: 'integer' }, estimated: { type: 'boolean' } } };
   app.get('/savings', {
     schema: {

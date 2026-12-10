@@ -104,12 +104,20 @@ export function buildCardDebtSummary(cards: ReadonlyArray<{ accountId: string; n
  * "dinheiro em conta": the goal is a part of that balance set aside, and the two numbers answer two questions (how
  * much do I have to spend vs how much have I put aside), so they are not meant to be added (decision 3 of the P36).
  */
+export function goalInInvestments(
+  goal: { id: string; accountId?: string | null },
+  withPositions: ReadonlySet<string>,
+  investmentAccountIds: ReadonlySet<string> = new Set(),
+): boolean {
+  return withPositions.has(goal.id) || (goal.accountId != null && investmentAccountIds.has(goal.accountId));
+}
+
 export function goalsHeldCents(
   goals: ReadonlyArray<{ id: string; currentCents: number; accountId?: string | null }>,
   withPositions: ReadonlySet<string>,
   investmentAccountIds: ReadonlySet<string> = new Set(),
 ): number {
-  return goals.reduce((sum, g) => (withPositions.has(g.id) || (g.accountId != null && investmentAccountIds.has(g.accountId)) ? sum : sum + g.currentCents), 0);
+  return goals.reduce((sum, g) => (goalInInvestments(g, withPositions, investmentAccountIds) ? sum : sum + g.currentCents), 0);
 }
 
 /** "Acumulado": the goals and piggy banks plus the investments (and the reserves kept outside the accounts, none today). */

@@ -44,7 +44,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   db.category.findMany.mockResolvedValue([{ id: 'inv', name: 'Investimentos' }]);
   db.transaction.findMany.mockResolvedValue([{ amount: { toNumber: () => 200 }, isRefund: false, recurringTransactionId: null }]);
-  vi.mocked(loadGoalsHeld).mockResolvedValue({ cents: 20000, count: 2 });
+  vi.mocked(loadGoalsHeld).mockResolvedValue({ cents: 20000, count: 2, inInvestmentsCount: 0 });
   vi.mocked(loadMoneyInAccountsCents).mockResolvedValue(125000);
   vi.mocked(getBudgetSummary).mockResolvedValue({ budgets: [budget('CUSTOM:inv', 420, 200), budget('FOOD', 100, 70)] } as never);
   vi.mocked(loadNetWorth).mockResolvedValue({
@@ -77,7 +77,7 @@ describe('loadSavingsSummary', () => {
 
   it('the lines: goals, investments, other assets (FGTS), all in cents', async () => {
     const s = await run();
-    expect(s.accumulated.goals).toEqual({ cents: 20000, count: 2 });
+    expect(s.accumulated.goals).toEqual({ cents: 20000, count: 2, inInvestmentsCount: 0 });
     expect(s.accumulated.investments).toEqual({ cents: 100000, estimated: true });
     expect(s.accumulated.otherAssets).toEqual({ cents: 8000, estimated: true });
     expect(loadGoalsHeld).toHaveBeenCalledWith(HH);
