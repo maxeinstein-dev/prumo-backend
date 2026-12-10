@@ -386,9 +386,22 @@ describe('reduceCategory (L4): a budget with a starting point', () => {
     expect(preview.baselineCents).toBe(15000);
   });
 
-  it('refuses a category with no spending before the reviewed month, an income category, the general budget and a month out of range', async () => {
+  it('answers, not fails, for a category whose average is zero: the preview and the save say there is no starting point and write nothing (P39 L1)', async () => {
+    // SHOPPING never had spending in Aug-Oct: "Reduzir" used to answer 400 and the screen said "Não foi possível salvar"
+    const { db, raw } = fakeDb({ transactions: food() });
+    const preview = await reduceCategory(db, { householdId: HH, categoryName: 'SHOPPING', month: '2026-11', percent: 10, dryRun: true }, NOW);
+    expect(preview).toMatchObject({ categoryName: 'SHOPPING', noBaseline: true, baselineCents: 0, baselineMonths: [], limitCents: 0, higherThanCurrent: false, budgetId: null });
+    const saved = await reduceCategory(db, { householdId: HH, categoryName: 'SHOPPING', month: '2026-11', percent: 10 }, NOW);
+    expect(saved).toMatchObject({ noBaseline: true, budgetId: null });
+    expect(raw.budget.upsert).not.toHaveBeenCalled();
+    expect(raw.reviewDismissal.upsert).not.toHaveBeenCalled();
+    // a category with a starting point says so
+    const ok = await reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10, dryRun: true }, NOW);
+    expect(ok.noBaseline).toBe(false);
+  });
+
+  it('refuses an income category, the general budget and a month out of range', async () => {
     const { db } = fakeDb({ transactions: food(), customCategories: [{ id: 'cat-income', type: 'INCOME' }] });
-    await expect(reduceCategory(db, { householdId: HH, categoryName: 'SHOPPING', month: '2026-11', percent: 10 }, NOW)).rejects.toThrow(/no spending/i);
     await expect(reduceCategory(db, { householdId: HH, categoryName: 'SALARY', month: '2026-11', percent: 10 }, NOW)).rejects.toThrow(/expense/i);
     await expect(reduceCategory(db, { householdId: HH, categoryName: 'GENERAL', month: '2026-11', percent: 10 }, NOW)).rejects.toThrow(/expense/i);
     await expect(reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2027-01', percent: 10 }, NOW)).rejects.toThrow(/month/i);
