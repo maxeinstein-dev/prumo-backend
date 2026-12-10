@@ -32,6 +32,8 @@ describe.skipIf(!adminUrl)('account statement with transfers on a real database'
   let verdeId: string;
   let brokerId: string;
   let cardId: string;
+  let antigaId: string;
+  let antigaDestinoId: string;
   const ids: Record<string, string> = {};
 
   const utc = (y: number, m: number, d: number) => new Date(Date.UTC(y, m - 1, d));
@@ -81,6 +83,9 @@ describe.skipIf(!adminUrl)('account statement with transfers on a real database'
     brokerId = await mk('Corretora Lua', 'INVESTMENT');
     cardId = await mk('Cartao Sol', 'CREDIT', { closingDay: 5, dueDay: 12, creditLimit: 5000, totalLimit: 5000, availableLimit: 5000 });
 
+    antigaId = await mk('Banco Antigo', 'CHECKING');
+    antigaDestinoId = await mk('Banco Antigo Destino', 'CHECKING');
+
     const mkTx = async (key: string, input: Record<string, unknown>) => {
       ids[key] = (await tx.createTransaction({ householdId, isSplit: false, paid: true, ...input } as never)).id;
     };
@@ -89,6 +94,10 @@ describe.skipIf(!adminUrl)('account statement with transfers on a real database'
     ids.out100 = (await tx.createTransfer({ householdId, fromAccountId: azulId, toAccountId: verdeId, amount: 100, description: 'out100', date: utc(2026, 10, 12) })).id;
     ids.aporte = (await tx.createTransfer({ householdId, fromAccountId: azulId, toAccountId: brokerId, amount: 40, description: 'aporte', date: utc(2026, 10, 12), categoryName: 'GENERAL' } as never)).id;
     ids.in25 = (await tx.createTransfer({ householdId, fromAccountId: verdeId, toAccountId: azulId, amount: 25, description: 'in25', date: utc(2026, 11, 2) })).id;
+    await mkTx('antiga-salary', { accountId: antigaId, type: 'INCOME', categoryName: 'SALARY', amount: 500, description: 'salary', date: utc(2026, 10, 3) });
+    const accounts = await import('../accounts/accounts.service.js');
+    // POST /accounts/transfer shape: two rows, each with accountId AND fromAccountId/toAccountId
+    ids.antiga = (await accounts.transferBetweenAccounts(householdId, { fromAccountId: antigaId, toAccountId: antigaDestinoId, amount: 100 } as never)).transactions[0]!.id;
     await mkTx('card-buy', { accountId: cardId, type: 'EXPENSE', categoryName: 'GROCERIES', amount: 80, description: 'card-buy', date: utc(2026, 10, 8) });
     ids.invoicePay = (await invoice.payCreditCardInvoice({ accountId: cardId, householdId, sourceAccountId: azulId, month: '2026-10', amount: 80, paymentDate: utc(2026, 10, 20) } as never) as never as { paymentTransaction: { id: string } }).paymentTransaction.id;
   }, 120_000);
@@ -172,5 +181,21 @@ describe.skipIf(!adminUrl)('account statement with transfers on a real database'
     expect([out?.accountAmount, inc?.accountAmount]).toEqual([-100, 25]);
     const verde = await allRows(verdeId);
     expect((verde.find((r) => r.id === ids.out100) as unknown as { accountAmount?: number }).accountAmount).toBe(100);
+  });
+
+  it('a transfer of the older shape (two rows with accountId) shows once on each side and counts once in the total', async () => {
+    const origin = await allRows(antigaId);
+    const transfersOut = origin.filter((r) => r.type === 'TRANSFER');
+    expect(transfersOut).toHaveLength(1);
+    expect(money(transfersOut[0]!.amount)).toBe(-100);
+    const destination = await allRows(antigaDestinoId);
+    expect(destination.filter((r) => r.type === 'TRANSFER')).toHaveLength(1);
+    expect(money(destination.find((r) => r.type === 'TRANSFER')!.amount)).toBe(100);
+    const page = await tx.listTransactions({ householdId, accountId: antigaId, limit: 50 } as never);
+    expect(page.pagination.total).toBe(2); // the salary and the transfer
+    const out = page.data.find((r) => r.type === 'TRANSFER') as unknown as { accountAmount?: number };
+    expect(out.accountAmount).toBe(-100);
+    const dest = (await tx.listTransactions({ householdId, accountId: antigaDestinoId, limit: 50 } as never)).data[0] as unknown as { accountAmount?: number };
+    expect(dest.accountAmount).toBe(100);
   });
 });
