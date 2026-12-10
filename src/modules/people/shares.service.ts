@@ -263,7 +263,7 @@ function formatReais(cents: number): string {
 export async function assertUpdateKeepsShares(
   householdId: string,
   transactionId: string,
-  current: { type: string },
+  current: { type: string; amount?: { toString(): string } | number },
   change: { amount?: number; type?: string },
 ): Promise<void> {
   const amountChanges = change.amount !== undefined;
@@ -299,7 +299,15 @@ export async function assertUpdateKeepsShares(
     for (const direction of ['THEY_OWE_ME', 'I_OWE_THEM'] as const) {
       const ofDirection = shares.filter((s) => s.direction === direction);
       // Parts that follow the amount (P37 L2) are recalculated with it: they always fit a positive amount.
-      if (newCents > 0 && isProportional(ofDirection)) continue;
+      if (newCents > 0 && isProportional(ofDirection)) {
+        const oldCents = current.amount === undefined ? 0 : Math.abs(Math.round(Number(current.amount.toString()) * 100));
+        const scaled = oldCents > 0 ? scaleParts(ofDirection.map((s) => storedToCents(s.amount)), oldCents, newCents) : null;
+        if (scaled === null || scaled.fits) continue;
+        const who = direction === 'THEY_OWE_ME' ? 'people owe you' : 'you owe people';
+        throw new BadRequestError(
+          `The new amount (${formatReais(newCents)}) is too small for the parts of this split (${ofDirection.length} parts that ${who}, at least 0.01 each). Remove the shares first.`,
+        );
+      }
       const sum = ofDirection.reduce((total, s) => total + storedToCents(s.amount), 0);
       if (sum > newCents) {
         const who = direction === 'THEY_OWE_ME' ? 'people owe you' : 'you owe people';
@@ -317,6 +325,15 @@ const PROPORTIONAL_STRATEGIES: ReadonlySet<string | null> = new Set(['percent', 
 /** Every share of the list follows the amount. An empty list is not "proportional": there is nothing to follow. */
 function isProportional(rows: Array<{ strategy: string | null }>): boolean {
   return rows.length > 0 && rows.every((row) => PROPORTIONAL_STRATEGIES.has(row.strategy));
+}
+
+/**
+ * Each part follows the amount: rounded down to the cent, at least one cent. `fits` is false when the parts then add up
+ * to more than the new total (many tiny parts, total shrinking), which no split can honor.
+ */
+function scaleParts(parts: number[], oldCents: number, newCents: number): { cents: number[]; fits: boolean } {
+  const cents = parts.map((part) => Math.max(1, Number((BigInt(part) * BigInt(newCents)) / BigInt(oldCents))));
+  return { cents, fits: cents.reduce((sum, c) => sum + c, 0) <= newCents };
 }
 
 /** What an amount edit did to the shares of the transaction, for the answer of the update route. */
@@ -355,9 +372,9 @@ export async function recalculateSharesOnAmountEdit(
   for (const direction of ['THEY_OWE_ME', 'I_OWE_THEM'] as const) {
     const ofDirection = rows.filter((r) => r.direction === direction);
     if (!isProportional(ofDirection)) continue;
-    const scaled = ofDirection.map((r) => ({ id: r.id, cents: Math.max(1, Number((BigInt(storedToCents(r.amount)) * BigInt(newCents)) / BigInt(oldCents))) }));
-    if (scaled.reduce((sum, r) => sum + r.cents, 0) > newCents) fitsAll = false;
-    for (const r of scaled) plan.set(r.id, r.cents);
+    const scaled = scaleParts(ofDirection.map((r) => storedToCents(r.amount)), oldCents, newCents);
+    if (!scaled.fits) fitsAll = false;
+    ofDirection.forEach((r, i) => plan.set(r.id, scaled.cents[i]!));
   }
   if (!fitsAll) plan.clear();
 

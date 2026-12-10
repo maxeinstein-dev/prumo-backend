@@ -18,34 +18,29 @@ interface SettlementRow {
   date: Date;
   transactionId: string | null;
   note: string | null;
-  createdAt: Date;
+  createdTransaction: boolean;
 }
 
 /** What the entry of a settlement is read with, for `originOf`. */
 const ORIGIN_SELECT = {
   id: true,
-  createdAt: true,
   sourceRef: true,
   _count: { select: { externalRefs: true, capturedNotifications: true, capturePayments: true } },
 } as const;
 
-/** An entry created by the settlement is written within moments of it; one that was linked later is older than that. */
-const CREATED_TOGETHER_MS = 10_000;
-
 /**
- * Where the entry of a settlement came from, from what the database already keeps: a source reference (import, Open
- * Finance), external refs, a Pix capture, or an entry older than the settlement all say 'bank'. What has none of that is
- * the entry the settlement created itself. Whatever cannot be told apart safely is 'bank' (the screen then does not
- * offer to delete it by default).
+ * Where the entry of a settlement came from. 'settlement' only when the settlement recorded that it created the entry
+ * (`createdTransaction`) and the entry has no trace from outside (a source reference, external refs, a Pix capture) since.
+ * Any other entry (imported, captured, or an existing one linked later, however recently) is 'bank': the screen then does
+ * not offer to delete it by default. Old settlements have no record and so are 'bank' too.
  */
 export function originOf(
-  settlement: { createdAt: Date },
-  entry: { createdAt: Date; sourceRef: string | null; _count: { externalRefs: number; capturedNotifications: number; capturePayments: number } } | null,
+  settlement: { createdTransaction: boolean },
+  entry: { sourceRef: string | null; _count: { externalRefs: number; capturedNotifications: number; capturePayments: number } } | null,
 ): 'settlement' | 'bank' | null {
   if (!entry) return null;
   const traces = entry._count.externalRefs + entry._count.capturedNotifications + entry._count.capturePayments;
-  if (entry.sourceRef || traces > 0) return 'bank';
-  return Math.abs(settlement.createdAt.getTime() - entry.createdAt.getTime()) <= CREATED_TOGETHER_MS ? 'settlement' : 'bank';
+  return settlement.createdTransaction && !entry.sourceRef && traces === 0 ? 'settlement' : 'bank';
 }
 
 function toDto(row: SettlementRow, transactionOrigin: SettlementDto['transactionOrigin']): SettlementDto {
@@ -178,6 +173,7 @@ export async function createSettlement(
           amount: decimalFromCents(amountCents),
           date,
           transactionId,
+          createdTransaction: createdTransactionId !== null,
           note: input.note ? input.note : null,
         },
       }),
