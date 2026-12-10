@@ -17,6 +17,11 @@
  * except the aportes (P24): investing is not a cut. A category whose budget is measured by the own share (P19 shares)
  * is measured the same way here, so the numbers agree with the budget screen. The month of a row is its planning month
  * (reference month when set). "Same place" is the normalized description of detect.ts.
+ *
+ * Essential categories (P39 L2: housing, and the ones the household marks) are not a place to cut: no INCREASE, ANT or
+ * NEW suggestion comes from them, and a FIXED charge of theirs stays in the list flagged `essential` ("renegotiate",
+ * nothing to cancel) but does not add to the yearly total. A possible DUPLICATE still shows: a charge paid twice is a
+ * mistake to fix, not a cut.
  */
 import { normalizeDescription } from '../recurring-transactions/detect.js';
 import { ownAmountCents } from '../people/own-share.js';
@@ -93,6 +98,8 @@ export interface ReviewInput {
   candidates: readonly ReviewCandidate[];
   /** Categories whose budget in the reviewed month is measured by the own share. */
   ownShareCategories: ReadonlySet<string>;
+  /** Categories that are not a place to cut: housing and the ones marked essential (system name or CUSTOM:<id>). */
+  essentialCategories?: ReadonlySet<string>;
   /** Suggestions dismissed or decided ("Cancelei"), as `hiddenId(kind, key)`: they leave the list and the totals. */
   hidden?: ReadonlySet<string>;
 }
@@ -110,6 +117,8 @@ export interface Suggestion {
   oneOffCents: number | null;
   transactionIds: string[];
   detail: Record<string, unknown>;
+  /** The category is essential: nothing to cancel here (a FIXED one is only worth renegotiating) and it is not in the yearly total. */
+  essential: boolean;
 }
 
 export interface ReviewResult {
@@ -246,6 +255,7 @@ function increases(input: ReviewInput, spending: readonly ReviewRow[]): Suggesti
       yearlyCents: diff * 12,
       oneOffCents: null,
       transactionIds: c.ids,
+      essential: false,
       detail: { baselineCents: avg, currentCents: c.cents, baselineMonths },
     });
   }
@@ -268,6 +278,7 @@ function fixed(input: ReviewInput): Suggestion[] {
       yearlyCents: yearly,
       oneOffCents: null,
       transactionIds: [],
+      essential: false,
       detail: { source: 'recurrence', recurrenceId: r.id, frequency: r.frequency, amountCents: r.amountCents, accountName: r.accountName },
     });
   }
@@ -282,6 +293,7 @@ function fixed(input: ReviewInput): Suggestion[] {
       yearlyCents: c.medianCents * 12,
       oneOffCents: null,
       transactionIds: [...c.transactionIds],
+      essential: false,
       detail: { source: 'detected', monthsSeen: c.monthsSeen, accountName: c.accountName },
     });
   }
@@ -304,6 +316,7 @@ function ants(byKey: ReadonlyMap<string, ReviewRow[]>): Suggestion[] {
       yearlyCents: monthly * 12,
       oneOffCents: null,
       transactionIds: small.map((r) => r.id),
+      essential: false,
       detail: { count: small.length, totalCents: total },
     });
   }
@@ -334,6 +347,7 @@ function duplicates(input: ReviewInput, purchases: readonly ReviewRow[], habits:
             yearlyCents: null,
             oneOffCents: amount * (cluster.length - 1),
             transactionIds: ids,
+            essential: false,
             detail: { amountCents: amount, dates: cluster.map((r) => r.date) },
           });
         }
@@ -370,6 +384,7 @@ function newPlaces(input: ReviewInput, spending: readonly ReviewRow[], purchases
       yearlyCents: null,
       oneOffCents: total,
       transactionIds: rows.map((r) => r.id),
+      essential: false,
       detail: { count: rows.length },
     });
   }
@@ -402,15 +417,20 @@ export function buildReview(input: ReviewInput): ReviewResult {
     ...newPlaces(input, spending, purchases),
   ].sort(compare);
   const hidden = input.hidden ?? new Set<string>();
-  const suggestions = all.filter((s) => !hidden.has(hiddenId(s.kind, s.key)));
+  const essentials = input.essentialCategories ?? new Set<string>();
+  const shown = all
+    .map((s): Suggestion => ({ ...s, essential: s.categoryName !== null && essentials.has(s.categoryName) }))
+    .filter((s) => !s.essential || s.kind === 'FIXED' || s.kind === 'DUPLICATE');
+  const suggestions = shown.filter((s) => !hidden.has(hiddenId(s.kind, s.key)));
+  const cuttable = suggestions.filter((s) => !s.essential);
 
   return {
     month: input.month,
     partial: input.today.slice(0, 7) === input.month,
     suggestions,
-    hiddenCount: all.length - suggestions.length,
+    hiddenCount: shown.length - suggestions.length,
     totals: {
-      yearlyCents: suggestions.reduce((sum, s) => sum + (s.yearlyCents ?? 0), 0),
+      yearlyCents: cuttable.reduce((sum, s) => sum + (s.yearlyCents ?? 0), 0),
       oneOffCents: suggestions.reduce((sum, s) => sum + (s.oneOffCents ?? 0), 0),
     },
   };

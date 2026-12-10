@@ -21,8 +21,10 @@ import {
   listCategoriesQuerySchema,
   mergeCategoryBodySchema,
   mergeCategoryQuerySchema,
+  essentialBodySchema,
 } from './categories.schema.js';
 import { toCustomCategoryName } from '../../shared/utils/categoryHelpers.js';
+import { loadEssentialNames, setEssential } from './categories.essential.service.js';
 import * as categoriesService from './categories.service.js';
 import * as mergeService from './categories.merge.service.js';
 
@@ -62,6 +64,8 @@ export async function categoryRoutes(app: FastifyInstance) {
                   color: { type: 'string' },
                   icon: { type: 'string', nullable: true },
                   isSystem: { type: 'boolean' },
+                  // Expense categories only (P39 L2): the household marked it as not a place to cut
+                  isEssential: { type: 'boolean' },
                   usage: {
                     type: 'object',
                     nullable: true,
@@ -94,14 +98,19 @@ export async function categoryRoutes(app: FastifyInstance) {
       ];
     }
 
-    const system = systemNames.map((name) => ({
-      id: name,
-      name: CATEGORY_NAME_DISPLAY[name],
-      type: getCategoriesByType(CategoryType.INCOME).includes(name) ? CategoryType.INCOME : CategoryType.EXPENSE,
-      color: getCategoryColor(name),
-      icon: null as string | null,
-      isSystem: true as const,
-    }));
+    const essential = await loadEssentialNames(prisma, householdId);
+    const system = systemNames.map((name) => {
+      const type = getCategoriesByType(CategoryType.INCOME).includes(name) ? CategoryType.INCOME : CategoryType.EXPENSE;
+      return {
+        id: name,
+        name: CATEGORY_NAME_DISPLAY[name],
+        type,
+        color: getCategoryColor(name),
+        icon: null as string | null,
+        isSystem: true as const,
+        isEssential: type === CategoryType.EXPENSE && essential.has(name),
+      };
+    });
     const usageMap = query.includeUsage === 'true' ? await categoriesService.getCategoryUsage(householdId) : null;
     const emptyUsage = { transactions: 0, recurringTransactions: 0, budgets: 0 };
 
@@ -113,6 +122,7 @@ export async function categoryRoutes(app: FastifyInstance) {
       color: c.color ?? '#64748B',
       icon: c.icon,
       isSystem: false as const,
+      isEssential: c.type === CategoryType.EXPENSE && essential.has(toCustomCategoryName(c.id)),
       ...(usageMap && { usage: usageMap.get(toCustomCategoryName(c.id)) ?? emptyUsage }),
     }));
     const systemMapped = usageMap
@@ -173,6 +183,31 @@ export async function categoryRoutes(app: FastifyInstance) {
         isSystem: false,
       },
     });
+  });
+
+  /**
+   * PUT /categories/:id/essential
+   * Marks or unmarks an expense category as essential (P39 L2): an essential category is not a place to cut, so
+   * "Onde cortar" leaves it out. id = system enum value or custom category uuid. householdId optional (personal).
+   */
+  app.put<{ Params: { id: string } }>('/:id/essential', {
+    schema: {
+      description: 'Mark or unmark an expense category as essential (EDITOR+)',
+      tags: ['Categories'],
+      security: [{ bearerAuth: [] }],
+      params: { type: 'object', required: ['id'], properties: { id: { type: 'string' } } },
+      body: { type: 'object', properties: { householdId: { type: 'string', format: 'uuid' }, essential: { type: 'boolean' } }, required: ['essential'] },
+      response: { 200: { type: 'object', properties: { success: { type: 'boolean' }, data: { type: 'object', additionalProperties: true } } } },
+    },
+  }, async (request, reply) => {
+    const { id } = request.params;
+    const body = essentialBodySchema.parse(request.body);
+    const householdId = body.householdId || (await ensurePersonalHousehold(request));
+    await requireEditor(request, householdId);
+
+    const categoryName = Object.values(CategoryName).includes(id as CategoryName) ? id : toCustomCategoryName(id);
+    const result = await setEssential(householdId, categoryName, body.essential);
+    return reply.send({ success: true, data: { id, isEssential: result.isEssential } });
   });
 
   /**

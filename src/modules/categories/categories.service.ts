@@ -10,6 +10,7 @@ import {
 import { toCustomCategoryName, normalizeCategoryName } from '../../shared/utils/categoryHelpers.js';
 
 export { normalizeCategoryName };
+import { markIfStartsEssential } from './categories.essential.service.js';
 import type {
   CreateCategoryInput,
   UpdateCategoryInput,
@@ -23,14 +24,19 @@ export async function createCategory(input: CreateCategoryInput) {
   await assertNameAvailable(input.householdId!, input.type, input.name);
 
   try {
-    return await prisma.category.create({
-      data: {
-        householdId: input.householdId!,
-        name: input.name,
-        type: input.type,
-        icon: input.icon ?? undefined,
-        color: input.color ?? undefined,
-      },
+    return await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const created = await tx.category.create({
+        data: {
+          householdId: input.householdId!,
+          name: input.name,
+          type: input.type,
+          icon: input.icon ?? undefined,
+          color: input.color ?? undefined,
+        },
+      });
+      // P39 L2: a name like "Casa" or "Saúde" starts marked essential
+      await markIfStartsEssential(tx, created.householdId, created);
+      return created;
     });
   } catch (error) {
     // Two creates racing past the check: the unique index (household, name, type) decides.
@@ -165,6 +171,7 @@ export async function deleteCategory(categoryId: string, householdId: string) {
 
     // An unused category may still sit in a spending group: the mapping goes with it
     await tx.categoryGroupAssignment.deleteMany({ where: { householdId, categoryName: customName } });
+    await tx.categoryEssential.deleteMany({ where: { householdId, categoryName: customName } });
     await tx.category.delete({ where: { id: categoryId } });
   });
 }
