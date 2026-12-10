@@ -164,8 +164,8 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
       select: { date: true, position: { select: { accountId: true } } },
       orderBy: { date: 'asc' },
       distinct: ['positionId'],
-    })) as Array<{ date: Date; position: { accountId: string } }>;
-    for (const m of firstMoves ?? []) startAt(m.position.accountId, dayString(m.date));
+    })) as Array<{ date: Date; position?: { accountId: string } }>;
+    for (const m of firstMoves ?? []) if (m.position) startAt(m.position.accountId, dayString(m.date));
   }
 
   const cashAccounts: CashAccountInput[] = cash.map((a) => ({ id: a.id, name: a.name, balanceCents: cents(a.balance), since: startOf.get(a.id), effects: effectsOf(a.id) }));
