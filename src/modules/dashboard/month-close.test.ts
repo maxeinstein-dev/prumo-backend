@@ -13,7 +13,7 @@ const store = vi.hoisted(() => ({
   accounts: [] as Array<Record<string, unknown>>,
   transactions: [] as Array<Record<string, unknown>>,
   captures: [] as Array<Record<string, unknown>>,
-  invoices: {} as Record<string, { state: 'open' | 'closed' | 'paid'; statementTotal: number }>,
+  invoices: {} as Record<string, { state: 'open' | 'closed' | 'paid'; statementTotal: number; dueDate?: string | null; remainingToPay?: number }>,
   queue: {} as Record<string, number>,
   closings: [] as Array<Record<string, unknown>>,
   upserts: [] as Array<Record<string, unknown>>,
@@ -313,5 +313,57 @@ describe('the conference read back', () => {
     store.invoices[CARD] = { state: 'closed', statementTotal: 60 };
     closing({ accountId: CARD, informedBalance: 50, systemBalance: 50 });
     expect((await load()).cards[0]!.closing!.changedSince).toBe(true);
+  });
+});
+
+describe('P39 L4: what the conference used to miss', () => {
+  const card = () => account({ id: CARD, type: 'CREDIT', name: 'Cartao', dueDay: 9 });
+
+  it('flags a closed invoice whose due date has passed (today is Nov 12), with what is still owed and the due date', async () => {
+    card();
+    store.invoices[CARD] = { state: 'closed', statementTotal: 850.4, dueDate: '2026-11-09', remainingToPay: 850.4 };
+    const data = await load('2026-11');
+    const c = data.cards[0]!;
+    expect(c.ok).toBe(false);
+    expect(c.blockers).toEqual([{ code: 'invoice_overdue', count: 1, amount: 850.4, dueDate: '2026-11-09' }]);
+    expect(data.ok).toBe(false);
+  });
+
+  it('does not flag a closed invoice that is still due today or later, nor a paid one', async () => {
+    card();
+    store.invoices[CARD] = { state: 'closed', statementTotal: 100, dueDate: '2026-11-12', remainingToPay: 100 };
+    expect((await load('2026-11')).cards[0]!.blockers).toEqual([]);
+    store.invoices[CARD] = { state: 'paid', statementTotal: 100, dueDate: '2026-11-01', remainingToPay: 0 };
+    expect((await load('2026-11')).cards[0]!.blockers).toEqual([]);
+  });
+
+  it('flags a conferred account whose statement still differs from the balance of the system', async () => {
+    account({ availableBalance: 1000 });
+    closing({ informedBalance: 1330, systemBalance: 1000, difference: 330 });
+    const a = (await load()).accounts[0]!;
+    expect(a.ok).toBe(false);
+    expect(a.blockers).toEqual([{ code: 'statement_difference', count: 1, amount: 330 }]);
+  });
+
+  it('uses the difference as it is now: fixing the balance after the conference clears it, and a new gap shows up', async () => {
+    account({ availableBalance: 1330 });
+    closing({ informedBalance: 1330, systemBalance: 1000, difference: 330 });
+    expect((await load()).accounts[0]!.blockers).toEqual([]);
+    store.accounts[0]!.availableBalance = 1260;
+    expect((await load()).accounts[0]!.blockers).toEqual([{ code: 'statement_difference', count: 1, amount: 70 }]);
+  });
+
+  it('has no difference to flag when nobody informed a statement balance', async () => {
+    account({ availableBalance: 1000 });
+    const a = (await load()).accounts[0]!;
+    expect(a.blockers).toEqual([]);
+    expect(a.closing).toBeNull();
+  });
+
+  it('flags a conferred card whose invoice total differs from the informed one', async () => {
+    card();
+    store.invoices[CARD] = { state: 'paid', statementTotal: 850.4, dueDate: '2026-10-09', remainingToPay: 0 };
+    closing({ accountId: CARD, informedBalance: 850, systemBalance: 850.4, difference: -0.4 });
+    expect((await load()).cards[0]!.blockers).toEqual([{ code: 'statement_difference', count: 1, amount: -0.4 }]);
   });
 });
