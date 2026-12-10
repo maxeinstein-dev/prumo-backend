@@ -9,8 +9,9 @@ import { z } from 'zod';
 const LOCAL_PATH = /[A-Za-z]:[\/]|\/(home|app|opt|usr|srv|src)\/|\.(ts|js):\d+|node_modules|at .+\(/;
 const PRISMA_SQL = 'Invalid `prisma.user.findMany()` invocation: SELECT "id" FROM "users" WHERE "x" = $1 at /srv/app/src/x.ts:10:5';
 
-async function buildApp(nodeEnv: string) {
+async function buildApp(nodeEnv: string | undefined) {
   vi.resetModules();
+  // undefined = a deploy that forgot NODE_ENV (the env schema then defaults it to 'development')
   vi.stubEnv('NODE_ENV', nodeEnv);
   const { errorHandler } = await import('./error-handler.js');
   const errors = await import('./app-error.js');
@@ -39,7 +40,7 @@ async function buildApp(nodeEnv: string) {
   return app;
 }
 
-describe.each(['production', 'test'])('error responses with NODE_ENV=%s', (nodeEnv) => {
+describe.each(['production', 'test', undefined])('error responses with NODE_ENV=%s', (nodeEnv) => {
   let app: Awaited<ReturnType<typeof buildApp>>;
 
   beforeEach(async () => {
