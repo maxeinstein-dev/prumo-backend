@@ -56,6 +56,11 @@ export interface ThirteenthInput {
   second?: InstallmentSchedule;
   method?: PayrollMethod;
   tables?: PayrollTableSet;
+  /**
+   * False when the first installment date falls before the admission (a bond that started later in the year): it is not
+   * paid and the second installment carries the whole proportional amount. Default true.
+   */
+  firstPaid?: boolean;
 }
 
 export interface ThirteenthFirst {
@@ -102,7 +107,7 @@ export function computeThirteenth(input: ThirteenthInput): Thirteenth {
 
   const exact = input.grossCents * input.avos;
   const totalCents = method.rounding === 'truncate' ? Math.floor(exact / 12) : Math.round(exact / 12);
-  const firstCents = Math.floor(totalCents / 2);
+  const firstCents = input.firstPaid === false ? 0 : Math.floor(totalCents / 2);
 
   const inssCents = computeInss(Math.min(totalCents, tables.inss.ceilingCents), tables.inss, method);
   const irrf = computeIrrf(totalCents, inssCents, input.dependents ?? 0, tables.irrf, method);

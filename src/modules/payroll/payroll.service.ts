@@ -13,6 +13,7 @@ import { isIncomeCategory } from '../recurring-transactions/recurring-forecast.j
 import { computeMonthlyPayroll, findGrossForNet, type PayrollItem, type PayrollMethod } from './payroll-calc.js';
 import { addDays } from './payroll-dates.js';
 import { buildPayrollEvents } from './payroll-events.js';
+import { monthsIncome } from './payroll-month-income.js';
 import { normalizeUf } from './payroll-holidays.js';
 import { employmentInclude, toEmploymentData, type EmploymentRow } from './payroll.links.js';
 import type {
@@ -670,12 +671,17 @@ function eventsRange(q: { from?: string; to?: string }, today: string): { from: 
   return { from, to };
 }
 
+/** The events of the period plus the value of each month in it (`months`): the one calculation the screens share. */
+function eventsOf(data: ReturnType<typeof toEmploymentData>, range: { from: string; to: string }, today: string, includePast?: boolean) {
+  return { ...buildPayrollEvents(data, { ...range, today, ...(includePast ? { includePast: true } : {}) }), months: monthsIncome(data, range.from.slice(0, 7), range.to.slice(0, 7), { today }) };
+}
+
 export async function getEmploymentEvents(householdId: string, id: string, q: { from?: string; to?: string; includePast?: boolean }, today = todayString()) {
   const row = await prisma.employment.findFirst({ where: { id, householdId }, ...full });
   if (!row) throw new NotFoundError('Employment');
   if (row.regime !== 'CLT') throw new BadRequestError('Only CLT employments have a payroll forecast');
   const range = eventsRange(q, today);
-  return moneyDeep({ ...range, today, ...buildPayrollEvents(toEmploymentData(row), { ...range, today, ...(q.includePast ? { includePast: true } : {}) }) });
+  return moneyDeep({ ...range, today, ...eventsOf(toEmploymentData(row), range, today, q.includePast) });
 }
 
 /** The events of every active CLT employment of the household, one entry each (each event set carries its employment id). */
@@ -683,5 +689,5 @@ export async function getHouseholdEvents(householdId: string, q: { from?: string
   if (q.personId) await requirePerson(householdId, q.personId);
   const rows = await prisma.employment.findMany({ where: { householdId, isActive: true, regime: 'CLT', ...(q.personId ? { personId: q.personId } : {}) }, orderBy: { createdAt: 'asc' }, ...full });
   const range = eventsRange(q, today);
-  return moneyDeep({ ...range, today, employments: rows.map((row) => buildPayrollEvents(toEmploymentData(row), { ...range, today, ...(q.includePast ? { includePast: true } : {}) })) });
+  return moneyDeep({ ...range, today, employments: rows.map((row) => eventsOf(toEmploymentData(row), range, today, q.includePast)) });
 }
