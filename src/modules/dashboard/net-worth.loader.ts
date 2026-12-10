@@ -6,7 +6,7 @@ import { dayString } from '../recurring-transactions/recurring-dates.js';
 import { buildFgtsForecast } from '../payroll/payroll-events.js';
 import { employmentInclude, toEmploymentData } from '../payroll/payroll.links.js';
 import { saoPauloToday, saoPauloTodayDate } from '../../shared/utils/sao-paulo-today.js';
-import { SETTLEMENT_LINK, isSettlement } from '../people/settlement-income.js';
+import { SETTLEMENT_LINK, isSettlement } from '../transactions/settlement-income.js';
 import { listPositions, loadAccount } from '../investments/investments.service.js';
 import {
   buildNetWorth,

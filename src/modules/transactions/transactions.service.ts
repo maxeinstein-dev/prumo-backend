@@ -19,7 +19,7 @@ import { executeRecurringTransaction } from '../recurring-transactions/recurring
 import { invoicePaymentCardId, invoicePaymentColumnsFromTag, isInvoicePayment } from './invoice-payment-link.js';
 import { reverseInvoicePayment, updateInvoicePayment, PAYMENT_ONLY_BY_PAY_ROUTE } from './credit-card-invoice.service.js';
 import { isInvestmentContribution } from '../budgets/budget-spending.js';
-import { SETTLEMENT_LINK, isSettlement } from '../people/settlement-income.js';
+import { SETTLEMENT_LINK, isSettlement } from '../transactions/settlement-income.js';
 import { applyTransfer, applyAllocation, applyDeallocation, recalculateCreditCardLimit, updateBalanceForNormalTransaction } from '../../shared/services/balance.service.js';
 import type {
   CreateTransactionInput,

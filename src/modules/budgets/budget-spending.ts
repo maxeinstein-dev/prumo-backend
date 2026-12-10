@@ -1,7 +1,7 @@
 import type { Prisma } from '../../generated/prisma/client.js';
 import { CategoryType, GENERAL_BUDGET_CATEGORY } from '../../shared/enums/index.js';
 import { deductionCents, type TheirShare } from '../people/own-share.js';
-import { NOT_SETTLEMENT_INCOME_WHERE, isSettlement } from '../people/settlement-income.js';
+import { NOT_SETTLEMENT_INCOME_WHERE, isSettlement } from '../transactions/settlement-income.js';
 import { notInvoicePaymentWhere } from '../transactions/invoice-payment-link.js';
 
 /**

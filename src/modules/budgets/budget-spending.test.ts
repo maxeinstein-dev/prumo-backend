@@ -132,7 +132,8 @@ describe('budget spending: the alert and the screen use one definition', () => {
     // ...and the aportes (P24): a transfer from an account that is not an investment account into one that is
     const aporte = { type: 'TRANSFER', toAccount: { is: { type: 'INVESTMENT' } }, fromAccount: { is: { type: { not: 'INVESTMENT' } } } };
     const expenseOrRefund = { OR: [{ type: 'EXPENSE' }, { type: 'INCOME', isRefund: true }, aporte] };
-    const incomeNotRefund = [{ type: 'INCOME' }, { NOT: { isRefund: true } }];
+    // ...and never the money a person paid back (P37 L1)
+    const incomeNotRefund = [{ type: 'INCOME' }, { NOT: { isRefund: true } }, { NOT: { type: 'INCOME', settlement: { isNot: null } } }];
     expect(budgetSpendingWhere({ householdId: HH, categoryName: 'GENERAL', type: 'EXPENSE' }, period)).toEqual({ householdId: HH, AND: [expenseOrRefund, notPayment] });
     expect(budgetSpendingWhere({ householdId: HH, categoryName: 'GROCERIES', type: 'INCOME' }, period)).toEqual({ householdId: HH, categoryName: 'GROCERIES', AND: [...incomeNotRefund, notPayment] });
     // the period filter is kept: its conditions and the exclusion are both under AND
