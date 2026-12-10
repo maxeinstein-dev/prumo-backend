@@ -25,5 +25,8 @@ export const SEEDED_TAX_RATES: TaxRate[] = [
   ...IOF,
   taxRate({ rule: 'FII_SALE', ratePct: 20 }),
   taxRate({ rule: 'STOCK_SALE', ratePct: 15, monthlyExemptionCents: 2_000_000 }),
+  taxRate({ rule: 'ETF_SALE', ratePct: 15 }),
+  taxRate({ rule: 'BDR_SALE', ratePct: 15 }),
+  taxRate({ rule: 'CRYPTO_SALE', ratePct: 15, monthlyExemptionCents: 3_500_000 }),
 ];
 

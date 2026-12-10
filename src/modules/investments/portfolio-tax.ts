@@ -10,14 +10,16 @@ import { divRound, sortMovements, toQtyUnits, type CalcMovement, type PositionKi
  * - Fixed income: IR on the yield (value - cost) by the days of each application, after the IOF of the first 29 days.
  *   The interest already paid (INCOME) had its IR withheld at the source and is not in value - cost, so nothing is
  *   charged twice. LCA and LCI are exempt (a row of rate zero for the product).
- * - Stock exchange: no tax while held. A sale with gain owes a DARF by the last business day of the next month: 20% of
- *   the gain of real-estate fund quotas; 15% of the gain of stocks when the stock sales of the month go over the
- *   monthly exemption. Gains and losses of the same month and rule offset each other. "Other" (ETFs and the like) is
- *   left out. Losses of past months are not carried (spec: out of scope).
+ * - Sales (stock exchange and coins): no tax while held. A sale with gain owes a DARF by the last business day of the
+ *   next month. FII: 20% of the gain. Stocks: 15% when the stock sales of the month go over the monthly exemption
+ *   (R$ 20 mil). P43 L4: ETF and BDR: 15% from the first real, with no exemption (BDR is treated as the ETF); coins: 15%,
+ *   exempt while the sales of the month of every coin add up to R$ 35 mil or less (above it, the whole gain is taxed;
+ *   the higher brackets, from R$ 5 million of gain, are left out). Gains and losses of the same month and rule offset
+ *   each other, never across rules. "Other" is left out. Losses of past months are not carried (spec: out of scope).
  * Everything here is an estimate, never a payment slip.
  */
 
-export type TaxRule = 'IR_FIXED_INCOME' | 'IOF' | 'FII_SALE' | 'STOCK_SALE';
+export type TaxRule = 'IR_FIXED_INCOME' | 'IOF' | 'FII_SALE' | 'STOCK_SALE' | 'ETF_SALE' | 'BDR_SALE' | 'CRYPTO_SALE';
 
 export interface TaxRate {
   rule: TaxRule;
@@ -27,7 +29,7 @@ export interface TaxRate {
   minDays: number | null;
   maxDays: number | null;
   ratePct: number;
-  /** STOCK_SALE: sales of the month up to this amount are exempt. */
+  /** STOCK_SALE and CRYPTO_SALE: sales of the month up to this amount are exempt. */
   monthlyExemptionCents: number | null;
   /** 'YYYY-MM-DD', both ends included; validTo null = still in force. */
   validFrom: string;
@@ -195,17 +197,29 @@ const nextMonth = (month: string): string => {
   return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`;
 };
 
+type SaleRule = Exclude<TaxRule, 'IR_FIXED_INCOME' | 'IOF'>;
+
+/** The sale rule of an asset class held on the exchange or as a coin; null for the classes with no tax on sale here. */
+const SALE_RULE: Partial<Record<AssetClass, SaleRule>> = {
+  REAL_ESTATE_FUND: 'FII_SALE',
+  STOCK: 'STOCK_SALE',
+  ETF: 'ETF_SALE',
+  BDR: 'BDR_SALE',
+  CRYPTO: 'CRYPTO_SALE',
+};
+const SALE_RULES: readonly SaleRule[] = ['FII_SALE', 'STOCK_SALE', 'ETF_SALE', 'BDR_SALE', 'CRYPTO_SALE'];
+
 interface Sale {
   month: string;
   date: string;
-  rule: 'FII_SALE' | 'STOCK_SALE';
+  rule: SaleRule;
   ticker: string;
   amountCents: number;
   gainCents: number;
 }
 
 /** Every sale of a stock-exchange position with its gain over the average cost at the moment of the sale. */
-function salesOf(p: { assetClass: AssetClass; ticker: string | null; movements: readonly CalcMovement[] }, rule: Sale['rule'], asOf: string): Sale[] {
+function salesOf(p: { assetClass: AssetClass; ticker: string | null; movements: readonly CalcMovement[] }, rule: SaleRule, asOf: string): Sale[] {
   const out: Sale[] = [];
   let qty = 0;
   let cost = 0;
@@ -229,7 +243,7 @@ function salesOf(p: { assetClass: AssetClass; ticker: string | null; movements: 
 
 /**
  * The DARFs still to pay on `asOf`: one per month of sales whose due date (last business day of the next month) has
- * not passed, with the FII and the stock parts added up. Months with nothing to pay are left out.
+ * not passed, with the parts of each rule added up. Months with nothing to pay are left out.
  */
 export function darfEstimates(
   positions: ReadonlyArray<{ kind: PositionKind; assetClass: AssetClass; ticker: string | null; movements: readonly CalcMovement[] }>,
@@ -238,8 +252,8 @@ export function darfEstimates(
 ): DarfEstimate[] {
   const sales: Sale[] = [];
   for (const p of positions) {
-    if (p.kind !== 'STOCK_EXCHANGE') continue;
-    const rule = p.assetClass === 'REAL_ESTATE_FUND' ? 'FII_SALE' : p.assetClass === 'STOCK' ? 'STOCK_SALE' : null;
+    if (p.kind !== 'STOCK_EXCHANGE' && p.kind !== 'CRYPTO') continue;
+    const rule = SALE_RULE[p.assetClass];
     if (rule) sales.push(...salesOf(p, rule, asOf));
   }
   const months = [...new Set(sales.map((s) => s.month))].sort();
@@ -250,7 +264,7 @@ export function darfEstimates(
     let amount = 0;
     let gain = 0;
     const tickers: string[] = [];
-    for (const rule of ['FII_SALE', 'STOCK_SALE'] as const) {
+    for (const rule of SALE_RULES) {
       const ofRule = sales.filter((s) => s.month === month && s.rule === rule);
       if (ofRule.length === 0) continue;
       const lastDay = ofRule.reduce((max, s) => (s.date > max ? s.date : max), ofRule[0]!.date);
