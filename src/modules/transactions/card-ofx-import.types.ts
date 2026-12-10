@@ -68,7 +68,7 @@ export interface CardOfxProposal {
   absorbed: CardOfxTransactionRef[];
   /**
    * Why the proposal is not selected by default: 'ambiguous', 'no-shared-words', 'mixed-categories' (merges),
-   * 'neighbour-ambiguous' (the line or the row of the adjacent month has other candidates), 'pool-too-large' (groups), 'near-amount' (a few cents apart without a strong signal), 'near-ambiguous', 'neighbour-weak', 'neighbour-month-not-imported',
+   * 'neighbour-ambiguous' (the line or the row of the adjacent month has other candidates), 'pool-too-large' (groups), 'near-amount' (a few cents apart without a strong signal), 'value-differs' (enrich-near: same day, similar name, another amount: a possible pair, never ticked), 'third-party-paid' (create and advance-payment: a purchase and an advance "Pagamento recebido" of exactly the same amount, a third person's purchase paid in advance; both held back), 'near-ambiguous', 'neighbour-weak', 'neighbour-month-not-imported',
    * 'sheet-residue' (new purchases while sheet rows of the month are left without a bank line), 'sheet-credit-near' (advance-payment: a left-over sheet credit within 5 cents may be the same payment), 'changed-in-statement' (create and advance-payment: the same purchase or payment is already recorded under another ref because the statement changed its amount, date or memo; counterpart = the recorded row), 'payment-ambiguous' (advance-payment: the previous invoice's payment could not be told apart from the advances), or null.
    */
   reason: string | null;
@@ -78,6 +78,34 @@ export interface CardOfxProposal {
   result: null | { date: string; description: string; notesAppend: string | null };
   /** create: future installments that will be generated. */
   futureInstallments: number;
+  /**
+   * reason 'value-differs' (kind enrich-near): the bank amount minus the amount the card holds, in reais (negative: the
+   * bank charged less). The user takes the bank value (tick the group) or keeps both (`createInstead` in the confirm).
+   * Null for every other proposal.
+   */
+  difference: number | null;
+  /**
+   * create of one partial credit ("Estorno de ..." smaller than its purchase): the purchase it comes from when there is
+   * exactly one clear candidate (a larger purchase of the same store in the file, or a row on the card); null otherwise. The
+   * confirm records the credit in that purchase's category with a note, instead of as a loose credit.
+   */
+  /**
+   * reason 'value-differs': why "update the amount" is not offered for the target row (split with people, installment or recurrence
+   * occurrence). The pair stays (create another or leave), the confirm refuses to update it (400) and the preview warns with the reason.
+   */
+  updateBlocked: null | { kind: 'split' | 'installment' | 'recurrence'; people: string[] };
+  /** reason 'third-party-paid': the group id of the other half of the pair (purchase of a payment, payment of a purchase); else null. */
+  partnerGroup: string | null;
+  origin: null | {
+    source: 'file' | 'card';
+    description: string;
+    amount: number;
+    /** YYYY-MM-DD */
+    date: string;
+    transactionId: string | null;
+    ref: string | null;
+    categoryName: string | null;
+  };
 }
 
 export type CardOfxSheetOnly = CardOfxTransactionRef;
@@ -95,6 +123,15 @@ export interface CardOfxPayment {
    */
   recorded: null | { transactionId: string; amount: number; date: string; sourceAccountId: string | null };
   proposal: 'ok' | 'adjust' | 'create';
+  /**
+   * The previous invoice's net purchases as Cartões counts them (the card's real closing window), before any payment; null
+   * when the card holds none of its purchases, so there is nothing to compare the payment with.
+   */
+  invoiceAmount: number | null;
+  /** The payment (to be recorded: proposal create or adjust) is more than 5 cents above `invoiceAmount`. */
+  exceedsInvoice: boolean;
+  /** Whether the dialog should tick "register the payment": false when it is already recorded right or exceeds the invoice. */
+  defaultApply: boolean;
 }
 
 /**
@@ -112,6 +149,8 @@ export interface CardOfxClosing {
   /** ofxTotal - recordedTotal: positive = the card holds less than the bank charged. */
   delta: number;
   components: {
+    /** OFX lines (purchases and credits) dated outside the window: the card counts them in a neighbouring invoice. */
+    outsideWindow: number;
     /** Lines of unselected proposals (new purchases, reversal pairs): missing from the card. */
     uncreated: number;
     /** Lines of unselected matches minus the sheet rows standing in for them. */
@@ -127,7 +166,17 @@ export interface CardOfxClosing {
   };
   /** Sheet rows of the month with no bank line dated outside the period (counted in a neighbouring period). */
   sheetOnlyOutsidePeriod: number;
-  /** |residual| within 5 cents. */
+  /**
+   * Possible pairs (reason 'value-differs': same day, similar name, another value) not ticked: the card keeps the old value
+   * until the user decides. While any is pending the closing is not "explained", whatever the residual.
+   */
+  pendingPairs: number;
+  /**
+   * Part of `components.uncreated` that is a third person's purchase paid in advance (reason 'third-party-paid'), left out on
+   * purpose: the difference it causes is the choice, not an unexplained rest.
+   */
+  leftOutOnPurpose: number;
+  /** |residual| within 5 cents and no pending pair. */
   explained: boolean;
 }
 
@@ -177,6 +226,19 @@ export interface CardOfxConfirmRequest {
    */
   paymentLineRef?: string | null;
   selectedGroups: string[];
+  /**
+   * Possible pairs (proposals with reason 'value-differs') the user chose to keep apart: the line is created as a new
+   * purchase and the card's row keeps its value. Each group must exist in the recomputation, be a possible pair and not
+   * also be in `selectedGroups`; it is created like a `create` proposal (category map included).
+   */
+  createInstead?: string[];
+  /**
+   * The preview's `period.end` (the statement's closing date), echoed. The confirm derives the card's invoice window from it, the same
+   * one the preview used; without it the window comes from the invoice month (right for a card due after its closing day).
+   */
+  periodEnd?: string;
+  /** The preview's `monthSource`, echoed: with 'override' (a month chosen by hand) the window and the previous invoice follow the month, not the file's closing date. */
+  monthSource?: 'statement' | 'override';
   /** For the create proposals. */
   categoryMap: MaxFinCategoryMapInput[];
   /**

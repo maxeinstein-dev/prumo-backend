@@ -261,9 +261,33 @@ describe('assertNotCardInvoice (generic importer guard)', () => {
     }
   });
 
-  it('lets bank statements, CSV files and other account types through', () => {
+  it('also refuses a card invoice sent to a checking or savings account, whatever the account type', () => {
+    for (const type of ['CHECKING', 'SAVINGS', 'INVESTMENT', 'CASH']) {
+      try {
+        assertNotCardInvoice(type, 'fatura.ofx', Buffer.from(CARD_INVOICE, 'utf-8'));
+        expect.unreachable(`should have thrown for ${type}`);
+      } catch (error) {
+        expect((error as BadRequestError).statusCode).toBe(400);
+        expect((error as BadRequestError).message).toContain('/transactions/import/card-ofx/preview');
+      }
+    }
+  });
+
+  it('refuses a file that holds both blocks (bank and card) and says so: the invoice goes through the invoice import', () => {
+    const both = CARD_INVOICE.replace('<OFX>', '<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS></STMTRS></STMTTRNRS></BANKMSGSRSV1>');
+    try {
+      assertNotCardInvoice('CHECKING', 'tudo.ofx', Buffer.from(both, 'utf-8'));
+      expect.unreachable('should have thrown');
+    } catch (error) {
+      expect((error as BadRequestError).statusCode).toBe(400);
+      expect((error as BadRequestError).message).toMatch(/both/);
+      expect((error as BadRequestError).message).toContain('/transactions/import/card-ofx/preview');
+    }
+  });
+
+  it('lets bank statements and CSV files through', () => {
     expect(() => assertNotCardInvoice('CREDIT', 'extrato.ofx', Buffer.from(OFX_VALID, 'utf-8'))).not.toThrow();
+    expect(() => assertNotCardInvoice('CHECKING', 'extrato.ofx', Buffer.from(OFX_VALID, 'utf-8'))).not.toThrow();
     expect(() => assertNotCardInvoice('CREDIT', 'fatura.csv', Buffer.from(CARD_INVOICE, 'utf-8'))).not.toThrow();
-    expect(() => assertNotCardInvoice('CHECKING', 'fatura.ofx', Buffer.from(CARD_INVOICE, 'utf-8'))).not.toThrow();
   });
 });

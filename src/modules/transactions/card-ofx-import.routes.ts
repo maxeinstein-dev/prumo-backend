@@ -71,6 +71,10 @@ export const cardOfxConfirmBodySchema = z.object({
   ledgerBalance: z.number().finite().min(-1_000_000_000).max(1_000_000_000).nullable().optional(),
   // A group id is kind|sorted refs|target and a proposal covers at most MAX_GROUP_REFS lines.
   selectedGroups: z.array(z.string().min(1).max(MAX_GROUP_ID_LENGTH)).max(MAX_CARD_OFX_LINES),
+  /** Possible pairs (reason 'value-differs') kept apart: the line is created as a new purchase. */
+  monthSource: z.enum(['statement', 'override']).optional(),
+  periodEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  createInstead: z.array(z.string().min(1).max(MAX_GROUP_ID_LENGTH)).max(MAX_CARD_OFX_LINES).optional(),
   categoryMap: z
     .array(z.object({ key: z.string().max(255), type: typeSchema, target: categoryTargetSchema }))
     .max(MAX_CARD_OFX_LINES),
@@ -183,7 +187,7 @@ export async function cardOfxImportRoutes(app: FastifyInstance) {
   app.post('/import/card-ofx/confirm', {
     schema: {
       description:
-        'Confirm a credit card invoice OFX import (application/json: { accountId, monthKey, lines (the preview lines, up to 1000, in the preview order), selectedGroups, categoryMap, payment: null | { apply, sourceAccountId? } }). The server validates the lines against their own content, recomputes the reconciliation with what is stored now and applies only the selected groups that still exist (the others count as skipped): enrich the sheet rows, consume the stored future installments, create the new purchases (with their future installments in months without sheet rows) and the reversal pairs, and adjust or record the previous invoice payment. Every OFX ref used is recorded, so a re-import shows everything reconciled. Requires EDITOR+ on the card household.',
+        'Confirm a credit card invoice OFX import (application/json: { accountId, monthKey, lines (the preview lines, up to 1000, in the preview order), selectedGroups, optional createInstead (possible pairs with another value kept apart: the line is created as a new purchase), categoryMap, payment: null | { apply, sourceAccountId? } }). The server validates the lines against their own content, recomputes the reconciliation with what is stored now and applies only the selected groups that still exist (the others count as skipped): enrich the sheet rows, consume the stored future installments, create the new purchases (with their future installments in months without sheet rows) and the reversal pairs, and adjust or record the previous invoice payment. Every OFX ref used is recorded, so a re-import shows everything reconciled. Requires EDITOR+ on the card household.',
       tags: ['Transactions'],
       security: [{ bearerAuth: [] }],
       body: {

@@ -139,14 +139,15 @@ describe('computeClosing', () => {
     expect(result.explained).toBe(true);
   });
 
-  it('is not explained when matched rows sit outside the period', () => {
+  it('names the lines dated outside the window apart when a matched row ends up outside it', () => {
     const rows = [row('Mercado', 100, '2026-02-01')];
     const lines = [line('a', 'Mercado Zeta', -100, '2026-03-10')];
 
     const result = closing(lines, rows);
 
     expect(result.recordedTotal).toBe(0);
-    expect(result.explained).toBe(false);
+    expect(result.delta).toBe(100);
+    expect(result.components).toMatchObject({ outsideWindow: 100, residual: 0 });
   });
 
   it('leaves the closing day to the next statement unless the OFX lists lines on it', () => {
@@ -212,5 +213,116 @@ describe('computeClosing', () => {
 
     expect(result.components.advancePayments).toBe(0);
     expect(result.explained).toBe(true);
+  });
+});
+
+describe('computeClosing: a possible pair with another value is not an explanation', () => {
+  it('does not call the difference explained while a possible pair (same day, another value) is unresolved', () => {
+    const stored = row('Mercado Beta', 420, '2026-02-10', { sourceRef: null });
+    const lines = [line('a', 'Mercado Beta', -385, '2026-02-10')];
+
+    const result = closing(lines, [], [stored], false, { legacy: [stored] });
+
+    // The pair is unselected: the card keeps 420 and the bank charged 385. The numbers add up (a held match of -35) but
+    // the difference is a decision waiting for the user, not a settled explanation.
+    expect(result).toMatchObject({ ofxTotal: 385, recordedTotal: 420, delta: -35, pendingPairs: 1, explained: false });
+    expect(result.components).toMatchObject({ heldMatches: -35, residual: 0 });
+  });
+
+  it('closes when the pair is resolved by taking the bank value', () => {
+    const stored = row('Mercado Beta', 420, '2026-02-10', { sourceRef: null });
+    const lines = [line('a', 'Mercado Beta', -385, '2026-02-10')];
+    const input: ReconcileInput = {
+      lines, sheetRows: [], futures: [], legacy: [stored], knownRefs: new Map(), linkedTransactionIds: new Set(), planNumbers: new Map(), paymentReference: null,
+    };
+    const result = reconcileCardOfx(input);
+    // The user ticks it: the proposal is applied in the projection.
+    const selected = { ...result, proposals: result.proposals.map((p) => ({ ...p, defaultSelected: true })) };
+
+    const after = computeClosing({ period: PERIOD, endInclusive: false, ofxTotalCents: 38500, lines, result: selected, stored: [stored] });
+
+    expect(after).toMatchObject({ delta: 0, pendingPairs: 0, explained: true });
+  });
+});
+
+describe('computeClosing: lines dated outside the window are named apart', () => {
+  it('counts a held purchase only by its part inside the window and names the part outside', () => {
+    const lines = [line('a', 'Livraria Nova', -40, '2026-02-10'), line('b', 'Padaria Delta', -210, '2026-03-01')];
+    const result = reconcileCardOfx({ lines, sheetRows: [], futures: [], legacy: [], knownRefs: new Map(), linkedTransactionIds: new Set(), planNumbers: new Map(), paymentReference: null });
+    // Both come as new purchases; the user unticks them.
+    const heldAll = { ...result, proposals: result.proposals.map((p) => ({ ...p, defaultSelected: false })) };
+
+    const closed = computeClosing({ period: PERIOD, endInclusive: false, ofxTotalCents: 25000, lines, result: heldAll, stored: [] });
+
+    expect(closed).toMatchObject({ ofxTotal: 250, recordedTotal: 0, delta: 250, explained: true });
+    expect(closed.components).toMatchObject({ uncreated: 40, outsideWindow: 210, residual: 0 });
+  });
+
+  it('a selected purchase outside the window does not reach the card total of the window', () => {
+    const lines = [line('a', 'Livraria Nova', -40, '2026-02-10'), line('b', 'Padaria Delta', -210, '2026-03-01')];
+    const result = reconcileCardOfx({ lines, sheetRows: [], futures: [], legacy: [], knownRefs: new Map(), linkedTransactionIds: new Set(), planNumbers: new Map(), paymentReference: null });
+
+    const closed = computeClosing({ period: PERIOD, endInclusive: false, ofxTotalCents: 25000, lines, result, stored: [] });
+
+    expect(closed).toMatchObject({ recordedTotal: 40, delta: 210, explained: true });
+    expect(closed.components).toMatchObject({ outsideWindow: 210, uncreated: 0, residual: 0 });
+  });
+});
+
+describe('computeClosing: lines dated outside the window that are not really outside it', () => {
+  it('an installment line the bank dated on the original purchase day, matched to a row inside the window, is not outside the window', () => {
+    const rows = [row('Curso Alfa 3/10', 100, '2026-02-01', { installmentId: 'plan-a', installmentNumber: 3, totalInstallments: 10 })];
+    const lines = [line('a', 'Curso Alfa - Parcela 3/10', -100, '2025-12-15')];
+
+    const result = closing(lines, rows, rows, false, { window: PERIOD });
+
+    expect(result).toMatchObject({ ofxTotal: 100, recordedTotal: 100, delta: 0, explained: true });
+    expect(result.components).toMatchObject({ outsideWindow: 0, residual: 0 });
+  });
+
+  it('an installment line with no match (a new purchase) dated before the window is not outside it either: it is a future-dated plan line', () => {
+    const lines = [line('a', 'Curso Alfa - Parcela 3/10', -100, '2025-12-15')];
+
+    const result = closing(lines, [], [], false, { window: PERIOD });
+
+    expect(result.components.outsideWindow).toBe(0);
+    expect(result.explained).toBe(true);
+  });
+
+  it('a line already reconciled by ref with a row that sits inside the window is not outside it', () => {
+    const stored = row('Mercado', 100, '2026-02-10', { sourceRef: null });
+    const lines = [line('a', 'Mercado Zeta', -100, '2026-01-20')];
+
+    const result = closing(lines, [], [stored], false, { knownRefs: new Map([[lines[0]!.ref, stored.id]]), linkedTransactionIds: new Set([stored.id]) });
+
+    expect(result).toMatchObject({ recordedTotal: 100, delta: 0, explained: true });
+    expect(result.components.outsideWindow).toBe(0);
+  });
+
+  it('a plain line dated before the window with no row and no installment is still named outside the window', () => {
+    const result = closing([line('a', 'Mercado Zeta', -100, '2026-01-20')], [], [], false, { window: PERIOD });
+
+    expect(result.components.outsideWindow).toBe(100);
+  });
+});
+
+describe('computeClosing: a consumed future installment dated by the bank on the original purchase day', () => {
+  it('keeps the stored future inside the window (the bank day goes to the notes) and the closing is explained', () => {
+    const future = row('Curso Alfa 4/10', 100, '2026-02-15', { sourceRef: 'ofx:abc:0a1b2c3d:f1', installmentId: 'ofx:abc', installmentNumber: 4, totalInstallments: 10 });
+    const lines = [line('abc', 'Curso Alfa - Parcela 4/10', -100, '2025-12-15')];
+
+    const input = { futures: [future], window: PERIOD };
+    const result = closing(lines, [], [future], false, input);
+
+    expect(result).toMatchObject({ ofxTotal: 100, recordedTotal: 100, delta: 0, explained: true });
+    expect(result.components.outsideWindow).toBe(0);
+  });
+
+  it('a credit with an NN/TT memo is not treated as an installment: only purchases move into the window', () => {
+    const lines = [line('abc', 'Estorno Curso Alfa - Parcela 3/10', 50, '2025-12-15')];
+
+    const result = closing(lines, [], [], false, { window: PERIOD });
+
+    expect(result.components.outsideWindow).toBe(-50);
   });
 });

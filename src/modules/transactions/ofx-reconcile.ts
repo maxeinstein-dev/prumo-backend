@@ -39,11 +39,15 @@
  *     the forecast, the line the real charge); the occurrence then takes the line's amount and date and keeps its own description (the bank's name goes to the notes). One to one, closest
  *     date first, then closest amount, then stable order; a line or occurrence with several candidates is ambiguous
  *     (unselected). Runs last of the matching steps, so it only takes lines they left over;
+ *  6g. value differs: a card row and a left-over line of the same day, a similar description and another amount (more
+ *     than 5 cents) are a possible pair, never selected: the row takes the bank amount or the line is created apart;
  *  7. the rest of the OFX is new (grouped by FITID, selected in months without sheet rows, when the purchase date is
  *     before the earliest sheet month stored on the card, or when no sheet row of the month is left over); what is left of
  *     the month's sheet is reported, never deleted;
  *  7b. a left-over purchase whose FITID (and installment number) is already tied to a row of the file's date range under
  *     another ref (the updated statement changed its amount, date or memo) is held back as 'changed-in-statement';
+ *  9. a new purchase and an advance payment of exactly the same amount (a third person's purchase paid in advance) are
+ *     both held back, one to one ('third-party-paid');
  *  8. advance payments: the "Pagamento recebido" lines that are neither the previous invoice's payment nor paired with a
  *     sheet credit are real payments the card never recorded: one `advance-payment` proposal per line (a credit on the
  *     card dated on the bank day), selected unless a sheet credit of the month is left over within 5 cents of it.
@@ -78,6 +82,16 @@ export interface StoredCardRow {
   mergeBlocked?: boolean;
   /** Recurrence that generated the row (recurrence occurrences only). */
   recurringTransactionId?: string | null;
+  /**
+   * Why the row cannot take another amount from a statement line ('update the value' of a possible pair): split with people,
+   * installment, recurrence occurrence. `people`: names for a split. Null/absent: it can.
+   */
+  updateBlock?: UpdateBlock | null;
+}
+
+export interface UpdateBlock {
+  kind: 'split' | 'installment' | 'recurrence';
+  people: string[];
 }
 
 /** An occurrence a recurrence generated on the card, with the names its recurrence answers to. */
@@ -175,9 +189,36 @@ export interface ReconcileInput {
    * is held back (`changed-in-statement`) instead of becoming a second copy.
    */
   vanished?: Array<{ row: StoredCardRow; fitids: string[] }>;
+  /**
+   * Card expenses of the months before the file's lines (up to REFUND_LOOKBACK_DAYS), the candidates of the purchase a partial
+   * credit comes from besides the sheet rows, the legacy rows and the lines of the file. Optional.
+   */
+  refundOriginRows?: StoredCardRow[];
+  /**
+   * The card's invoice window of this statement ('YYYY-MM-DD', `end` exclusive: the closing day). With it, an installment line
+   * the bank dated outside the window (the original purchase day) that is matched to a row inside it does not move the row out.
+   */
+  window?: { start: string; end: string } | null;
 }
 
 export type PaymentBasis = 'ledger' | 'reference' | 'dominant' | 'ambiguous' | 'single';
+
+/** The purchase a partial credit comes from (a `create` proposal of one refund line with one clear candidate). */
+export interface RefundOrigin {
+  /** 'file': a purchase line of the same file; 'card': a row already on the card (month sheet or typed by hand). */
+  source: 'file' | 'card';
+  description: string;
+  /** Reais. */
+  amount: number;
+  /** YYYY-MM-DD */
+  date: string;
+  /** source 'card': the row's id. */
+  transactionId: string | null;
+  /** source 'file': the line's ref. */
+  ref: string | null;
+  /** source 'card': the row's category when it has one. */
+  categoryName: string | null;
+}
 
 export interface ReconcileProposal {
   /** Why a proposal is not selected by default (machine code), or null. */
@@ -203,6 +244,17 @@ export interface ReconcileProposal {
   futureBaseRef: string | null;
   /** enrich-exact: the row or the line had other candidates (decided by N/M, exact amount, then words in common). */
   tieBroken: boolean;
+  /**
+   * enrich-near held as 'value-differs': the bank amount minus the amount the card holds, in cents (negative: the bank
+   * charged less). Null for every other proposal.
+   */
+  differenceCents: number | null;
+  /** third-party-paid: the group id of the other half of the pair (the purchase of a payment and the payment of a purchase). */
+  partnerGroup: string | null;
+  /** create of a partial credit: the purchase it comes from when there is one clear candidate; null otherwise. */
+  origin: RefundOrigin | null;
+  /** value-differs: why "update the amount" is not offered for the target (the pair stays: create another or leave); else null. */
+  updateBlocked: UpdateBlock | null;
 }
 
 export interface ReconciledLine {
@@ -531,7 +583,7 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
     kind: ProposalKind,
     states: LineState[],
     target: RowState | null,
-    extra: Partial<Pick<ReconcileProposal, 'defaultSelected' | 'ambiguous' | 'result' | 'futureNumbers' | 'futureBaseRef' | 'tieBroken' | 'reason' | 'counterpart'>> & {
+    extra: Partial<Pick<ReconcileProposal, 'defaultSelected' | 'ambiguous' | 'result' | 'futureNumbers' | 'futureBaseRef' | 'tieBroken' | 'reason' | 'counterpart' | 'differenceCents' | 'origin' | 'updateBlocked' | 'partnerGroup'>> & {
       absorbed?: RowState[];
     } = {},
   ): void => {
@@ -559,6 +611,10 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
       tieBroken: extra.tieBroken ?? false,
       reason: extra.reason ?? null,
       counterpart: extra.counterpart ?? null,
+      differenceCents: extra.differenceCents ?? null,
+      origin: extra.origin ?? null,
+      updateBlocked: extra.updateBlocked ?? null,
+      partnerGroup: extra.partnerGroup ?? null,
     });
   };
 
@@ -1117,6 +1173,65 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
     }
   }
 
+  // 6g. Value differs: the same day, a similar description, another amount (P38). A row on the card (month sheet or typed by
+  // hand) the statement did not take above and a left-over line of the same type, dated the same day, sharing a word
+  // (incl. the 4-letter fuzzy prefix and generic shop words: the day, the type and being the only left-over keep it
+  // honest) and more than NEAR_MAX_CENTS apart. It is never a new purchase beside the old one: it comes as a possible
+  // pair, unselected, and the user decides: the row takes the bank amount (enrich-near) or the line is created apart
+  // (the confirm's `createInstead`). Closest amount first; several candidates either way mark it ambiguous.
+  const takenLegacyIds = new Set(lines.filter((s) => s.reconciledBy === 'legacy' && s.transactionId).map((s) => s.transactionId!));
+  if (paymentLegacy) takenLegacyIds.add(paymentLegacy.id);
+  const valueCandidates: RowState[] = [
+    // A row blocked for another reason (an invoice payment marker, an attachment) is never a pair; one that only cannot take
+    // another amount (split, installment, recurrence) still is: the line must not become a second copy beside it.
+    ...sheet.filter((r) => !r.used && r.row.paid && (!r.row.mergeBlocked || !!r.row.updateBlock) && (r.installment?.prepaid ?? 0) === 0),
+    ...rowStates(
+      [...legacyByKey.values()]
+        .flat()
+        .filter((r) => !linked.has(r.id) && !takenLegacyIds.has(r.id) && r.paid && (!r.mergeBlocked || !!r.updateBlock)),
+    ),
+  ];
+  if (valueCandidates.length > 0) {
+    const valuePairs: Array<{ row: RowState; state: LineState; gap: number }> = [];
+    for (const state of lines) {
+      if (state.status !== 'free' || (state.line.kind !== 'purchase' && state.line.kind !== 'refund')) continue;
+      for (const row of valueCandidates) {
+        if (row.used || row.row.type !== state.line.type || row.row.date !== state.line.date) continue;
+        const gap = Math.abs(state.cents - row.cents);
+        if (gap <= NEAR_MAX_CENTS) continue;
+        // Up to R$ 5 or 10% of the row: 12,00 against 900,00 is another purchase, not a pair.
+        if (!plausibleCounterpart(state, row.row)) continue;
+        if (fuzzySharedCount(row.words, state.words) === 0) continue;
+        valuePairs.push({ row, state, gap });
+      }
+    }
+    const valueOfRow = new Map<RowState, number>();
+    const valueOfLine = new Map<LineState, number>();
+    for (const { row, state } of valuePairs) {
+      valueOfRow.set(row, (valueOfRow.get(row) ?? 0) + 1);
+      valueOfLine.set(state, (valueOfLine.get(state) ?? 0) + 1);
+    }
+    valuePairs.sort((a, b) => a.gap - b.gap || a.row.index - b.row.index || a.state.index - b.state.index);
+    for (const pair of valuePairs) {
+      if (pair.row.used || pair.state.status !== 'free') continue;
+      propose('enrich-near', [pair.state], pair.row, {
+        ambiguous: valueOfRow.get(pair.row)! > 1 || valueOfLine.get(pair.state)! > 1,
+        defaultSelected: false,
+        reason: 'value-differs',
+        differenceCents: pair.state.cents - pair.row.cents,
+        updateBlocked: pair.row.row.updateBlock ?? null,
+        result: {
+          date: pair.state.line.date,
+          description: pair.state.line.memo,
+          notesAppend: clampText(`Antes: ${pair.row.row.description} ${formatCents(pair.row.cents)}`, MAX_NOTES_APPEND),
+        },
+      });
+    }
+    for (const [key, rows] of legacyByKey) {
+      legacyByKey.set(key, rows.filter((r) => !valueCandidates.some((c) => c.used && c.row.id === r.id)));
+    }
+  }
+
   // 7. The rest of the OFX is new, one proposal per purchase (FITID). Advances left are information only.
   const leftovers = new Map<string, LineState[]>();
   for (const state of lines) {
@@ -1152,7 +1267,9 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
         reason = 'changed-in-statement';
         heldCounterpart = changed.row;
       }
+      const refundOrigin = part.length === 1 && part[0]!.line.kind === 'refund' ? findRefundOrigin(part[0]!, lines, [...new Map([...input.sheetRows, ...input.legacy, ...(input.refundOriginRows ?? [])].map((r) => [r.id, r] as const)).values()], standingForLines(lines, proposals, [...new Map([...input.sheetRows, ...input.legacy, ...(input.refundOriginRows ?? [])].map((r) => [r.id, r] as const)).values()])) : null;
       propose('create', part, null, {
+        origin: refundOrigin,
         defaultSelected: selected,
         reason,
         counterpart: heldCounterpart,
@@ -1183,6 +1300,56 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
     });
   }
 
+  // 9. A purchase paid in advance by someone else (P38): a new purchase and an advance "Pagamento recebido" of exactly the same
+  // amount, one to one (closest date first). The holder does not record such an expense, and a credit without its purchase
+  // would understate the card, so both come unselected ('third-party-paid') and the warning says what the default does. The user
+  // can still tick the pair together (and name the person in the dialog).
+  const lineByRef = new Map(lines.map((s) => [s.line.ref, s] as const));
+  // Every purchase/payment pair of equal amount, closest dates first (then file order), each side used once. A payment that
+  // already has another reason (payment-ambiguous, a look-alike credit, a changed line) is not a candidate.
+  const thirdPairs: Array<{ create: ReconcileProposal; advance: ReconcileProposal; days: number; order: number }> = [];
+  for (const create of proposals) {
+    if (create.kind !== 'create' || create.reason !== null || create.refs.length !== 1 || create.futureNumbers.length > 0) continue;
+    const purchase = lineByRef.get(create.refs[0]!)!;
+    if (purchase.line.kind !== 'purchase' || purchase.line.installment) continue;
+    for (const advance of proposals) {
+      if (advance.kind !== 'advance-payment' || advance.reason !== null) continue;
+      const payment = lineByRef.get(advance.refs[0]!)!;
+      if (payment.cents !== purchase.cents) continue;
+      thirdPairs.push({ create, advance, days: dayDistance(payment.line.date, purchase.line.date), order: purchase.index * 10_000 + payment.index });
+    }
+  }
+  thirdPairs.sort((x, y) => x.days - y.days || x.order - y.order);
+  const usedCreates = new Set<ReconcileProposal>();
+  const usedAdvances = new Set<ReconcileProposal>();
+  for (const { create, advance } of thirdPairs) {
+    if (usedCreates.has(create) || usedAdvances.has(advance)) continue;
+    usedCreates.add(create);
+    usedAdvances.add(advance);
+    create.defaultSelected = false;
+    create.reason = 'third-party-paid';
+    advance.defaultSelected = false;
+    advance.reason = 'third-party-paid';
+    create.partnerGroup = advance.group;
+    advance.partnerGroup = create.group;
+  }
+
+  // 10. An installment line the bank dated on the ORIGINAL purchase day (months before the window), matched to a card row inside the
+  // window: the row stays where it is (the bank's day goes to the notes), instead of leaving the invoice it belongs to.
+  const window = input.window ?? null;
+  if (window) {
+    for (const proposal of proposals) {
+      const { target, result } = proposal;
+      if (!target || !result || proposal.kind === 'create' || proposal.kind === 'reversal' || proposal.kind === 'advance-payment') continue;
+      // Only a purchase carries an installment into the invoice (createLines moves purchases only): a credit with NN/TT does not.
+      const installmentLine = proposal.refs.some((ref) => lineByRef.get(ref)?.line.kind === 'purchase' && lineByRef.get(ref)?.line.installment);
+      if (installmentLine && result.date < window.start && target.date >= window.start && target.date < window.end) {
+        result.date = target.date;
+        result.notesAppend = clampText(`${result.notesAppend ? `${result.notesAppend}; ` : ''}Data no banco: ${proposal.refs.map((ref) => lineByRef.get(ref)!.line.date).sort()[0]}`, MAX_NOTES_APPEND);
+      }
+    }
+  }
+
   return {
     lines: lines.map((s) => ({
       status: s.status === 'free' ? 'payment' : s.status,
@@ -1198,6 +1365,68 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
     monthHasSheet,
     mergeBudgetExhausted,
   };
+}
+
+/** Ids of the card rows that already stand for a line of the file: tied by ref or legacy match, or the target of a proposal. */
+function standingForLines(lines: LineState[], proposals: ReconcileProposal[], rows: StoredCardRow[]): Standing {
+  const ids = new Set<string>();
+  const rowOfLine = new Map<string, StoredCardRow>();
+  const byId = new Map(rows.map((r) => [r.id, r] as const));
+  for (const state of lines) {
+    if (!state.transactionId) continue;
+    ids.add(state.transactionId);
+    const row = byId.get(state.transactionId);
+    if (row) rowOfLine.set(state.line.ref, row);
+  }
+  for (const proposal of proposals) {
+    if (proposal.target) {
+      ids.add(proposal.target.id);
+      for (const ref of proposal.refs) rowOfLine.set(ref, proposal.target);
+    }
+    for (const row of proposal.absorbed) ids.add(row.id);
+  }
+  return { ids, rowOfLine };
+}
+
+interface Standing {
+  ids: Set<string>;
+  /** The card row that stands for each file line already tied to one (by ref, legacy match or a proposal's target). */
+  rowOfLine: Map<string, StoredCardRow>;
+}
+
+/** How far back before the file's first line a card purchase can be the origin of a partial credit. */
+export const REFUND_LOOKBACK_DAYS = 120;
+
+const REFUND_NOISE = new Set(['estorno', 'credito', 'devolucao', 'reembolso']);
+
+/** The refund's name and the purchase's name are the same store: all of the purchase's words are in the refund's memo, or the other way round. */
+function namesTheSameStore(refundWords: ReadonlySet<string>, originWords: ReadonlySet<string>): boolean {
+  if (originWords.size === 0) return false;
+  if ([...originWords].every((w) => refundWords.has(w))) return true;
+  const rest = [...refundWords].filter((w) => !REFUND_NOISE.has(w));
+  return rest.length > 0 && rest.every((w) => originWords.has(w));
+}
+
+/**
+ * The purchase a partial credit comes from: a larger purchase of the same store, in the same file (not after the credit) or
+ * on the card (month sheet or typed by hand). Exactly one candidate, else null (the credit stays loose, as before).
+ */
+function findRefundOrigin(refund: LineState, lines: LineState[], rows: StoredCardRow[], standing: Standing): RefundOrigin | null {
+  const refundWords = wordsOf(refund.line.memo);
+  const candidates: RefundOrigin[] = [];
+  for (const state of lines) {
+    if (state === refund || state.line.kind !== 'purchase' || state.cents <= refund.cents || state.line.date > refund.line.date) continue;
+    if (!namesTheSameStore(refundWords, wordsOf(state.line.merchant))) continue;
+    candidates.push({ source: 'file', description: state.line.merchant, amount: state.line.amount, date: state.line.date, transactionId: null, ref: state.line.ref, categoryName: standing.rowOfLine.get(state.line.ref)?.categoryName ?? null });
+  }
+  for (const row of rows) {
+    // A row that stands for a line of the file (tied by ref, legacy match or a proposal's target) is that line: counted once, as the
+    // line. A row dated after the credit cannot be where it comes from.
+    if (row.type !== 'EXPENSE' || toCents(row.amount) <= refund.cents || standing.ids.has(row.id) || row.date > refund.line.date) continue;
+    if (!namesTheSameStore(refundWords, wordsOf(row.description))) continue;
+    candidates.push({ source: 'card', description: row.description, amount: row.amount, date: row.date, transactionId: row.id, ref: null, categoryName: row.categoryName ?? null });
+  }
+  return candidates.length === 1 ? candidates[0]! : null;
 }
 
 /** A row and a line could be the same purchase: same type, amount equal or within max(R$ 5, 10% of the row). */

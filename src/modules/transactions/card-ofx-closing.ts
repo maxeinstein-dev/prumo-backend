@@ -14,7 +14,9 @@
  *  - residual:       what none of the above explains (cents of rounding, matched rows dated outside the period).
  *  - advancePayments: credits of advance payment lines, whether a sheet credit paired with them or recorded from the
  *                    OFX (the payment is not in the OFX total);
- * delta = uncreated + heldMatches - sheetOnlyIn - foreignIn - advancePayments + residual.
+ * delta = outsideWindow + uncreated + heldMatches - sheetOnlyIn - foreignIn - advancePayments + residual.
+ *  - outsideWindow:  OFX lines dated outside the window (the bank put them in this statement, the card counts them in a
+ *                    neighbouring invoice): never in the card total of the window, so they are named apart (P38).
  */
 import type { CardOfxClosing } from './card-ofx-import.types.js';
 import { toCents, type ReconcileLine, type ReconcileResult, type StoredCardRow } from './ofx-reconcile.js';
@@ -47,7 +49,29 @@ export function computeClosing(input: ClosingInput): CardOfxClosing {
   const { period, result } = input;
   const inPeriod = (date: string) => date >= period.start && (input.endInclusive ? date <= period.end : date < period.end);
   const lineByRef = new Map(input.lines.map((line) => [line.ref, line]));
-  const netOf = (refs: string[]) => refs.reduce((total, ref) => total + signedCents(lineByRef.get(ref)!.type, lineByRef.get(ref)!.amount), 0);
+  // Only the lines inside the window count against the card; the ones outside it are named apart (`outsideWindow`). A line is NOT
+  // outside when (a) it carries an installment marker NN/TT and is dated before the window (the bank dates an installment on
+  // the original purchase day: it belongs to this statement, and the importer keeps/creates it inside the window) or (b) it is
+  // already tied to a card row that sits inside the window.
+  const storedById = new Map(input.stored.map((row) => [row.id, row]));
+  const rowDateOf = new Map<string, string>();
+  input.lines.forEach((line, i) => {
+    const id = input.result.lines[i]?.status === 'reconciled' ? input.result.lines[i]!.transactionId : null;
+    const row = id ? storedById.get(id) : undefined;
+    if (row) rowDateOf.set(line.ref, row.date);
+  });
+  const installmentBefore = (l: ReconcileLine) => l.kind === 'purchase' && l.installment !== null && l.date < period.start;
+  const lineInside = (l: ReconcileLine) => inPeriod(l.date) || installmentBefore(l) || (rowDateOf.has(l.ref) && inPeriod(rowDateOf.get(l.ref)!));
+  /** The day the line counts on in the card: an installment dated before the window is kept/created at the window's first day. */
+  const effectiveDate = (l: ReconcileLine) => (installmentBefore(l) ? period.start : l.date);
+  const netOf = (refs: string[]) =>
+    refs.reduce((total, ref) => {
+      const l = lineByRef.get(ref)!;
+      return lineInside(l) ? total + signedCents(l.type, l.amount) : total;
+    }, 0);
+  const outsideWindow = input.lines
+    .filter((l) => l.kind !== 'payment' && !lineInside(l))
+    .reduce((total, l) => total + signedCents(l.type, l.amount), 0);
 
   // The card as it is now, then the selected proposals applied to it.
   const projected = new Map<string, { cents: number; date: string; ofSheetOnly: boolean }>();
@@ -64,6 +88,11 @@ export function computeClosing(input: ClosingInput): CardOfxClosing {
 
   let uncreated = 0;
   let heldMatches = 0;
+  // Possible pairs (same day, similar name, another value) still waiting for the user: the held match adds up on paper
+  // but the difference is a decision, not an explanation.
+  let pendingPairs = 0;
+  // New purchases held back on purpose (a third person's purchase paid in advance): part of `uncreated`, named apart.
+  let leftOutOnPurpose = 0;
   // Sheet credits tied to advance payment lines (already reconciled, or paired by a selected proposal).
   const advanceIds = new Set<string>();
   input.lines.forEach((line, i) => {
@@ -77,8 +106,10 @@ export function computeClosing(input: ClosingInput): CardOfxClosing {
         // Not in the OFX total (payments are left out) and not recorded: nothing to explain.
       } else if (proposal.kind === 'create' || proposal.kind === 'reversal') {
         uncreated += lineNet;
+        if (proposal.reason === 'third-party-paid') leftOutOnPurpose += lineNet;
       } else if (proposal.target) {
         const rows = [proposal.target, ...proposal.absorbed];
+        if (proposal.reason === 'value-differs') pendingPairs += 1;
         const standing = rows.filter((row) => inPeriod(row.date)).reduce((total, row) => total + signedCents(row.type, row.amount), 0);
         heldMatches += lineNet - standing;
       }
@@ -88,7 +119,7 @@ export function computeClosing(input: ClosingInput): CardOfxClosing {
       case 'create':
         proposal.refs.forEach((ref, i) => {
           const line = lineByRef.get(ref)!;
-          projected.set(`new:${proposal.group}:${i}`, { cents: signedCents(line.type, line.amount), date: line.date, ofSheetOnly: false });
+          projected.set(`new:${proposal.group}:${i}`, { cents: signedCents(line.type, line.amount), date: effectiveDate(line), ofSheetOnly: false });
         });
         break;
       case 'reversal':
@@ -128,7 +159,7 @@ export function computeClosing(input: ClosingInput): CardOfxClosing {
     .reduce((total, row) => total + signedCents(row.type, row.amount), 0);
 
   const delta = input.ofxTotalCents - recorded;
-  const residual = delta - (uncreated + heldMatches - sheetOnlyIn - foreignIn - advancePayments);
+  const residual = delta - (outsideWindow + uncreated + heldMatches - sheetOnlyIn - foreignIn - advancePayments);
   const to = (cents: number) => cents / 100;
   return {
     periodStart: period.start,
@@ -138,6 +169,7 @@ export function computeClosing(input: ClosingInput): CardOfxClosing {
     recordedTotal: to(recorded),
     delta: to(delta),
     components: {
+      outsideWindow: to(outsideWindow),
       uncreated: to(uncreated),
       heldMatches: to(heldMatches),
       sheetOnlyInPeriod: to(sheetOnlyIn),
@@ -146,6 +178,9 @@ export function computeClosing(input: ClosingInput): CardOfxClosing {
       residual: to(residual),
     },
     sheetOnlyOutsidePeriod: to(sheetOnlyOutside),
-    explained: Math.abs(residual) <= CLOSING_TOLERANCE_CENTS,
+    pendingPairs,
+    leftOutOnPurpose: to(leftOutOnPurpose),
+    // Explained only when the numbers add up AND no possible pair is left undecided.
+    explained: Math.abs(residual) <= CLOSING_TOLERANCE_CENTS && pendingPairs === 0,
   };
 }

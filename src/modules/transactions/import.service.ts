@@ -1,7 +1,7 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { BadRequestError, ConflictError } from '../../shared/errors/app-error.js';
-import { AccountType, CategoryName, TransactionType } from '../../shared/enums/index.js';
+import { CategoryName, TransactionType } from '../../shared/enums/index.js';
 import { parseCsvStatement } from './parsers/csv.parser.js';
 import { isCardStatementOfx } from './parsers/ofx-card.parser.js';
 import { parseOfxStatement } from './parsers/ofx.parser.js';
@@ -84,17 +84,26 @@ export function parseImportBuffer(filename: string, buffer: Buffer): ParseResult
 }
 
 /**
- * A credit card invoice (an OFX holding CCSTMTRS) sent to a CREDIT account must go through the card importer:
- * stored as raw statement rows it would duplicate everything the monthly sheet already put on the card.
+ * A credit card invoice (an OFX holding CCSTMTRS) sent to any account must go through the card importer: stored as raw
+ * statement rows on a CREDIT account it would duplicate everything the monthly sheet already put on the card, and on a
+ * checking account it would put the card purchases there and the invoice payment in as income.
  * @throws BadRequestError (400) pointing to POST /transactions/import/card-ofx/preview.
  */
-export function assertNotCardInvoice(accountType: string, filename: string, buffer: Buffer): void {
-  if (accountType !== AccountType.CREDIT || !filename.toLowerCase().endsWith('.ofx')) return;
+export function assertNotCardInvoice(_accountType: string, filename: string, buffer: Buffer): void {
+  if (!filename.toLowerCase().endsWith('.ofx')) return;
   // The tag is ASCII: any single-byte reading finds it, whatever the file's encoding.
-  if (!isCardStatementOfx(buffer.toString('latin1'))) return;
+  const text = buffer.toString('latin1');
+  if (!isCardStatementOfx(text)) return;
+  if (/<BANKMSGSRSV1>/i.test(text)) {
+    throw new BadRequestError(
+      'This OFX holds both a bank statement (BANKMSGSRSV1) and a credit card statement (CCSTMTRS), so nothing was read from it: ' +
+        'the card invoice goes through the invoice import (POST /transactions/import/card-ofx/preview), and the bank statement needs its own file.',
+    );
+  }
   throw new BadRequestError(
-    'This OFX is a credit card invoice (CCSTMTRS): import it with POST /transactions/import/card-ofx/preview, ' +
-      'which reconciles it with the transactions already on the card instead of duplicating them.',
+    'This OFX is a credit card invoice (CCSTMTRS), not a bank statement: import it on the card\'s invoice screen ' +
+      '(POST /transactions/import/card-ofx/preview), which reconciles it with the transactions already on the card ' +
+      'instead of duplicating them. Nothing was read from this file.',
   );
 }
 
