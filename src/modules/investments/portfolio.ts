@@ -288,14 +288,19 @@ export function buildPortfolio(input: {
 
 const FIXED_INCOME_CLASSES: readonly AssetClass[] = ['TREASURY', 'FIXED_INCOME'];
 
+/** P43 L3: ETF, BDR and crypto are in the allocation and the figures but not in the view by sector (like the questions and notes). */
+const SECTOR_EXCLUDED_CLASSES: readonly AssetClass[] = OPTIONAL_CLASSES;
+
 /**
  * The open positions by sector (carteira L17): fixed income and treasury are one sector, "Renda fixa", whatever they
  * carry; the others by the sector the user typed (case and spaces ignored), null when not set. Largest value first;
- * the shares add up to 100,0.
+ * the shares add up to 100,0. P43 L3: ETF, BDR and crypto are left out (only stocks, real-estate funds and fixed income
+ * are here), so the shares are over what the view holds, not over the whole portfolio.
  */
 export function bySector(open: readonly PortfolioPositionInput[]) {
   const buckets = new Map<string, { sector: string | null; fixedIncome: boolean; valueCents: number; positionsCount: number }>();
   for (const p of open) {
+    if (SECTOR_EXCLUDED_CLASSES.includes(p.assetClass)) continue;
     const fixedIncome = FIXED_INCOME_CLASSES.includes(p.assetClass);
     const typed = p.sector?.trim().replace(/\s+/g, ' ') || null;
     const sector = fixedIncome ? 'Renda fixa' : typed;

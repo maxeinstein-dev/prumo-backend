@@ -14,6 +14,11 @@ import { returnWindows, type DayValue, type EvolutionPosition, type ReturnWindow
  *
  * Fixed income, Tesouro and FIIs compare with the CDI (no free and reliable IFIX source: decision of 07/12/2026); stocks
  * with the IBOV. "Other" has no index. Percentages with one decimal.
+ *
+ * P43 L3: the total is of the whole portfolio, whatever the classes: a coin, an ETF or a BDR counts in it like any other
+ * position, against the CDI. ETF, BDR and crypto have no row by class: none has an index that is free and reliable
+ * (an ETF can follow the IBOV or the S&P, a BDR a single foreign company, a coin nothing here), so a comparison by class
+ * would mislead. Their own return is in the portfolio by class (groups[].classes[].returnPct).
  */
 
 export type Benchmark = 'CDI' | 'IBOV';
