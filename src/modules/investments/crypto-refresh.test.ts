@@ -79,27 +79,27 @@ describe('runInvestmentRefresh with crypto positions', () => {
     expect(brapi.fetchQuotes.mock.calls[0]![0]).toEqual(['TEST11']);
   });
 
-  it('saves the close of a coin under "<COIN>-BRL", with source brapi', async () => {
+  it('saves the close of a coin under "CRYPTO:<COIN>", with source brapi', async () => {
     const r = await run();
-    expect(stored('BTC-BRL', '2026-12-10')).toEqual({ close: '500000', source: 'brapi' });
-    expect(stored('ETH-BRL', '2026-12-10')).toEqual({ close: '15000', source: 'brapi' });
+    expect(stored('CRYPTO:BTC', '2026-12-10')).toEqual({ close: '500000', source: 'brapi' });
+    expect(stored('CRYPTO:ETH', '2026-12-10')).toEqual({ close: '15000', source: 'brapi' });
     expect(stored('BTC', '2026-12-10')).toBeUndefined();
     expect(r.quotesSaved).toBe(3);
   });
 
   it('a failed fetch is a warning: the last close stays and nothing is written for the coin', async () => {
-    await db.assetQuote.createMany({ data: [{ ticker: 'BTC-BRL', date: day('2026-12-05'), close: 480000, source: 'brapi' }] });
+    await db.assetQuote.createMany({ data: [{ ticker: 'CRYPTO:BTC', date: day('2026-12-05'), close: 480000, source: 'brapi' }] });
     brapi.fetchCryptoQuotes.mockResolvedValue({ quotes: [], warnings: ['brapi answered HTTP 403 for BTC: quote not updated'] });
     const r = await run();
-    expect(stored('BTC-BRL', '2026-12-05')).toEqual({ close: '480000', source: 'brapi' });
-    expect([...quoteTable.keys()].filter((k) => k.startsWith('BTC-BRL'))).toEqual(['BTC-BRL|2026-12-05']);
+    expect(stored('CRYPTO:BTC', '2026-12-05')).toEqual({ close: '480000', source: 'brapi' });
+    expect([...quoteTable.keys()].filter((k) => k.startsWith('CRYPTO:BTC'))).toEqual(['CRYPTO:BTC|2026-12-05']);
     expect(r.warnings).toContain('brapi answered HTTP 403 for BTC: quote not updated');
   });
 
   it('a close the user typed for the day is not overwritten', async () => {
-    await db.assetQuote.createMany({ data: [{ ticker: 'BTC-BRL', date: day('2026-12-10'), close: 123456, source: 'manual' }] });
+    await db.assetQuote.createMany({ data: [{ ticker: 'CRYPTO:BTC', date: day('2026-12-10'), close: 123456, source: 'manual' }] });
     await run();
-    expect(stored('BTC-BRL', '2026-12-10')).toEqual({ close: '123456', source: 'manual' });
+    expect(stored('CRYPTO:BTC', '2026-12-10')).toEqual({ close: '123456', source: 'manual' });
   });
 
   it('a coin without a fresh quote does not fail the run (a plan without crypto leaves the routine green): the selo shows it', async () => {

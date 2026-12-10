@@ -272,6 +272,7 @@ function buildMovement(kind: PositionKind, input: CreateMovementInput): Movement
   let unitPrice: number | null = null;
   let amountCents: number;
 
+  if (input.type === 'INCOME' && kind === 'CRYPTO') throw new BadRequestError('A crypto position pays no income');
   if (input.type === 'INCOME' || kind === 'FIXED_INCOME') {
     if (input.quantity !== undefined || input.unitPrice !== undefined) {
       throw new BadRequestError(

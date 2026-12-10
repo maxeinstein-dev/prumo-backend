@@ -62,7 +62,7 @@ describe.skipIf(!adminUrl)('crypto positions (P43 L2), on a real database', () =
   });
 
   const quote = (coin: string, date: string, close: number, source = 'brapi') =>
-    prisma.assetQuote.create({ data: { ticker: `${coin}-BRL`, date: new Date(`${date}T00:00:00Z`), close, source } });
+    prisma.assetQuote.create({ data: { ticker: `CRYPTO:${coin}`, date: new Date(`${date}T00:00:00Z`), close, source } });
   const btc = async (asOf = '2026-12-10') => {
     const { positions } = (await service.listPositions(await service.loadAccount(accountId), { asOf })) as { positions: Array<Record<string, any>> };
     return positions.find((p) => p.id === btcId)!;
@@ -77,6 +77,12 @@ describe.skipIf(!adminUrl)('crypto positions (P43 L2), on a real database', () =
     const account = await service.loadAccount(accountId);
     await expect(service.createPosition(account, { kind: 'CRYPTO', ticker: 'B.TC', name: 'Moeda' })).rejects.toThrow(/code of the coin/);
     await expect(service.createPosition(account, { kind: 'CRYPTO', assetClass: 'STOCK', ticker: 'ETH', name: 'Ether' })).rejects.toThrow(/asset class/i);
+  });
+
+  it('a coin pays no income: an INCOME movement on a crypto position is refused', async () => {
+    const created = (await service.createPosition(await service.loadAccount(accountId), { kind: 'CRYPTO', ticker: 'SOL', name: 'Solana' })) as { id: string };
+    await expect(service.createMovement(await service.loadPosition(created.id), { type: 'INCOME', date: '2026-12-01', amount: 10 })).rejects.toThrow(/no income/i);
+    await prisma.investmentPosition.delete({ where: { id: created.id } });
   });
 
   it('registers 0.00012345 BTC, stores it whole, and values it at R$ 61,73 with a quote of R$ 500.000', async () => {

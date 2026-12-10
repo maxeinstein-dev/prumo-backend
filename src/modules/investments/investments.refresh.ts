@@ -68,7 +68,7 @@ export async function runInvestmentRefresh(deps: { brapi: BrapiClient; bcb: BcbC
   // ---- quotes
   let quotesSaved = 0;
   const tickers = [...new Set(positions.filter((p) => p.kind === 'STOCK_EXCHANGE' && p.ticker).map((p) => p.ticker!))];
-  // P43 L2: the coins of the crypto positions, quoted in reais and stored under "<COIN>-BRL". They are not in `tickers`
+  // P43 L2: the coins of the crypto positions, quoted in reais and stored under "CRYPTO:<COIN>". They are not in `tickers`
   // below: a coin without a fresh quote (a plan without crypto) is shown on the screen, it does not fail the run.
   const coins = [...new Set(positions.filter((p) => p.kind === 'CRYPTO' && p.ticker).map((p) => p.ticker!))];
   const fetchedAll: Array<{ ticker: string; date: string; close: number }> = [];

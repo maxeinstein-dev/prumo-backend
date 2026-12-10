@@ -39,6 +39,8 @@ const MICRO = 1_000_000;
 const QTY = 100_000_000;
 /** units of quantity x micro-reais / this = cents (1e8 x 1e6 / 100) */
 const QTY_PRICE_PER_CENT = 1_000_000_000_000n;
+/** The most units one position may hold: x 1e8 is the largest total that stays an exact integer (below 2^53). */
+export const MAX_POSITION_QUANTITY = 90_000_000;
 export const toQtyUnits = (q: number): number => Math.round(q * QTY);
 const fromQtyUnits = (u: number): number => u / QTY;
 
@@ -103,6 +105,9 @@ export function computePosition(kind: PositionKind, movements: CalcMovement[]): 
       qtyUnits = left;
     } else {
       qtyUnits += q;
+      if (qtyUnits > MAX_POSITION_QUANTITY * QTY) {
+        throw new BadRequestError(`A position cannot hold more than ${MAX_POSITION_QUANTITY.toLocaleString('en-US')} units (on ${m.date})`);
+      }
       cost += m.amountCents;
     }
   }

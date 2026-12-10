@@ -4,6 +4,7 @@ import { assertAssetClassFitsKind, effectiveAssetClass } from './investments.ass
 import { computePosition, deriveAmounts, type CalcMovement } from './investments.calc.js';
 import { createMovementSchema, createPositionSchema, manualQuoteSchema } from './investments.schema.js';
 import { quoteKeyOf } from './crypto.js';
+import { registerContributionSchema } from './investments.schema.js';
 import { valueStockPosition } from './investments.value.js';
 
 // P43 L2: the crypto way of valuing (kind CRYPTO), with a quantity of up to 8 decimals. Invented data only.
@@ -69,7 +70,7 @@ describe('crypto: the value of the position', () => {
   });
 
   it('the quote of a coin is stored under its own key, apart from the tickers of the exchange', () => {
-    expect(quoteKeyOf({ kind: 'CRYPTO', ticker: 'BTC' })).toBe('BTC-BRL');
+    expect(quoteKeyOf({ kind: 'CRYPTO', ticker: 'BTC' })).toBe('CRYPTO:BTC');
     expect(quoteKeyOf({ kind: 'STOCK_EXCHANGE', ticker: 'BTC' })).toBe('BTC');
     expect(quoteKeyOf({ kind: 'FIXED_INCOME', ticker: null })).toBeNull();
     expect(quoteKeyOf({ kind: 'CRYPTO', ticker: null })).toBeNull();
@@ -77,5 +78,31 @@ describe('crypto: the value of the position', () => {
 
   it('the manual quote of a coin takes the same decimals as the others', () => {
     expect(manualQuoteSchema.parse({ date: '2026-12-09', close: 498765.4321 }).close).toBe(498765.4321);
+  });
+});
+
+describe('crypto: the quote key never meets a ticker of the exchange', () => {
+  it('a ticker "BTC-BRL" of the exchange and the coin BTC have different keys, and the key is not a valid ticker', () => {
+    expect(quoteKeyOf({ kind: 'STOCK_EXCHANGE', ticker: 'BTC-BRL' })).toBe('BTC-BRL');
+    expect(quoteKeyOf({ kind: 'CRYPTO', ticker: 'BTC' })).not.toBe(quoteKeyOf({ kind: 'STOCK_EXCHANGE', ticker: 'BTC-BRL' }));
+    expect(createPositionSchema.safeParse({ kind: 'STOCK_EXCHANGE', ticker: quoteKeyOf({ kind: 'CRYPTO', ticker: 'BTC' }), name: 'x' }).success).toBe(false);
+  });
+
+  it('the key of the longest coin code fits the 20 characters of the column', () => {
+    expect(quoteKeyOf({ kind: 'CRYPTO', ticker: 'ABCDEFGHIJ' })!.length).toBeLessThanOrEqual(20);
+  });
+});
+
+describe('crypto: the limit of the whole position', () => {
+  it('a position that would hold more than 90 million units is refused with a clear message, not only a big movement', () => {
+    expect(() => computePosition('CRYPTO', [mv('BUY', '2026-12-01', 50_000_000, 1, 1), mv('BUY', '2026-12-02', 50_000_000, 1, 2)])).toThrow(/cannot hold more than/i);
+    expect(computePosition('CRYPTO', [mv('BUY', '2026-12-01', 50_000_000, 1, 1), mv('BUY', '2026-12-02', 30_000_000, 1, 2)]).quantity).toBe(80_000_000);
+  });
+
+  it('"Registrar compras" takes the same limit per purchase', () => {
+    const base = { date: '2026-12-01', amountCents: 100, split: [], };
+    const purchase = (quantity: number) => ({ ...base, purchases: [{ positionId: '00000000-0000-4000-8000-000000000010', quantity, amountCents: 100 }] });
+    expect(registerContributionSchema.safeParse(purchase(89_999_999)).success).toBe(true);
+    expect(registerContributionSchema.safeParse(purchase(90_000_000)).success).toBe(false);
   });
 });

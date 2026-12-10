@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { MAX_POSITION_QUANTITY } from './investments.calc.js';
 import { ASSET_CLASSES } from './investments.asset-class.js';
 import { EVOLUTION_PERIODS } from './portfolio-evolution.js';
 import { INCOME_PERIODS } from './portfolio-income.js';
@@ -35,7 +36,7 @@ export const money = numeric('Expected a number')
 
 export const quantity = numeric('Expected a number')
   .refine((n) => n > 0, 'Must be greater than zero')
-  .refine((n) => n < 9e7, 'Out of range') // x 1e8 units stays an exact integer
+  .refine((n) => n < MAX_POSITION_QUANTITY, 'Out of range') // x 1e8 units stays an exact integer
   .refine((n) => decimalPlaces(n, 8), 'At most eight decimal places');
 
 const unitPrice = numeric('Expected a number')
@@ -236,7 +237,7 @@ export const registerContributionSchema = z
     amountCents: cents,
     split: z.array(z.object({ assetClass: plannableClass, amountCents: z.number().int().min(0).lt(1e11) }).strict()).max(4),
     purchases: z
-      .array(z.object({ positionId: z.string().uuid(), quantity: z.number().int().positive().lt(1e9).nullable(), amountCents: cents }).strict())
+      .array(z.object({ positionId: z.string().uuid(), quantity: z.number().int().positive().lt(MAX_POSITION_QUANTITY).nullable(), amountCents: cents }).strict())
       .max(100),
   })
   .strict();

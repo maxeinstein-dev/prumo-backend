@@ -82,6 +82,12 @@ function retryAfterMs(response: Response, fallback: number): number {
   return Number.isFinite(value) && value > 0 ? Math.min(value * 1000, MAX_RETRY_AFTER_MS) : fallback;
 }
 
+/** The Sao Paulo day of a crypto quote: a late evening in Brasilia is already the next day in UTC. */
+function saoPauloDayOfTime(value: unknown): string | null {
+  const ms = typeof value === 'number' && Number.isFinite(value) ? value * 1000 : typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(ms) ? saoPauloToday(new Date(ms)) : null;
+}
+
 function dayOfTime(value: unknown): string | null {
   if (typeof value === 'number' && Number.isFinite(value)) return new Date(value * 1000).toISOString().slice(0, 10);
   if (typeof value === 'string') {
@@ -155,7 +161,7 @@ export function createBrapiClient(options: BrapiOptions): BrapiClient {
       if (!item) return { warning: `No quote returned for ${coin}` };
       const price = item.regularMarketPrice;
       if (typeof price !== 'number' || !Number.isFinite(price) || price <= 0) return { warning: `No usable price for ${coin}` };
-      return { quote: { ticker: coin, date: dayOfTime(item.regularMarketTime) ?? today(), close: price } };
+      return { quote: { ticker: coin, date: saoPauloDayOfTime(item.regularMarketTime) ?? today(), close: price } };
     } catch {
       return { warning: `brapi unavailable (${controller.signal.aborted ? 'timeout' : 'network error'}) for ${coin}: quote not updated` };
     } finally {

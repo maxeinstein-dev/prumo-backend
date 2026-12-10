@@ -52,6 +52,14 @@ describe('brapi client: crypto quotes in reais (P43 L2)', () => {
     expect(r.warnings).toHaveLength(1);
   });
 
+  it('the day of a coin quote is the day in Sao Paulo: 23:00 in Brasilia of the 9th is already the 10th in UTC', async () => {
+    const fetchFn = byCoin({ BTC: () => coin('BTC', 500000, '2026-12-10T02:00:00.000Z') });
+    const r = await createBrapiClient({ token: TOKEN, fetch: asFetch(fetchFn) }).fetchCryptoQuotes(['BTC']);
+    expect(r.quotes[0]!.date).toBe('2026-12-09');
+    const unix = byCoin({ BTC: () => coin('BTC', 500000, Date.parse('2026-12-10T02:00:00Z') / 1000) });
+    expect((await createBrapiClient({ token: TOKEN, fetch: asFetch(unix) }).fetchCryptoQuotes(['BTC'])).quotes[0]!.date).toBe('2026-12-09');
+  });
+
   it('a network failure is a warning, never a throw', async () => {
     const r = await createBrapiClient({ token: TOKEN, fetch: asFetch(vi.fn(async () => { throw new Error('boom'); })) }).fetchCryptoQuotes(['BTC']);
     expect(r.quotes).toEqual([]);
