@@ -84,6 +84,21 @@ export interface CardOfxProposal {
    * Null for every other proposal.
    */
   difference: number | null;
+  /**
+   * create of one partial credit ("Estorno de ..." smaller than its purchase): the purchase it comes from when there is
+   * exactly one clear candidate (a larger purchase of the same store in the file, or a row on the card); null otherwise. The
+   * confirm records the credit in that purchase's category with a note, instead of as a loose credit.
+   */
+  origin: null | {
+    source: 'file' | 'card';
+    description: string;
+    amount: number;
+    /** YYYY-MM-DD */
+    date: string;
+    transactionId: string | null;
+    ref: string | null;
+    categoryName: string | null;
+  };
 }
 
 export type CardOfxSheetOnly = CardOfxTransactionRef;

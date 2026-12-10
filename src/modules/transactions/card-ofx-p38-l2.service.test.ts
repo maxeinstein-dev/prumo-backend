@@ -344,3 +344,53 @@ describe('card OFX import (P38 L2): the warning about a line the statement chang
     expect(text).toContain('70,00');
   });
 });
+
+describe('card OFX import (P38 L2): a partial credit ties to its purchase', () => {
+  let card: ResolvedCardAccount;
+
+  beforeEach(() => {
+    card = seedCard();
+  });
+
+  it('shows the origin in the preview and records the credit in the purchase\'s category, noting where it came from', async () => {
+    // The card already holds the purchase (typed by hand, with a category); the credit is the only new line.
+    seedTransaction({ householdId: HH, accountId: CARD, type: 'EXPENSE', amount: 149.9, date: '2026-09-03', description: 'Loja Mu', categoryName: 'ONLINE_SHOPPING' });
+    const buffer = ofx([{ fitid: 'mu-c', date: '20260910', amount: '30.00', memo: 'Estorno de "Loja Mu" (Loja Mu)' }]);
+
+    const preview = await buildCardOfxPreview({ account: card, buffer });
+
+    const credit = preview.proposals[0]!;
+    expect(credit).toMatchObject({ kind: 'create', origin: { source: 'card', description: 'Loja Mu', amount: 149.9, categoryName: 'ONLINE_SHOPPING' } });
+
+    await confirmCardOfxImport({ request: confirmRequest(preview), account: card });
+
+    const created = store.transactions.find((t) => t.sourceRef?.startsWith('ofx:'))!;
+    expect(created).toMatchObject({ type: 'INCOME', amount: 30, isRefund: true, categoryName: 'ONLINE_SHOPPING' });
+    expect(created.notes).toContain('Loja Mu');
+  });
+
+  it('leaves the credit loose (no origin, no note) when no purchase is a clear candidate', async () => {
+    const preview = await buildCardOfxPreview({ account: card, buffer: ofx([{ fitid: 'mu-c', date: '20260910', amount: '30.00', memo: 'Estorno de "Loja Mu"' }]) });
+
+    expect(preview.proposals[0]).toMatchObject({ kind: 'create', origin: null });
+    await confirmCardOfxImport({ request: confirmRequest(preview), account: card });
+    expect(store.transactions.find((t) => t.sourceRef?.startsWith('ofx:'))!.notes).toBeNull();
+  });
+
+  it('uses the category of the purchase line of the same file when that is where the origin is', async () => {
+    const preview = await buildCardOfxPreview({
+      account: card,
+      buffer: ofx([
+        { fitid: 'mu', date: '20260903', amount: '-149.90', memo: 'Loja Mu' },
+        { fitid: 'mu-c', date: '20260910', amount: '30.00', memo: 'Estorno de "Loja Mu"' },
+      ]),
+    });
+    const purchase = preview.categoryMap.find((e) => e.type === 'EXPENSE')!;
+    const request = confirmRequest(preview, { categoryMap: [{ key: purchase.key, type: 'EXPENSE', target: { kind: 'system', categoryName: 'ONLINE_SHOPPING' } }] });
+
+    await confirmCardOfxImport({ request, account: card });
+
+    const credit = store.transactions.find((t) => t.type === 'INCOME' && t.sourceRef?.startsWith('ofx:'))!;
+    expect(credit).toMatchObject({ isRefund: true, categoryName: 'ONLINE_SHOPPING' });
+  });
+});

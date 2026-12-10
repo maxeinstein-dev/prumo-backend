@@ -64,6 +64,7 @@ import {
   parseGroupId,
   reconcileCardOfx,
   toCents,
+  REFUND_LOOKBACK_DAYS,
   type ReconcileProposal,
   type RecurrenceOccurrence,
   type ReconcileResult,
@@ -464,6 +465,24 @@ async function loadCardContext(
     }),
   );
 
+  // Purchases already on the card before the file's lines: where a partial credit ("Estorno de ...") may come from.
+  const hasRefund = lines.some((l) => l.kind === 'refund' && !l.installment);
+  const refundOriginRows = hasRefund
+    ? storedRows(
+        await prisma.transaction.findMany({
+          where: {
+            householdId,
+            accountId: card.id,
+            type: 'EXPENSE',
+            ...withoutPaymentMarkerWhere(),
+            date: { gte: shiftUtcDay(legacyStart, -REFUND_LOOKBACK_DAYS), lte: legacyEnd },
+          },
+          select: CARD_ROW_SELECT,
+          take: MAX_HISTORY_ROWS,
+        }),
+      )
+    : [];
+
   // Transactions confirmed from bank notifications (`notif:<dedupKey>`) on this card, dated within the notification
   // window of the lines (see NOTIF_DAYS_*): the line is dated from 1 day before to 5 days after the notification.
   const notifRows = storedRows(
@@ -632,6 +651,7 @@ async function loadCardContext(
       ledgerBalance: ledgerBalance ?? null,
       historyBefore,
       neighbourRows,
+      refundOriginRows,
       vanished,
       neighbourStatementMonths: new Set(
         neighbourRows
@@ -881,6 +901,7 @@ function toProposalDto(p: ReconcileProposal): CardOfxProposal {
     result: p.result,
     futureInstallments: p.futureNumbers.length,
     difference: p.differenceCents === null ? null : p.differenceCents / 100,
+    origin: p.origin,
   };
 }
 
@@ -1629,6 +1650,8 @@ interface CreateContext {
   categories: LineCategories;
   lineByRef: ReadonlyMap<string, CardOfxStatementLine>;
   lineOrder: ReadonlyMap<string, number>;
+  /** Partial credit ref -> the purchase it comes from (create proposals of a refund with one clear candidate). */
+  originOf: ReadonlyMap<string, NonNullable<ReconcileProposal['origin']>>;
 }
 
 /**
@@ -1642,6 +1665,10 @@ async function createLines(ctx: CreateContext, refs: string[], fixedCategory?: s
   for (const ref of ordered) {
     const line = ctx.lineByRef.get(ref)!;
     const installment = line.kind === 'purchase' ? line.installment : null;
+    // A partial credit ties to its purchase: its category (the credit offsets that spending) and a note saying where it came from.
+    const origin = fixedCategory === undefined ? ctx.originOf.get(ref) : undefined;
+    const originLine = origin?.ref ? ctx.lineByRef.get(origin.ref) : undefined;
+    const originCategory = origin ? (origin.categoryName ?? (originLine ? ctx.categories.categoryNameFor(originLine) : null)) : null;
     let transactionId: string;
     try {
       const transaction = await createTransaction(
@@ -1649,9 +1676,10 @@ async function createLines(ctx: CreateContext, refs: string[], fixedCategory?: s
           householdId: ctx.householdId,
           accountId: ctx.card.id,
           type: line.type === 'INCOME' ? TransactionType.INCOME : TransactionType.EXPENSE,
-          categoryName: fixedCategory ?? ctx.categories.categoryNameFor(line),
+          categoryName: fixedCategory ?? originCategory ?? ctx.categories.categoryNameFor(line),
           amount: line.amount,
           description: line.memo.slice(0, MAX_DESCRIPTION),
+          ...(origin ? { notes: clampText(`Crédito parcial de ${origin.description} (${formatBRL(origin.amount)} em ${formatDay(origin.date)})`, MAX_NOTES) } : {}),
           date: parseLocalDateString(line.date),
           paid: true,
           isSplit: false,
@@ -1952,7 +1980,14 @@ export async function confirmCardOfxImport(params: ConfirmCardOfxParams): Promis
   const importedLines = toApply
     .filter((p) => p.kind === 'create' || p.kind === 'reversal')
     .flatMap((p) => p.refs.map((ref) => lineByRef.get(ref)!));
-  const categories = await resolveLineCategories(householdId, request.categoryMap, importedLines);
+  // A partial credit takes the category of the purchase it comes from: when that is a line of this file, its category is resolved too.
+  const originLines = toApply
+    .filter((p) => p.kind === 'create' && p.origin?.source === 'file')
+    .map((p) => lineByRef.get(p.origin!.ref!)!)
+    .filter((l) => l !== undefined && !importedLines.includes(l));
+  const categories = await resolveLineCategories(householdId, request.categoryMap, [...importedLines, ...originLines]);
+  const originOf = new Map<string, NonNullable<ReconcileProposal['origin']>>();
+  for (const p of toApply) if (p.kind === 'create' && p.origin && p.refs.length === 1) originOf.set(p.refs[0]!, p.origin);
   const createContext: CreateContext = {
     householdId,
     card: account,
@@ -1961,6 +1996,7 @@ export async function confirmCardOfxImport(params: ConfirmCardOfxParams): Promis
     categories,
     lineByRef,
     lineOrder: new Map(lines.map((l, i) => [l.ref, i])),
+    originOf,
   };
 
   let enriched = 0;

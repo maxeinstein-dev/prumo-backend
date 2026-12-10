@@ -179,9 +179,31 @@ export interface ReconcileInput {
    * is held back (`changed-in-statement`) instead of becoming a second copy.
    */
   vanished?: Array<{ row: StoredCardRow; fitids: string[] }>;
+  /**
+   * Card expenses of the months before the file's lines (up to REFUND_LOOKBACK_DAYS), the candidates of the purchase a partial
+   * credit comes from besides the sheet rows, the legacy rows and the lines of the file. Optional.
+   */
+  refundOriginRows?: StoredCardRow[];
 }
 
 export type PaymentBasis = 'ledger' | 'reference' | 'dominant' | 'ambiguous' | 'single';
+
+/** The purchase a partial credit comes from (a `create` proposal of one refund line with one clear candidate). */
+export interface RefundOrigin {
+  /** 'file': a purchase line of the same file; 'card': a row already on the card (month sheet or typed by hand). */
+  source: 'file' | 'card';
+  description: string;
+  /** Reais. */
+  amount: number;
+  /** YYYY-MM-DD */
+  date: string;
+  /** source 'card': the row's id. */
+  transactionId: string | null;
+  /** source 'file': the line's ref. */
+  ref: string | null;
+  /** source 'card': the row's category when it has one. */
+  categoryName: string | null;
+}
 
 export interface ReconcileProposal {
   /** Why a proposal is not selected by default (machine code), or null. */
@@ -212,6 +234,8 @@ export interface ReconcileProposal {
    * charged less). Null for every other proposal.
    */
   differenceCents: number | null;
+  /** create of a partial credit: the purchase it comes from when there is one clear candidate; null otherwise. */
+  origin: RefundOrigin | null;
 }
 
 export interface ReconciledLine {
@@ -540,7 +564,7 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
     kind: ProposalKind,
     states: LineState[],
     target: RowState | null,
-    extra: Partial<Pick<ReconcileProposal, 'defaultSelected' | 'ambiguous' | 'result' | 'futureNumbers' | 'futureBaseRef' | 'tieBroken' | 'reason' | 'counterpart' | 'differenceCents'>> & {
+    extra: Partial<Pick<ReconcileProposal, 'defaultSelected' | 'ambiguous' | 'result' | 'futureNumbers' | 'futureBaseRef' | 'tieBroken' | 'reason' | 'counterpart' | 'differenceCents' | 'origin'>> & {
       absorbed?: RowState[];
     } = {},
   ): void => {
@@ -569,6 +593,7 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
       reason: extra.reason ?? null,
       counterpart: extra.counterpart ?? null,
       differenceCents: extra.differenceCents ?? null,
+      origin: extra.origin ?? null,
     });
   };
 
@@ -1216,7 +1241,9 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
         reason = 'changed-in-statement';
         heldCounterpart = changed.row;
       }
+      const refundOrigin = part.length === 1 && part[0]!.line.kind === 'refund' ? findRefundOrigin(part[0]!, lines, [...new Map([...input.sheetRows, ...input.legacy, ...(input.refundOriginRows ?? [])].map((r) => [r.id, r] as const)).values()]) : null;
       propose('create', part, null, {
+        origin: refundOrigin,
         defaultSelected: selected,
         reason,
         counterpart: heldCounterpart,
@@ -1285,6 +1312,39 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
     monthHasSheet,
     mergeBudgetExhausted,
   };
+}
+
+/** How far back before the file's first line a card purchase can be the origin of a partial credit. */
+export const REFUND_LOOKBACK_DAYS = 120;
+
+const REFUND_NOISE = new Set(['estorno', 'credito', 'devolucao', 'reembolso']);
+
+/** The refund's name and the purchase's name are the same store: all of the purchase's words are in the refund's memo, or the other way round. */
+function namesTheSameStore(refundWords: ReadonlySet<string>, originWords: ReadonlySet<string>): boolean {
+  if (originWords.size === 0) return false;
+  if ([...originWords].every((w) => refundWords.has(w))) return true;
+  const rest = [...refundWords].filter((w) => !REFUND_NOISE.has(w));
+  return rest.length > 0 && rest.every((w) => originWords.has(w));
+}
+
+/**
+ * The purchase a partial credit comes from: a larger purchase of the same store, in the same file (not after the credit) or
+ * on the card (month sheet or typed by hand). Exactly one candidate, else null (the credit stays loose, as before).
+ */
+function findRefundOrigin(refund: LineState, lines: LineState[], rows: StoredCardRow[]): RefundOrigin | null {
+  const refundWords = wordsOf(refund.line.memo);
+  const candidates: RefundOrigin[] = [];
+  for (const state of lines) {
+    if (state === refund || state.line.kind !== 'purchase' || state.cents <= refund.cents || state.line.date > refund.line.date) continue;
+    if (!namesTheSameStore(refundWords, wordsOf(state.line.merchant))) continue;
+    candidates.push({ source: 'file', description: state.line.merchant, amount: state.line.amount, date: state.line.date, transactionId: null, ref: state.line.ref, categoryName: null });
+  }
+  for (const row of rows) {
+    if (row.type !== 'EXPENSE' || toCents(row.amount) <= refund.cents) continue;
+    if (!namesTheSameStore(refundWords, wordsOf(row.description))) continue;
+    candidates.push({ source: 'card', description: row.description, amount: row.amount, date: row.date, transactionId: row.id, ref: null, categoryName: row.categoryName ?? null });
+  }
+  return candidates.length === 1 ? candidates[0]! : null;
 }
 
 /** A row and a line could be the same purchase: same type, amount equal or within max(R$ 5, 10% of the row). */
