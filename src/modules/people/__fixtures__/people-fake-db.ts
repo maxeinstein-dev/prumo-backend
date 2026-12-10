@@ -272,6 +272,8 @@ export const fakePrisma = {
     }
     throw new Error(`Unexpected raw query: ${sql}`);
   }),
+  /** The advisory lock of "this is me" (no real locking). */
+  $executeRaw: vi.fn(async () => 0),
   $transaction: vi.fn(async (callback: (tx: unknown) => Promise<unknown>) => {
     const saved = snapshot();
     try {

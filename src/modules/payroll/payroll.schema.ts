@@ -52,8 +52,14 @@ const employmentFields = {
 
 export const createEmploymentSchema = z.object({
   householdId: uuid,
-  /** Owner: a person of the household (required from this release on). */
-  personId: employmentFields.personId,
+  /** Owner: a person of the household. Left out, the owner is the person marked "this is me" (made on the spot when there is none). */
+  personId: employmentFields.personId.optional(),
+  /** Current gross salary, entered as the first salary entry from the admission date. */
+  grossSalary: positiveMoney.optional(),
+  /** Creates the income recurrence of the net salary (needs accountId and grossSalary); excludes recurringTransactionId. */
+  createSalaryRecurrence: z.boolean().default(false),
+  /** Create the recurrence even when a similar one exists (the answer to the 409 SIMILAR_SALARY_RECURRENCE). */
+  ignoreSimilarRecurrence: z.boolean().default(false),
   /** Holiday calendar. Without a uf only weekends are days off; the city needs a uf. */
   uf: employmentFields.uf.optional(),
   city: employmentFields.city.optional(),
@@ -96,6 +102,9 @@ export const updateEmploymentSchema = z
     uf: employmentFields.uf.optional(),
     city: employmentFields.city.optional(),
     optionalHolidaysOff: employmentFields.optionalHolidaysOff.optional(),
+    /** Creates the salary recurrence of an employment that has none (needs the account and a salary entry). */
+    createSalaryRecurrence: z.boolean().optional(),
+    ignoreSimilarRecurrence: z.boolean().optional(),
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined), { message: 'Nothing to update' });
 export type UpdateEmploymentInput = z.infer<typeof updateEmploymentSchema>;

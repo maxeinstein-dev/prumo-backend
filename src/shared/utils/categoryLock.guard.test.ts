@@ -17,6 +17,7 @@ const EXCEPTIONS: Record<string, string> = {
   'modules/transactions/transactions.service.ts::createDeallocation': 'writes the fixed system name ALLOCATION',
   'modules/categories/categories.essential.service.ts::seedDefaultEssentials': 'writes the fixed system names of the defaults, never a custom id',
   'modules/categories/categories.essential.service.ts::markIfStartsEssential': 'runs in the transaction that creates the category: nobody holds its id yet, so no merge or delete can race it',
+  'modules/payroll/payroll.salary-recurrence.ts::createSalaryRecurrence': 'writes the fixed system name SALARY, never a custom id',
   'modules/transactions/transactions.service.ts::updateTransactionOnce': 'locks through its caller block `if (input.categoryName) await lockCustomCategory` inside the same $transaction (checked by the test below)',
 };
 

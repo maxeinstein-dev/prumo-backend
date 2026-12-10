@@ -7,6 +7,8 @@
 import { prisma } from '../../shared/db/prisma.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/app-error.js';
 import { conflictOnUnique } from '../people/people.common.js';
+import { ensureSelfPerson } from '../people/people.service.js';
+import { DEFAULT_LOCALE, type AppLocale } from '../../shared/i18n/locale.js';
 import { fromCents, toCents } from '../people/money.js';
 import { dayString } from '../recurring-transactions/recurring-dates.js';
 import { isIncomeCategory } from '../recurring-transactions/recurring-forecast.js';
@@ -22,6 +24,7 @@ import type {
   VacationInput,
   VacationUpdateInput,
 } from './payroll.schema.js';
+import { createSalaryRecurrence, syncSalaryRecurrence, syncSalaryRecurrenceOf } from './payroll.salary-recurrence.js';
 import { recurrenceOffsetOf } from '../recurring-transactions/recurring-linked-benefit.js';
 
 export const todayString = (now: Date = new Date()): string => dayString(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())));
@@ -206,47 +209,68 @@ export async function getEmployment(householdId: string, id: string) {
   return serializeEmployment(row);
 }
 
-export async function createEmployment(input: CreateEmploymentInput) {
+/** Who asks and in which language: the owner of the job is made after the user, the recurrence is named in that language. */
+export interface PayrollContext {
+  userId?: string;
+  locale?: AppLocale;
+}
+
+export async function createEmployment(input: CreateEmploymentInput, ctx: PayrollContext = {}) {
   checkShape({
     admissionDate: input.admissionDate,
     endDate: input.endDate ?? null,
     first: [input.thirteenthFirstMonth, input.thirteenthFirstDay],
     second: [input.thirteenthSecondMonth, input.thirteenthSecondDay],
   });
-  await requirePerson(input.householdId, input.personId);
+  if (input.createSalaryRecurrence) {
+    if (input.recurringTransactionId) throw new BadRequestError('Either create the salary recurrence or link an existing one, not both');
+    if (!input.accountId) throw new BadRequestError('Inform the account that receives the salary to create its recurrence');
+    if (!input.grossSalary) throw new BadRequestError('Inform the gross salary to create the salary recurrence');
+  }
+  if (input.personId) await requirePerson(input.householdId, input.personId);
   const calendar = normalizeCalendar(input.uf, input.city);
   await validateLinks(input.householdId, input.accountId, input.recurringTransactionId);
+  const today = todayString();
   const row = await conflictOnUnique('That recurrence already feeds another employment', 'The account or recurrence was removed meanwhile', () =>
-    prisma.employment.create({
-      data: {
-        householdId: input.householdId,
-        personId: input.personId,
-        holidayUf: calendar.uf,
-        holidayCity: calendar.city,
-        optionalHolidaysOff: input.optionalHolidaysOff,
-        regime: input.regime,
-        employer: input.employer,
-        admissionDate: date(input.admissionDate),
-        endDate: input.endDate ? date(input.endDate) : null,
-        dependents: input.dependents,
-        payDay: input.payDay,
-        accountId: input.accountId ?? null,
-        recurringTransactionId: input.recurringTransactionId ?? null,
-        bracketMethod: input.bracketMethod,
-        rounding: input.rounding,
-        thirteenthFirstMonth: input.thirteenthFirstMonth,
-        thirteenthFirstDay: input.thirteenthFirstDay,
-        thirteenthSecondMonth: input.thirteenthSecondMonth,
-        thirteenthSecondDay: input.thirteenthSecondDay,
-        isActive: input.isActive,
-      },
-      ...full,
+    prisma.$transaction(async (tx) => {
+      // One transaction: the owner made on the spot, the job, its first salary and the recurrence stand or fall together
+      const personId = input.personId ?? (await ensureSelfPerson(tx, input.householdId, ctx.userId, ctx.locale));
+      const created = await tx.employment.create({
+        data: {
+          householdId: input.householdId,
+          personId,
+          holidayUf: calendar.uf,
+          holidayCity: calendar.city,
+          optionalHolidaysOff: input.optionalHolidaysOff,
+          regime: input.regime,
+          employer: input.employer,
+          admissionDate: date(input.admissionDate),
+          endDate: input.endDate ? date(input.endDate) : null,
+          dependents: input.dependents,
+          payDay: input.payDay,
+          accountId: input.accountId ?? null,
+          recurringTransactionId: input.recurringTransactionId ?? null,
+          bracketMethod: input.bracketMethod,
+          rounding: input.rounding,
+          thirteenthFirstMonth: input.thirteenthFirstMonth,
+          thirteenthFirstDay: input.thirteenthFirstDay,
+          thirteenthSecondMonth: input.thirteenthSecondMonth,
+          thirteenthSecondDay: input.thirteenthSecondDay,
+          isActive: input.isActive,
+          ...(input.grossSalary !== undefined && { salaries: { create: { amount: c(input.grossSalary), startDate: date(input.admissionDate) } } }),
+        },
+        ...full,
+      });
+      // A recurrence linked here keeps its own amount; from the next change of the salary on it follows the net (see the module)
+      if (!input.createSalaryRecurrence) return created;
+      await createSalaryRecurrence(tx, created, { accountId: input.accountId ?? null, today, locale: ctx.locale ?? DEFAULT_LOCALE, ignoreSimilar: input.ignoreSimilarRecurrence });
+      return tx.employment.findUniqueOrThrow({ where: { id: created.id }, ...full });
     }),
   );
   return serializeEmployment(row);
 }
 
-export async function updateEmployment(householdId: string, id: string, input: UpdateEmploymentInput) {
+export async function updateEmployment(householdId: string, id: string, input: UpdateEmploymentInput, ctx: PayrollContext = {}) {
   const current = await prisma.employment.findFirst({ where: { id, householdId } });
   if (!current) throw new NotFoundError('Employment');
   const admissionDate = input.admissionDate ?? dayString(current.admissionDate);
@@ -263,29 +287,60 @@ export async function updateEmployment(householdId: string, id: string, input: U
       ? normalizeCalendar(input.uf !== undefined ? input.uf : current.holidayUf, input.city !== undefined ? input.city : current.holidayCity)
       : null;
   await validateLinks(householdId, input.accountId, input.recurringTransactionId);
+  const creating = input.createSalaryRecurrence === true;
+  const receivingAccount = input.accountId !== undefined ? input.accountId : current.accountId;
+  if (creating) {
+    if (current.recurringTransactionId || input.recurringTransactionId) throw new ConflictError('The employment already has a salary recurrence');
+    if (!receivingAccount) throw new BadRequestError('Inform the account that receives the salary to create its recurrence');
+  }
+  const today = todayString();
   const row = await conflictOnUnique('That recurrence already feeds another employment', 'The account or recurrence was removed meanwhile', () =>
-    prisma.employment.update({
-      where: { id },
-      data: {
-        ...(input.personId !== undefined && { personId: input.personId }),
-        ...(calendar && { holidayUf: calendar.uf, holidayCity: calendar.city }),
-        ...(input.optionalHolidaysOff !== undefined && { optionalHolidaysOff: input.optionalHolidaysOff }),
-        ...(input.employer !== undefined && { employer: input.employer }),
-        ...(input.admissionDate !== undefined && { admissionDate: date(input.admissionDate) }),
-        ...(input.endDate !== undefined && { endDate: input.endDate ? date(input.endDate) : null }),
-        ...(input.dependents !== undefined && { dependents: input.dependents }),
-        ...(input.payDay !== undefined && { payDay: input.payDay }),
-        ...(input.accountId !== undefined && { accountId: input.accountId }),
-        ...(input.recurringTransactionId !== undefined && { recurringTransactionId: input.recurringTransactionId }),
-        ...(input.bracketMethod !== undefined && { bracketMethod: input.bracketMethod }),
-        ...(input.rounding !== undefined && { rounding: input.rounding }),
-        ...(input.thirteenthFirstMonth !== undefined && { thirteenthFirstMonth: input.thirteenthFirstMonth }),
-        ...(input.thirteenthFirstDay !== undefined && { thirteenthFirstDay: input.thirteenthFirstDay }),
-        ...(input.thirteenthSecondMonth !== undefined && { thirteenthSecondMonth: input.thirteenthSecondMonth }),
-        ...(input.thirteenthSecondDay !== undefined && { thirteenthSecondDay: input.thirteenthSecondDay }),
-        ...(input.isActive !== undefined && { isActive: input.isActive }),
-      },
-      ...full,
+    prisma.$transaction(async (tx) => {
+      const updated = await tx.employment.update({
+        where: { id },
+        data: {
+          ...(input.personId !== undefined && { personId: input.personId }),
+          ...(calendar && { holidayUf: calendar.uf, holidayCity: calendar.city }),
+          ...(input.optionalHolidaysOff !== undefined && { optionalHolidaysOff: input.optionalHolidaysOff }),
+          ...(input.employer !== undefined && { employer: input.employer }),
+          ...(input.admissionDate !== undefined && { admissionDate: date(input.admissionDate) }),
+          ...(input.endDate !== undefined && { endDate: input.endDate ? date(input.endDate) : null }),
+          ...(input.dependents !== undefined && { dependents: input.dependents }),
+          ...(input.payDay !== undefined && { payDay: input.payDay }),
+          ...(input.accountId !== undefined && { accountId: input.accountId }),
+          ...(input.recurringTransactionId !== undefined && { recurringTransactionId: input.recurringTransactionId }),
+          // Another recurrence (or none) is not the employment's own
+          ...(input.recurringTransactionId !== undefined && input.recurringTransactionId !== current.recurringTransactionId && { salaryRecurrenceOwned: false }),
+          ...(input.bracketMethod !== undefined && { bracketMethod: input.bracketMethod }),
+          ...(input.rounding !== undefined && { rounding: input.rounding }),
+          ...(input.thirteenthFirstMonth !== undefined && { thirteenthFirstMonth: input.thirteenthFirstMonth }),
+          ...(input.thirteenthFirstDay !== undefined && { thirteenthFirstDay: input.thirteenthFirstDay }),
+          ...(input.thirteenthSecondMonth !== undefined && { thirteenthSecondMonth: input.thirteenthSecondMonth }),
+          ...(input.thirteenthSecondDay !== undefined && { thirteenthSecondDay: input.thirteenthSecondDay }),
+          ...(input.isActive !== undefined && { isActive: input.isActive }),
+        },
+        ...full,
+      });
+      if (creating) {
+        await createSalaryRecurrence(tx, updated, { accountId: receivingAccount ?? null, today, locale: ctx.locale ?? DEFAULT_LOCALE, ignoreSimilar: input.ignoreSimilarRecurrence === true });
+        return tx.employment.findUniqueOrThrow({ where: { id }, ...full });
+      }
+      // A recurrence that was just linked (or unlinked) by hand is left as the user made it; one that was already linked follows the job
+      if (input.recurringTransactionId === undefined || input.recurringTransactionId === current.recurringTransactionId) {
+        const currentEnd = current.endDate ? dayString(current.endDate) : null;
+        await syncSalaryRecurrence(tx, updated, {
+          today,
+          amount:
+            (input.dependents !== undefined && input.dependents !== current.dependents) ||
+            (input.bracketMethod !== undefined && input.bracketMethod !== current.bracketMethod) ||
+            (input.rounding !== undefined && input.rounding !== current.rounding) ||
+            (input.admissionDate !== undefined && input.admissionDate !== dayString(current.admissionDate)),
+          endDateChanged: input.endDate !== undefined && (input.endDate ?? null) !== currentEnd,
+          payDayChanged: input.payDay !== undefined && input.payDay !== current.payDay,
+          activeChanged: input.isActive !== undefined && input.isActive !== current.isActive,
+        });
+      }
+      return updated;
     }),
   );
   return serializeEmployment(row);
@@ -347,7 +402,7 @@ const pick = (v: Record<string, unknown>, map: Record<string, (x: any) => unknow
 const asDate = (x: string) => date(x);
 const same = (x: unknown) => x;
 
-export const salaries = simpleSub(prisma.employmentSalary as unknown as Delegate, {
+const salaryBase = simpleSub(prisma.employmentSalary as unknown as Delegate, {
   label: 'Salary entry',
   order: { startDate: 'asc' },
   conflict: 'There is already a salary starting that day',
@@ -355,6 +410,46 @@ export const salaries = simpleSub(prisma.employmentSalary as unknown as Delegate
   toUpdate: (b) => pick(b, { amount: c, startDate: asDate }),
   out: serializeSalary,
 });
+
+const SALARY_CONFLICT = 'There is already a salary starting that day';
+
+/**
+ * Salary entries: every change also carries the new net salary to the recurrence the employment feeds (same transaction),
+ * so the expected income follows a raise.
+ */
+export const salaries: SubService = {
+  list: salaryBase.list,
+  async create(householdId, employmentId, body) {
+    return conflictOnUnique(SALARY_CONFLICT, 'The employment was removed meanwhile', () =>
+      prisma.$transaction(async (tx) => {
+        const employment = await tx.employment.findFirst({ where: { id: employmentId, householdId }, select: { id: true } });
+        if (!employment) throw new NotFoundError('Employment');
+        const row = await tx.employmentSalary.create({ data: { employmentId, amount: c(body.amount), startDate: date(body.startDate) } });
+        await syncSalaryRecurrenceOf(tx, employmentId, { today: todayString(), amount: true });
+        return serializeSalary(row);
+      }),
+    );
+  },
+  async update(householdId, employmentId, subId, body) {
+    return conflictOnUnique(SALARY_CONFLICT, () =>
+      prisma.$transaction(async (tx) => {
+        const current = await tx.employmentSalary.findFirst({ where: { id: subId, employmentId, employment: { householdId } } });
+        if (!current) throw new NotFoundError('Salary entry');
+        const row = await tx.employmentSalary.update({ where: { id: subId }, data: pick(body, { amount: c, startDate: asDate }) });
+        await syncSalaryRecurrenceOf(tx, employmentId, { today: todayString(), amount: true });
+        return serializeSalary(row);
+      }),
+    );
+  },
+  async remove(householdId, employmentId, subId) {
+    await prisma.$transaction(async (tx) => {
+      const current = await tx.employmentSalary.findFirst({ where: { id: subId, employmentId, employment: { householdId } } });
+      if (!current) throw new NotFoundError('Salary entry');
+      await tx.employmentSalary.delete({ where: { id: subId } });
+      await syncSalaryRecurrenceOf(tx, employmentId, { today: todayString(), amount: true });
+    });
+  },
+};
 
 export const fgtsBalances = simpleSub(prisma.employmentFgtsBalance as unknown as Delegate, {
   label: 'FGTS balance',
@@ -541,6 +636,11 @@ async function ensureRecurrenceFree(recurringId: string | null | undefined): Pro
   if (used) throw new ConflictError('That recurrence already feeds an employment');
 }
 
+/** A fixed item changed what the employment takes home: the recurrence it feeds follows (when it may). */
+async function followNet(employmentId: string): Promise<void> {
+  await prisma.$transaction((tx) => syncSalaryRecurrenceOf(tx, employmentId, { today: todayString(), amount: true }));
+}
+
 const itemInclude = { values: { orderBy: { startDate: 'asc' } } } as const;
 
 export const items: SubService = {
@@ -569,6 +669,7 @@ export const items: SubService = {
       }),
     );
     await syncLinkedRecurrenceOffset(householdId, row);
+    await followNet(employmentId);
     return serializeItem(row);
   },
   async update(householdId, employmentId, subId, body) {
@@ -586,11 +687,13 @@ export const items: SubService = {
       }),
     );
     if (calc) await syncLinkedRecurrenceOffset(householdId, row);
+    await followNet(employmentId);
     return serializeItem(row);
   },
   async remove(householdId, employmentId, subId) {
     await requireItem(householdId, employmentId, subId);
     await prisma.employmentItem.delete({ where: { id: subId } });
+    await followNet(employmentId);
   },
 };
 
@@ -605,6 +708,7 @@ export const itemValues = {
     const row = await conflictOnUnique('There is already a value starting that day', 'The item was removed meanwhile', () =>
       prisma.employmentItemValue.create({ data: { itemId, amount: c(body.amount), startDate: date(body.startDate) } }),
     );
+    await followNet(employmentId);
     return serializeValue(row);
   },
   async update(householdId: string, employmentId: string, itemId: string, valueId: string, body: { amount?: number; startDate?: string }) {
@@ -614,12 +718,14 @@ export const itemValues = {
     const row = await conflictOnUnique('There is already a value starting that day', () =>
       prisma.employmentItemValue.update({ where: { id: valueId }, data: pick(body, { amount: c, startDate: asDate }) }),
     );
+    await followNet(employmentId);
     return serializeValue(row);
   },
   async remove(householdId: string, employmentId: string, itemId: string, valueId: string) {
     await requireItem(householdId, employmentId, itemId);
     const { count } = await prisma.employmentItemValue.deleteMany({ where: { id: valueId, itemId } });
     if (count === 0) throw new NotFoundError('Item value');
+    await followNet(employmentId);
   },
 };
 
