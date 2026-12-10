@@ -5,7 +5,7 @@ import { invoicePaymentCardId, invoicePaymentOfCardWhere, isInvoicePayment, with
 import { dayString } from '../recurring-transactions/recurring-dates.js';
 import { buildFgtsForecast } from '../payroll/payroll-events.js';
 import { employmentInclude, toEmploymentData } from '../payroll/payroll.links.js';
-import { saoPauloTodayDate } from '../../shared/utils/sao-paulo-today.js';
+import { saoPauloToday, saoPauloTodayDate } from '../../shared/utils/sao-paulo-today.js';
 import { listPositions, loadAccount } from '../investments/investments.service.js';
 import {
   buildNetWorth,
@@ -76,7 +76,7 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
 
   const accounts = await prisma.account.findMany({
     where: { householdId, isActive: true },
-    select: { id: true, name: true, type: true, balance: true, createdAt: true },
+    select: { id: true, name: true, type: true, balance: true, createdAt: true, openingBalanceDate: true },
     orderBy: { createdAt: 'asc' },
   });
   const cash = accounts.filter((a) => isCashAccountType(a.type));
@@ -141,7 +141,13 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
   const startAt = (id: string, date: string | null | undefined): void => {
     if (date && (!startOf.has(id) || date < startOf.get(id)!)) startOf.set(id, date);
   };
-  for (const a of [...cash, ...invest]) startAt(a.id, a.createdAt ? dayString(a.createdAt) : null);
+  // The creation instant is read on the Sao Paulo calendar (an account made at night there is already on the next UTC
+  // day); the opening balance date is a calendar day. When informed it only moves the start earlier, never later than
+  // the oldest entry: history that exists is never cut.
+  for (const a of [...cash, ...invest, ...cards]) {
+    startAt(a.id, a.createdAt ? saoPauloToday(a.createdAt) : null);
+    startAt(a.id, a.openingBalanceDate ? dayString(a.openingBalanceDate) : null);
+  }
   if (balanceIds.length) {
     // One row per account combination, the oldest first: a handful of rows, whatever the size of the history.
     const firstRows = (await prisma.transaction.findMany({
@@ -191,10 +197,17 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
         select: { amount: true, date: true, attachmentUrl: true, invoicePaymentAccountId: true },
       })
     : [];
+  // a card counts from the oldest of its creation, its opening balance date, its first purchase and its first payment
+  for (const r of cardRows) if (r.accountId) startAt(r.accountId, dayString(r.date));
+  for (const r of paymentRows) {
+    const cardId = invoicePaymentCardId(r);
+    if (cardId) startAt(cardId, dayString(r.date));
+  }
   const cardInputs: CardInput[] = cards.map((c) => ({
     id: c.id,
     name: c.name,
     balanceCents: cents(c.balance),
+    since: startOf.get(c.id),
     purchases: cardRows
       .filter((r) => r.accountId === c.id)
       .map((r) => ({ date: dayString(r.date), cents: r.type === TransactionType.INCOME ? -cents(r.amount) : cents(r.amount) })),

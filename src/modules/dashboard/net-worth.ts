@@ -49,6 +49,11 @@ export interface CardInput {
   name: string;
   /** Debt stored on the card; only used when the card has no entry at all. */
   balanceCents: number;
+  /**
+   * 'YYYY-MM-DD': the first day the card counts (same rule as the accounts). Earlier than that it owes nothing: the
+   * stored debt has no date of its own. Absent: counts always.
+   */
+  since?: string;
   /** Net purchases: an expense raises the debt, a refund lowers it. */
   purchases: readonly Effect[];
   /** Invoice payments (positive cents). */
@@ -166,6 +171,7 @@ export function investmentAt(account: InvestmentAccountInput, month: string, tod
 
 /** Debt of one card at the end of `month` (today for the current month). */
 export function cardDebtAt(card: CardInput, month: string, today: string): number {
+  if (card.since && lastDayOfMonth(month) < card.since) return 0; // the card did not exist yet
   if (card.purchases.length === 0 && card.payments.length === 0) return Math.max(0, card.balanceCents);
   const end = isCurrentOrLater(month, today) ? today : lastDayOfMonth(month);
   const debt = sum(card.purchases, (e) => e.date <= end) - sum(card.payments, (e) => e.date <= end);

@@ -6,6 +6,15 @@ import { AccountType } from '../../shared/enums/index.js';
  */
 export const accountTypeEnum = z.nativeEnum(AccountType);
 
+/** 'YYYY-MM-DD' of a real calendar day. */
+const dayOnly = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine((s) => {
+    const d = new Date(`${s}T00:00:00.000Z`);
+    return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+  }, 'Invalid date');
+
 /**
  * Create account request
  */
@@ -24,6 +33,8 @@ export const createAccountSchema = z.object({
   // closing day defaults to dueDay - 7 (see closing-day.ts).
   bestDayOffset: z.number().int().min(1).max(30).optional(),
   linkedAccountId: z.string().uuid().optional(),
+  /** P36 L3: the day the opening balance is from ('YYYY-MM-DD'); the net worth counts the account from it. */
+  openingBalanceDate: dayOnly.optional(),
 });
 
 export type CreateAccountInput = z.infer<typeof createAccountSchema>;
@@ -46,6 +57,8 @@ export const updateAccountSchema = z.object({
   linkedAccountId: z.string().uuid().nullable().optional(),
   /** Investment accounts only: the member whose portfolio the account is in; null = the owner of the household. */
   investmentOwnerUserId: z.string().uuid().nullable().optional(),
+  /** P36 L3: the day the opening balance is from ('YYYY-MM-DD'); null clears it. */
+  openingBalanceDate: dayOnly.nullable().optional(),
 });
 
 export type UpdateAccountInput = z.infer<typeof updateAccountSchema>;
