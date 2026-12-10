@@ -32,8 +32,8 @@ describe('moneyInAccountsCents', () => {
 describe('buildCardDebtSummary', () => {
   it('adds the cards: total, invoice of the month apart, parcels and the last month', () => {
     const summary = buildCardDebtSummary([
-      { accountId: 'a', name: 'Cartao A', debt: { cents: 135000, installmentInvoices: 3, lastMonth: '2027-02', currentInvoiceCents: 45000, currentInvoiceAmountCents: 45000, previousOpenCents: 0 } },
-      { accountId: 'b', name: 'Cartao B', debt: { cents: 20000, installmentInvoices: 0, lastMonth: null, currentInvoiceCents: 10000, currentInvoiceAmountCents: 12000, previousOpenCents: 10000 } },
+      { accountId: 'a', name: 'Cartao A', debt: { cents: 135000, installmentInvoices: 3, lastMonth: '2027-02', currentInvoiceCents: 45000, currentInvoiceAmountCents: 45000, previousOpenCents: 0, currentInvoiceMonth: '2026-12', currentInvoiceDueDate: '2027-01-05', currentInvoiceState: 'closed' } },
+      { accountId: 'b', name: 'Cartao B', debt: { cents: 20000, installmentInvoices: 0, lastMonth: null, currentInvoiceCents: 10000, currentInvoiceAmountCents: 12000, previousOpenCents: 10000, currentInvoiceMonth: '2027-01', currentInvoiceDueDate: '2027-01-12', currentInvoiceState: 'open' } },
     ]);
     expect(summary).toEqual({
       totalCents: 155000,
@@ -43,8 +43,8 @@ describe('buildCardDebtSummary', () => {
       installmentInvoices: 3,
       lastMonth: '2027-02',
       cards: [
-        { accountId: 'a', name: 'Cartao A', totalCents: 135000, currentInvoiceCents: 45000 },
-        { accountId: 'b', name: 'Cartao B', totalCents: 20000, currentInvoiceCents: 10000 },
+        { accountId: 'a', name: 'Cartao A', totalCents: 135000, currentInvoiceCents: 45000, currentInvoiceMonth: '2026-12', dueDate: '2027-01-05', state: 'closed' },
+        { accountId: 'b', name: 'Cartao B', totalCents: 20000, currentInvoiceCents: 10000, currentInvoiceMonth: '2027-01', dueDate: '2027-01-12', state: 'open' },
       ],
     });
   });

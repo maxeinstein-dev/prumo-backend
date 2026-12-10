@@ -6,8 +6,8 @@
  * - "Dinheiro em conta": the balance of the checking accounts, wallets and savings accounts. An investment account is
  *   not money in the account (it is in Economias and in the Patrimônio) and a card is not an account to spend from.
  * - "Dívida do cartão": everything still to pay on the credit cards, parcels to come included (`getCardDebt`, built on
- *   the P30 invoice amounts: previousOpenAmount + remainingToPay of each unpaid invoice). The invoice of the month is
- *   shown apart (`currentInvoiceCents`), never as the debt.
+ *   the P30 invoice amounts: previousOpenAmount + remainingToPay of each unpaid invoice). The invoice to pay now is
+ *   shown apart (`currentInvoiceCents`, per card in `cards[]` with its month and due date), never as the debt.
  * - "Acumulado": the savings goals and piggy banks plus the investments (the value of the portfolio, P29). A goal worth
  *   its investment positions, or linked to an investment account, is not added: its value is already in the investments.
  */
@@ -44,17 +44,33 @@ export function moneyInAccountsByCurrency(accounts: ReadonlyArray<BalanceAccount
 export interface CardDebtSummary {
   /** Everything still to pay on every card, parcels included. */
   totalCents: number;
-  /** What is left to pay of the invoice of the current month (part of `totalCents`). */
+  /**
+   * "A pagar este mês": the sum, over the cards, of what is left to pay of the invoice each card has to pay now (the
+   * oldest closed invoice not paid yet, else the open one; see CardDebt). Part of `totalCents`. Each card has its own
+   * month and due date in `cards[]`, so the month of this sum is not one month.
+   */
   currentInvoiceCents: number;
-  /** The whole statement of the invoice of the current month, before any payment. */
+  /** The whole statement of those invoices, before any payment (sum over the cards). */
   currentInvoiceAmountCents: number;
-  /** What the cards still owe from invoices before the current month (part of `totalCents`). */
+  /** What the cards still owe from invoices before the one of the current calendar month (part of `totalCents`). */
   previousOpenCents: number;
   /** Unpaid invoices that still hold a parcel. */
   installmentInvoices: number;
   /** Last unpaid invoice month with a parcel, 'YYYY-MM'; null when none. */
   lastMonth: string | null;
-  cards: Array<{ accountId: string; name: string; totalCents: number; currentInvoiceCents: number }>;
+  cards: Array<{
+    accountId: string;
+    name: string;
+    totalCents: number;
+    /** What is left to pay of the invoice this card has to pay now. */
+    currentInvoiceCents: number;
+    /** Month of that invoice, 'YYYY-MM'; null when the card could not be read. */
+    currentInvoiceMonth: string | null;
+    /** Its due date, 'YYYY-MM-DD'; null when the card has no due day. */
+    dueDate: string | null;
+    /** 'closed' (waiting for payment) or 'open'; null when unknown. */
+    state: 'open' | 'closed' | 'paid' | null;
+  }>;
 }
 
 export function buildCardDebtSummary(cards: ReadonlyArray<{ accountId: string; name: string; debt: CardDebt }>): CardDebtSummary {
@@ -68,7 +84,15 @@ export function buildCardDebtSummary(cards: ReadonlyArray<{ accountId: string; n
     previousOpenCents: sum((d) => d.previousOpenCents ?? 0),
     installmentInvoices: sum((d) => d.installmentInvoices),
     lastMonth,
-    cards: cards.map((c) => ({ accountId: c.accountId, name: c.name, totalCents: c.debt.cents, currentInvoiceCents: c.debt.currentInvoiceCents ?? 0 })),
+    cards: cards.map((c) => ({
+      accountId: c.accountId,
+      name: c.name,
+      totalCents: c.debt.cents,
+      currentInvoiceCents: c.debt.currentInvoiceCents ?? 0,
+      currentInvoiceMonth: c.debt.currentInvoiceMonth ?? null,
+      dueDate: c.debt.currentInvoiceDueDate ?? null,
+      state: c.debt.currentInvoiceState ?? null,
+    })),
   };
 }
 

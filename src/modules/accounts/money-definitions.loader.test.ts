@@ -34,7 +34,10 @@ describe('loadCardDebtSummary', () => {
         : { cents: 30000, installmentInvoices: 1, lastMonth: '2027-04', currentInvoiceCents: 10000, currentInvoiceAmountCents: 10000, previousOpenCents: 0 }) as never);
     const summary = await loadCardDebtSummary('hh-1', '2026-12-10');
     expect(db.account.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ householdId: 'hh-1', isActive: true, type: 'CREDIT' }) }));
-    expect(getCardDebt).toHaveBeenCalledWith('card-1', 'hh-1', { today: new Date('2026-12-10T00:00:00.000Z') });
+    expect(getCardDebt).toHaveBeenCalledWith('card-1', 'hh-1', { today: new Date('2026-12-10T00:00:00.000Z'), allocationCache: expect.any(Map) });
+    // one cache for the whole request: every card gets the same one
+    const [first, second] = vi.mocked(getCardDebt).mock.calls;
+    expect(first![2]!.allocationCache).toBe(second![2]!.allocationCache);
     expect(summary).toMatchObject({ totalCents: 130000, currentInvoiceCents: 40000, installmentInvoices: 3, lastMonth: '2027-04' });
   });
 

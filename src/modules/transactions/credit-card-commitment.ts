@@ -7,6 +7,7 @@ import { requirePerson } from '../payroll/payroll.service.js';
 import { loadPayrollLinks } from '../payroll/payroll.links.js';
 import { fromCents, toCents, type InvoiceState } from './credit-card-invoice-forecast.js';
 import { calculateCreditCardInvoice } from './transactions.service.js';
+import type { InvoiceAllocation } from './credit-card-invoice.service.js';
 import { saoPauloTodayDate } from '../../shared/utils/sao-paulo-today.js';
 
 /** What one invoice is expected to cost, and how it compares with the income expected for its month. */
@@ -285,12 +286,17 @@ async function unpaidInstallmentInvoices(
 }
 
 /** The invoice of a month of the card as the commitment reads it, calculated once per month. */
-function invoiceReader(accountId: string, householdId: string, today: Date): (month: string) => Promise<CommitmentInput> {
+function invoiceReader(
+  accountId: string,
+  householdId: string,
+  today: Date,
+  allocationCache: Map<string, Promise<InvoiceAllocation>> = new Map(),
+): (month: string) => Promise<CommitmentInput> {
   const computed = new Map<string, CommitmentInput>();
   return async (month) => {
     const known = computed.get(month);
     if (known) return known;
-    const { data } = await calculateCreditCardInvoice(accountId, month, householdId, { limit: 1 }, { today });
+    const { data } = await calculateCreditCardInvoice(accountId, month, householdId, { limit: 1 }, { today, allocationCache });
     const invoice: CommitmentInput = {
       month,
       closingDate: data.closingDate,
@@ -321,11 +327,20 @@ export interface CardDebt {
   installmentInvoices: number;
   /** Last unpaid invoice month with an installment, 'YYYY-MM'; null when none. */
   lastMonth: string | null;
-  /** What is left to pay of the invoice of the current month (`remainingToPay`), part of `cents`. Absent from `buildCardDebt`. */
+  /**
+   * The invoice to pay this month (same rule as the Cartões screen, `openingInvoiceMonth`): the oldest closed invoice,
+   * among the two before the open one, with something left to pay; when none, the open invoice. Absent from `buildCardDebt`.
+   * `currentInvoiceMonth` is its month ('YYYY-MM'), `currentInvoiceDueDate` its due date ('YYYY-MM-DD', null when the
+   * card has no due day) and `currentInvoiceState` 'closed' or 'open'.
+   */
+  currentInvoiceMonth?: string;
+  currentInvoiceDueDate?: string | null;
+  currentInvoiceState?: InvoiceState;
+  /** What is left to pay of that invoice (`remainingToPay`), part of `cents`. Absent from `buildCardDebt`. */
   currentInvoiceCents?: number;
-  /** The whole statement of the current month's invoice (`invoiceAmount`), before any payment. Absent from `buildCardDebt`. */
+  /** The whole statement of that invoice (`invoiceAmount`), before any payment; never negative. Absent from `buildCardDebt`. */
   currentInvoiceAmountCents?: number;
-  /** What the card still owes from invoices before the current month, part of `cents`. Absent from `buildCardDebt`. */
+  /** What the card still owes from invoices before the one of the current calendar month, part of `cents`. Absent from `buildCardDebt`. */
   previousOpenCents?: number;
 }
 
@@ -352,20 +367,39 @@ export function buildCardDebt(invoices: ReadonlyArray<Pick<CommitmentInput, 'mon
  * to come, and the one "dívida do cartão" of P36: it is NOT the card debt of the net worth series, which counts only what
  * is owed up to each date (cardDebtAt). Read-only: it reuses the invoice calculation, month by month.
  */
-export async function getCardDebt(accountId: string, householdId: string, options: { today?: Date } = {}): Promise<CardDebt> {
+export async function getCardDebt(
+  accountId: string,
+  householdId: string,
+  options: { today?: Date; allocationCache?: Map<string, Promise<InvoiceAllocation>> } = {},
+): Promise<CardDebt> {
   const today = options.today ?? saoPauloTodayDate();
   const current = dayString(today).slice(0, 7);
-  const invoices = await unpaidInstallmentInvoices(accountId, householdId, current, invoiceReader(accountId, householdId, today), addMonthKey(current, 1));
+  const invoiceOf = invoiceReader(accountId, householdId, today, options.allocationCache);
+  const invoices = await unpaidInstallmentInvoices(accountId, householdId, current, invoiceOf, addMonthKey(current, 1));
   const debt = buildCardDebt(invoices);
   // The walk always holds the current month first. What the card owes from before it is not on any invoice of the walk.
   const first = invoices.find((i) => i.month === current);
   const previousOpenCents = first?.previousOpenCents ?? 0;
+  // The open invoice is the one of the current month until its closing date, the next one after it.
+  const open = !first || first.state === 'open' ? current : addMonthKey(current, 1);
+  let chosen = invoices.find((i) => i.month === open) ?? (await invoiceOf(open));
+  for (const month of [addMonthKey(open, -2), addMonthKey(open, -1)]) {
+    const candidate = await invoiceOf(month);
+    if (candidate.state === 'closed' && (candidate.remainingCents ?? candidate.postedCents) > 0) {
+      chosen = candidate;
+      break;
+    }
+  }
   return {
     ...debt,
     cents: debt.cents + previousOpenCents,
     previousOpenCents,
-    currentInvoiceCents: first && first.state !== 'paid' ? (first.remainingCents ?? first.postedCents) : 0,
-    currentInvoiceAmountCents: first?.postedCents ?? 0,
+    currentInvoiceMonth: chosen.month,
+    currentInvoiceDueDate: chosen.dueDate,
+    currentInvoiceState: chosen.state,
+    currentInvoiceCents: chosen.state === 'paid' ? 0 : Math.max(0, chosen.remainingCents ?? chosen.postedCents),
+    // a refund can leave the statement below zero: the invoice amount is never negative (the debt is not either)
+    currentInvoiceAmountCents: Math.max(0, chosen.postedCents),
   };
 }
 

@@ -35,8 +35,8 @@ const cardDebt = {
   installmentInvoices: 3,
   lastMonth: '2027-04',
   cards: [
-    { accountId: 'card-1', name: 'Cartao 1', totalCents: 100000, currentInvoiceCents: 30000 },
-    { accountId: 'card-2', name: 'Cartao 2', totalCents: 30000, currentInvoiceCents: 10000 },
+    { accountId: 'card-1', name: 'Cartao 1', totalCents: 100000, currentInvoiceCents: 30000, currentInvoiceMonth: '2026-12', dueDate: '2026-12-12', state: 'closed' as const },
+    { accountId: 'card-2', name: 'Cartao 2', totalCents: 30000, currentInvoiceCents: 10000, currentInvoiceMonth: '2027-01', dueDate: '2027-01-12', state: 'open' as const },
   ],
 };
 

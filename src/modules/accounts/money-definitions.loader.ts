@@ -1,5 +1,6 @@
 import { prisma } from '../../shared/db/prisma.js';
 import { AccountType } from '../../shared/enums/index.js';
+import type { InvoiceAllocation } from '../transactions/credit-card-invoice.service.js';
 import { getCardDebt } from '../transactions/credit-card-commitment.js';
 import { goalIdsWithOpenPositions } from '../investments/investments.goals.js';
 import { buildCardDebtSummary, goalsHeldCents, moneyInAccountsCents, type CardDebtSummary } from './money-definitions.js';
@@ -20,7 +21,9 @@ export async function loadCardDebtSummary(householdId: string, today: string): P
     orderBy: { createdAt: 'asc' },
   });
   const asOf = new Date(`${today}T00:00:00.000Z`);
-  const debts = await Promise.all(cards.map(async (c) => ({ accountId: c.id, name: c.name, debt: await getCardDebt(c.id, householdId, { today: asOf }) })));
+  // one allocation per card for the whole request (the cache key is the card and the day)
+  const allocationCache = new Map<string, Promise<InvoiceAllocation>>();
+  const debts = await Promise.all(cards.map(async (c) => ({ accountId: c.id, name: c.name, debt: await getCardDebt(c.id, householdId, { today: asOf, allocationCache }) })));
   return buildCardDebtSummary(debts);
 }
 

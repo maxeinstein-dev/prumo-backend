@@ -97,6 +97,8 @@ export async function loadSavingsBlock(params: { householdId: string; month: str
   const lines = invest ? [await lineOf(householdId, month, invest)] : [];
   const { netWorth, shown, estimated } = await loadShownNetWorth(householdId, month, today);
   // P36: the accumulated is the goals and piggy banks plus the investments (the value of the portfolio, from the net worth)
+  // Known limit: for a past month the investments are the ones of that month (net worth series) but the goals are what they
+  // hold today (a goal keeps no history of its balance), so the accumulated of an old month mixes the two dates.
   const goals = await loadGoalsHeld(householdId);
   const input = {
     investmentsCategoryName,
