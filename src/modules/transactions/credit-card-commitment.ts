@@ -243,7 +243,11 @@ export async function expectedIncomeByMonth(householdId: string, months: readonl
       for (const line of monthIncomeLines(link.data, month, { today })) {
         if (!line.availableCash) continue;
         let counted: boolean;
-        if (line.kind === 'salary' || (line.kind === 'benefit' && line.itemId === null)) counted = !!link.recurringTransactionId && inWindow(link.recurringTransactionId, month);
+        if (line.kind === 'salary' || (line.kind === 'benefit' && line.itemId === null)) {
+          // The last salary of an ended bond is paid the month after it ended, when the recurrence may already be over
+          const w = link.recurringTransactionId ? windows.get(link.recurringTransactionId) : undefined;
+          counted = !!w && month >= w.first && (!w.last || month <= w.last || link.data.endDate != null);
+        }
         else if (line.kind === 'benefit') {
           const benefit = (link.data.benefits ?? []).find((b) => b.id === line.itemId);
           counted = benefit?.recurringTransactionId ? inWindow(benefit.recurringTransactionId, month) : true;

@@ -11,8 +11,8 @@
  *   before it); before that day it adds nothing, instead of carrying today's balance back through the months.
  * - Investments: the latest market value informed up to the month end plus the net contributions after that day; a
  *   month before any value falls back to what was put in (the account balance then) and is flagged as an estimate.
- * - FGTS: the estimated accumulated balance at the month end (informed balance + calculated deposits - withdrawals),
- *   always an estimate.
+ * - FGTS: the estimated accumulated balance (informed balance + calculated deposits - withdrawals), always an estimate:
+ *   at the month end, and on today for the current month (the balance the employment detail shows).
  * - Cards: net purchases minus invoice payments up to the month end (today for the current month), never below zero
  *   for a card. The same sum the invoice uses for what is carried from one invoice to the next.
  * - Savings: realized income and expense of the month (paid entries; transfers, card invoice payments and balance

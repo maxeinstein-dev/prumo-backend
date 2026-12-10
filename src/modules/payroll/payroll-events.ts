@@ -265,7 +265,7 @@ function thirteenthOfYear(data: EmploymentData, year: number, tables?: PayrollTa
     first: data.thirteenth.first,
     second: data.thirteenth.second,
     // A first installment dated before the admission was never paid by this employer: the second one carries it all
-    firstPaid: formatDay(year, data.thirteenth.first.month, data.thirteenth.first.day) >= data.admissionDate,
+    firstPaid: formatDay(year, data.thirteenth.first.month, data.thirteenth.first.day) > data.admissionDate,
     method: data.method,
     tables,
   });
@@ -474,11 +474,6 @@ export function buildFgtsForecast(
 export function fgtsBalanceOfMonth(forecast: FgtsForecast, month: string, today: string): number {
   if (month === monthOf(today) && forecast.accumulatedTodayCents !== undefined) return forecast.accumulatedTodayCents;
   return forecast.months.find((m) => m.month === month)?.accumulatedCents ?? 0;
-}
-
-/** `fgtsBalanceOfMonth` of one employment, for callers that have no forecast at hand. */
-export function fgtsAccumulatedCents(data: EmploymentData, month: string, today: string, tables?: PayrollTableSet): number {
-  return fgtsBalanceOfMonth(buildFgtsForecast(data, month, month, today, tables), month, today);
 }
 
 /** Salary, 13th, vacation, birthday withdrawal and FGTS events of the period. See the module comment for the rules. */

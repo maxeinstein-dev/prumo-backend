@@ -72,6 +72,34 @@ describe('P40 L2: the value of a month', () => {
   });
 });
 
+describe('P40 L2 review: FGTS birthday withdrawal and 13th on the admission day', () => {
+  const birthday = (withdrawals: EmploymentData['fgts']['withdrawals'] = []) =>
+    base({
+      fgts: {
+        balance: { asOfDate: '2026-01-31', amountCents: 500000 },
+        withdrawals,
+        modes: [{ startDate: '2026-01-01', mode: 'birthday', birthdayMonth: 12, expectedAmountCents: null }],
+      },
+    });
+
+  it('a forecast withdrawal dated before today, with no record, still counts in the month', () => {
+    const m = monthIncome(birthday(), '2026-12', { today: '2026-12-20' });
+    expect(m.birthdayCents).toBeGreaterThan(0);
+    expect(m.lines.filter((l) => l.kind === 'fgts_birthday')).toHaveLength(1);
+  });
+
+  it('a withdrawal recorded in the month replaces the forecast', () => {
+    const m = monthIncome(birthday([{ date: '2026-12-08', amountCents: 123400, kind: 'birthday' }]), '2026-12', { today: '2026-12-20' });
+    expect(m.birthdayCents).toBe(123400);
+  });
+
+  it('admitted on the day of the first installment: no first installment, the second carries it all', () => {
+    const data = base({ admissionDate: '2026-11-30', salaries: [{ startDate: '2026-11-30', amountCents: 400000 }], thirteenth: { first: { month: 11, day: 30 }, second: { month: 12, day: 20 } } });
+    const ev = buildPayrollEvents(data, { from: '2026-01-01', to: '2026-12-31', today: '2026-01-01' });
+    expect(ev.thirteenth.map((t) => t.installment)).toEqual([2]);
+  });
+});
+
 describe('P40 L2: the one FGTS balance', () => {
   it('the month in course is read on today, the others at their end', () => {
     const data = base({ admissionDate: '2026-12-01', salaries: [{ startDate: '2026-12-01', amountCents: 400000 }], fgts: { balance: { asOfDate: '2026-11-30', amountCents: 500000 }, withdrawals: [] } });

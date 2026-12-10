@@ -58,22 +58,22 @@ describe.skipIf(!adminUrl)('P40 L2: one value for the month and one FGTS balance
     vi.useRealTimers();
     await prisma?.$disconnect();
     await pool?.end();
-    await admin.query(`DROP DATABASE IF EXISTS "${scratch}" WITH (FORCE)`).catch(() => undefined);
+    await admin.query(`DROP DATABASE IF EXISTS "${scratch}" `).catch(() => undefined);
     await admin.end().catch(() => undefined);
   });
 
   /** A household with one account and one CLT employment (gross 4000) feeding an active monthly salary recurrence. */
-  async function scenario(admission: string, opts: { vale?: boolean; fgtsBalance?: { asOf: string; amount: number }; recurrence?: boolean } = {}) {
+  async function scenario(admission: string, opts: { endDate?: string; recurrenceEnd?: string; vale?: boolean; fgtsBalance?: { asOf: string; amount: number }; recurrence?: boolean } = {}) {
     const householdId = (await prisma.household.create({ data: { name: 'Casa Teste' } })).id;
     const account = await prisma.account.create({ data: { householdId, name: 'Conta Alfa', type: 'CHECKING', balance: 1000, totalBalance: 1000, availableBalance: 1000 } });
     const recurrence =
       opts.recurrence === false
         ? null
         : await prisma.recurringTransaction.create({
-            data: { householdId, accountId: account.id, categoryName: 'SALARY', description: 'Salario Teste', amount: 3000, frequency: 'MONTHLY', startDate: day(admission), nextRunAt: day('2027-01-05') },
+            data: { householdId, accountId: account.id, categoryName: 'SALARY', description: 'Salario Teste', amount: 3000, frequency: 'MONTHLY', startDate: day(admission), nextRunAt: day('2027-01-05'), ...(opts.recurrenceEnd ? { endDate: day(opts.recurrenceEnd) } : {}) },
           });
     const employment = await prisma.employment.create({
-      data: { householdId, employer: 'Empresa Teste', admissionDate: day(admission), payDay: 5, accountId: account.id, recurringTransactionId: recurrence?.id ?? null },
+      data: { householdId, employer: 'Empresa Teste', admissionDate: day(admission), payDay: 5, accountId: account.id, recurringTransactionId: recurrence?.id ?? null, ...(opts.endDate ? { endDate: day(opts.endDate) } : {}) },
     });
     await prisma.employmentSalary.create({ data: { employmentId: employment.id, amount: 4000, startDate: day(admission) } });
     if (opts.vale) {
@@ -112,6 +112,15 @@ describe.skipIf(!adminUrl)('P40 L2: one value for the month and one FGTS balance
     expect(overview!.thirteenth).toBeGreaterThan(0);
     expect(cents(overview!.benefits)).toBe(60000);
     expect(cents(overview!.total)).toBe(cents(overview!.salary) + cents(overview!.benefits) + cents(overview!.thirteenth));
+  });
+
+  it('a bond that ended in November: the last salary, paid in December, is expected income even though the recurrence ended in November', async () => {
+    const { householdId } = await scenario('2026-01-01', { endDate: '2026-11-15', recurrenceEnd: '2026-11-30' });
+    const res = (await payroll.getHouseholdEvents(householdId, { from: '2026-01-01', to: '2026-12-31', includePast: true }, TODAY)) as never as { employments: Array<Parameters<typeof calendarTotalCents>[0]> };
+    const calendar = calendarTotalCents(res.employments[0]!, '2026-12');
+    expect(calendar).toBeGreaterThan(0);
+    expect((await commitment.expectedIncomeByMonth(householdId, ['2026-12'])).get('2026-12')).toBe(calendar);
+    expect((await commitment.expectedIncomeByMonth(householdId, ['2027-01'])).get('2027-01')).toBe(0);
   });
 
   it('a bond that started in December has no 13th in June (nor anything before it started)', async () => {

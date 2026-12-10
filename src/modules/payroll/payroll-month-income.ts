@@ -12,7 +12,7 @@
  */
 import type { PayrollTableSet } from './payroll-calc.js';
 import { addMonths, lastDayOfMonth } from './payroll-dates.js';
-import { buildPayrollEvents, type EmploymentData } from './payroll-events.js';
+import { buildFgtsForecast, buildPayrollEvents, type EmploymentData } from './payroll-events.js';
 
 export type MonthIncomeKind = 'salary' | 'benefit' | 'thirteenth_first' | 'thirteenth_second' | 'vacation' | 'fgts_birthday';
 
@@ -60,7 +60,10 @@ export function monthIncomeLines(data: EmploymentData, month: string, options: {
     lines.push({ kind: t.installment === 1 ? 'thirteenth_first' : 'thirteenth_second', date: t.date, cents: t.netCents, estimated: t.estimated, availableCash: true, itemId: null });
   }
   for (const v of ev.vacations) lines.push({ kind: 'vacation', date: v.paymentDate, cents: v.netCents, estimated: v.estimated, availableCash: true, itemId: null });
-  for (const b of ev.birthdayWithdrawals) lines.push({ kind: 'fgts_birthday', date: b.date, cents: b.amountCents, estimated: b.source !== 'recorded', availableCash: true, itemId: null });
+  // A forecast withdrawal dated before `today` is not in the events (the past is never recalculated), but without a
+  // record in the month it is still the income expected for it: a recorded withdrawal replaces the forecast
+  const birthdays = ev.birthdayWithdrawals.length > 0 ? ev.birthdayWithdrawals : buildFgtsForecast(data, month, month, undefined, options.tables).birthday.filter((b) => b.date.startsWith(month));
+  for (const b of birthdays) lines.push({ kind: 'fgts_birthday', date: b.date, cents: b.amountCents, estimated: b.source !== 'recorded', availableCash: true, itemId: null });
   for (const b of ev.benefits) lines.push({ kind: 'benefit', date: b.paymentDate, cents: b.amountCents, estimated: true, availableCash: b.isAvailableCash, itemId: b.itemId });
   return lines.filter((l) => l.cents !== 0).sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind));
 }
