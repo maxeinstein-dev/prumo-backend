@@ -19,13 +19,17 @@ import {
   countCapturesQuerySchema,
   createCapturesSchema,
   deviceCaptureActionSchema,
+  linkCaptureSchema,
   listCapturesQuerySchema,
+  possibleMatchesQuerySchema,
+  cardRuleSchema,
   replaceAccountRulesSchema,
   replaceCardRulesSchema,
 } from './captures.schema.js';
 import * as capturesService from './captures.service.js';
 import * as xp from './captures.xp.js';
 import * as capturePayment from './captures.payment.js';
+import { findPossibleMatches } from './capture-existing-match.js';
 
 // A device posts in small bursts, so 120 requests a minute is far above real use and still bounds a leaked token.
 // Keyed by the token hash (not the token) so every device has its own budget behind the same NAT/proxy; without a
@@ -263,6 +267,57 @@ export async function captureRoutes(app: FastifyInstance) {
     const householdId = await resolveHousehold(request, query.householdId);
     await requireEditor(request, householdId);
     return reply.send({ success: true, data: await capturesService.replaceCardRules(householdId, body.rules) });
+  });
+
+  /** POST /captures/card-rules : teach ONE card ending (P38 L1), keeping the other rules. */
+  app.post('/card-rules', {
+    ...jwt,
+    schema: {
+      ...jwtRoute,
+      description: 'Remember one card ending (EDITOR+): { package, cardLast4, accountId }. Updates the account when the ending already has a rule; the other rules are not touched. An account that is not an active account of the household is a 404. Answers the whole list.',
+      response: { 200: { type: 'object', properties: { success: { type: 'boolean' }, data: { type: 'array', items: looseObject } } } },
+    },
+  }, async (request, reply) => {
+    const query = captureActionQuerySchema.parse(request.query);
+    const body = cardRuleSchema.parse(request.body);
+    const householdId = await resolveHousehold(request, query.householdId);
+    await requireEditor(request, householdId);
+    return reply.send({ success: true, data: await capturesService.rememberCardRule(householdId, body) });
+  });
+
+  /** GET /captures/possible-matches : the transactions a capture may repeat (P38 L1). Read-only; a member may ask. */
+  app.get('/possible-matches', {
+    ...jwt,
+    schema: {
+      ...jwtRoute,
+      description: 'Transactions of the household with the same account, amount and type on a day up to three away from `date` (closest first, at most 5), none of them already tied to a capture. The screen shows them as "parece com ..." before confirming; it never blocks. Read-only.',
+      response: { 200: { type: 'object', properties: { success: { type: 'boolean' }, data: { type: 'array', items: looseObject } } } },
+    },
+  }, async (request, reply) => {
+    const { householdId: requested, ...search } = possibleMatchesQuerySchema.parse(request.query);
+    const householdId = await resolveHousehold(request, requested);
+    await requireHouseholdMember(request, householdId);
+    return reply.send({ success: true, data: await findPossibleMatches(householdId, search) });
+  });
+
+  /** POST /captures/:id/link : "É o mesmo": the capture is linked to a transaction that already exists (P38 L1). */
+  app.post('/:id/link', {
+    ...jwt,
+    schema: {
+      ...jwtRoute,
+      description: 'Link a PENDING capture to a transaction already in the books instead of writing a new one (EDITOR+): the capture becomes CONFIRMED with that transactionId and no transaction is created. Atomic; a transaction of another household is a 404, one that already belongs to another capture, or a capture that is not pending (or was confirmed as another transaction) is a 409, a transfer is a 400. Linking the same pair again answers 200.',
+      response: { 200: objectResponse },
+    },
+  }, async (request, reply) => {
+    const { id } = captureIdParamSchema.parse(request.params);
+    const query = captureActionQuerySchema.parse(request.query);
+    const input = linkCaptureSchema.parse(request.body);
+    const authUser = getAuthUser(request);
+    const user = await getUserByFirebaseUid(authUser.uid, authUser.email);
+    const householdId = await resolveHousehold(request, query.householdId);
+    await requireEditor(request, householdId);
+    const result = await capturesService.linkCaptureToTransaction({ householdId, userId: user.id }, id, input.transactionId);
+    return reply.send({ success: true, data: { created: false, capture: result.capture, transaction: result.transaction } });
   });
 
   /** POST /captures/:id/confirm : creates the transaction (201), or returns the existing one when already confirmed (200). */
