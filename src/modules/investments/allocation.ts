@@ -12,8 +12,16 @@ import type { AssetClass } from './investments.asset-class.js';
 export const PLANNABLE_CLASSES = ['TREASURY', 'FIXED_INCOME', 'REAL_ESTATE_FUND', 'STOCK'] as const;
 export type PlannableClass = (typeof PLANNABLE_CLASSES)[number];
 
+/**
+ * The classes the plan by type lists (P43 L1): the four above plus ETF, BDR and crypto. The new ones start at 0, and 0 is
+ * a choice, not "no plan". A class left out of a plan that exists counts as 0. "Quanto comprar", the notes, the questions
+ * and "Registrar compras" keep the four of PLANNABLE_CLASSES (P43 decision 4).
+ */
+export const PLAN_CLASSES = [...PLANNABLE_CLASSES, 'ETF', 'BDR', 'CRYPTO'] as const;
+export type PlanClass = (typeof PLAN_CLASSES)[number];
+
 export interface PlanTarget {
-  assetClass: PlannableClass;
+  assetClass: PlanClass;
   percent: number;
 }
 
@@ -27,7 +35,7 @@ export function validatePlan(targets: readonly PlanTarget[]): void {
   const seen = new Set<string>();
   let total = 0;
   for (const t of targets) {
-    if (!(PLANNABLE_CLASSES as readonly string[]).includes(t.assetClass)) throw new BadRequestError(`The class ${t.assetClass} cannot be planned (other is never planned)`);
+    if (!(PLAN_CLASSES as readonly string[]).includes(t.assetClass)) throw new BadRequestError(`The class ${t.assetClass} cannot be planned (other is never planned)`);
     if (seen.has(t.assetClass)) throw new BadRequestError(`The class ${t.assetClass} is in the plan twice`);
     seen.add(t.assetClass);
     if (!Number.isFinite(t.percent) || t.percent < 0 || t.percent > 100) throw new BadRequestError('A planned share goes from 0 to 100');
@@ -38,6 +46,12 @@ export function validatePlan(targets: readonly PlanTarget[]): void {
 }
 
 export type PlanStatus = 'BELOW' | 'ON' | 'ABOVE';
+
+/** How much a class holds over its planned share, in cents (0 when not over). With a plan of 0 it is the whole value. */
+export function aboveCents(valueCents: number, totalCents: number, plannedPct: number): number {
+  if (totalCents <= 0) return 0;
+  return Math.max(0, valueCents - Math.round((totalCents * plannedPct) / 100));
+}
 
 /** Where a class stands against its planned share. Below shows what is missing to reach it, in cents. */
 export function planStatus(valueCents: number, totalCents: number, plannedPct: number): { status: PlanStatus | null; missingCents: number } {
@@ -56,9 +70,9 @@ interface Row {
 export async function getAllocation(householdId: string, ownerUserId: string) {
   const rows = (await prisma.allocationTarget.findMany({ where: { householdId, ownerUserId } })) as unknown as Row[];
   // Rows written together share their creation time: the order is the one of the classes on the screen.
-  const order = (c: AssetClass): number => (PLANNABLE_CLASSES as readonly string[]).indexOf(c);
+  const order = (c: AssetClass): number => (PLAN_CLASSES as readonly string[]).indexOf(c);
   const targets = [...rows].sort((a, b) => order(a.assetClass) - order(b.assetClass));
-  return { ownerUserId, targets: targets.map((r) => ({ assetClass: r.assetClass as PlannableClass, percent: r.percent.toNumber() })) };
+  return { ownerUserId, targets: targets.map((r) => ({ assetClass: r.assetClass as PlanClass, percent: r.percent.toNumber() })) };
 }
 
 /** The plan as the portfolio reads it: class -> planned share; null when the person has no plan. */
@@ -73,7 +87,7 @@ export async function replaceAllocation(householdId: string, ownerUserId: string
   const member = await prisma.householdMember.findFirst({ where: { householdId, userId: ownerUserId }, select: { id: true } });
   if (!member) throw new BadRequestError('The plan must belong to a member of the household');
   // The order of the plan is the order of the classes on the screen.
-  const ordered = [...targets].sort((a, b) => PLANNABLE_CLASSES.indexOf(a.assetClass) - PLANNABLE_CLASSES.indexOf(b.assetClass));
+  const ordered = [...targets].sort((a, b) => PLAN_CLASSES.indexOf(a.assetClass) - PLAN_CLASSES.indexOf(b.assetClass));
   await prisma.$transaction(async (tx) => {
     await tx.allocationTarget.deleteMany({ where: { householdId, ownerUserId } });
     if (ordered.length > 0) {

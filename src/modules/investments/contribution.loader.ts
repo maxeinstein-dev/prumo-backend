@@ -52,6 +52,7 @@ export async function loadContribution(opts: { householdId: string; ownerUserId:
       ),
     };
   });
-  const otherValueCents = all.filter((c) => c.assetClass === 'OTHER').reduce((s, c) => s + c.valueCents, 0);
+  // What is in no type of the contribution (other, ETF, BDR, crypto: P43 decision 4) is in the portfolio but takes no purchase.
+  const otherValueCents = all.filter((c) => !(PLANNABLE_CLASSES as readonly string[]).includes(c.assetClass)).reduce((s, c) => s + c.valueCents, 0);
   return { hasPlan: true, budgetCents, ...planContribution({ amountCents, otherValueCents, classes }) };
 }

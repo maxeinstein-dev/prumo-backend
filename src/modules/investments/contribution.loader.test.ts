@@ -98,3 +98,19 @@ describe('loadContribution', () => {
     expect(funds.assets[1]).toMatchObject({ pendingAnswers: 1, priceCents: 1_000 });
   });
 });
+
+describe('loadContribution with the new classes (P43 L1)', () => {
+  it('an ETF or crypto never receives a suggestion (decision 4): they are not among the types, and their value counts as outside the plan', async () => {
+    const p = portfolio(true);
+    p.groups[1]!.classes.push(klass('ETF', 400_000, 0, [position('e1', 'BOVA11', 120)]), klass('CRYPTO', 0, 0));
+    vi.mocked(loadPortfolio).mockResolvedValue(p as never);
+    const r = await loadContribution({ householdId: HH, ownerUserId: ANA, amountCents: 100_000, today: '2026-12-07' });
+    expect(r.classes.map((c) => c.assetClass)).toEqual(['TREASURY', 'FIXED_INCOME', 'REAL_ESTATE_FUND', 'STOCK']);
+    expect(ratingsOf).toHaveBeenCalledWith(HH, ANA, [
+      { id: 'cdb', assetClass: 'FIXED_INCOME' },
+      { id: 'f1', assetClass: 'REAL_ESTATE_FUND' },
+    ]);
+    // The R$ 4.000 of the ETF is in the portfolio the percentages are over (before: 1.000+500+400 + 400 = 2.300).
+    expect(r.classes.reduce((s, c) => s + c.beforePct, 0)).toBeCloseTo(100 - (400_000 / 2_300_000) * 100, 0);
+  });
+});
