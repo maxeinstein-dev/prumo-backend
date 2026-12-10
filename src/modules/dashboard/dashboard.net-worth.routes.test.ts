@@ -18,6 +18,7 @@ vi.mock('../../shared/middleware/authorization.middleware.js', () => ({
   ensurePersonalHousehold: vi.fn(),
 }));
 vi.mock('./net-worth.loader.js', () => ({ loadNetWorth: vi.fn() }));
+vi.mock('../accounts/money-definitions.loader.js', () => ({ loadMoneyInAccountsCents: vi.fn(async () => 150000), loadCardDebtSummary: vi.fn(async () => ({ totalCents: 40000, cards: [] })) }));
 vi.mock('./cash-flow.loader.js', () => ({ loadCashFlow: vi.fn() }));
 vi.mock('./dashboard.service.js', () => ({}));
 
@@ -57,7 +58,8 @@ describe('GET /dashboard/net-worth', () => {
     expect(res.statusCode).toBe(200);
     expect(m.member).toHaveBeenCalledWith(expect.anything(), HH);
     expect(m.load).toHaveBeenCalledWith({ householdId: HH, months: 12 });
-    expect(res.json()).toEqual({ success: true, data: sample });
+    // P36 L1: the response also carries the money in the accounts and the card debt, as every route reads them
+    expect(res.json()).toEqual({ success: true, data: { ...sample, moneyInAccountsCents: 150000, cardDebt: { totalCents: 40000, cards: [] } } });
   });
 
   it('passes the months through and uses the personal household when none is given', async () => {

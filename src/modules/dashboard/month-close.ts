@@ -1,4 +1,5 @@
 import { prisma } from '../../shared/db/prisma.js';
+import { CASH_ACCOUNT_TYPES } from '../accounts/money-definitions.js';
 import { TransactionType } from '../../shared/enums/index.js';
 import { NotFoundError } from '../../shared/errors/index.js';
 import { effectiveMonthWhere } from '../../shared/utils/competence.js';
@@ -18,7 +19,7 @@ import { saoPauloTodayDate } from '../../shared/utils/sao-paulo-today.js';
  */
 
 /** Account types the household's money sits in (same set as the cash flow projection). */
-const CASH_TYPES = ['CHECKING', 'SAVINGS', 'CASH'];
+const CASH_TYPES: readonly string[] = CASH_ACCOUNT_TYPES;
 const MONEY_TYPES = [TransactionType.INCOME, TransactionType.EXPENSE];
 
 export interface MonthCloseBlocker {

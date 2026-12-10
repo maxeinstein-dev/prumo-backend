@@ -1,5 +1,6 @@
 import { prisma } from '../../shared/db/prisma.js';
 import { AccountType, TransactionType } from '../../shared/enums/index.js';
+import { isCashAccountType } from '../accounts/money-definitions.js';
 import { invoicePaymentCardId, invoicePaymentOfCardWhere, isInvoicePayment, withoutPaymentMarkerWhere } from '../transactions/invoice-payment-link.js';
 import { dayString } from '../recurring-transactions/recurring-dates.js';
 import { buildFgtsForecast } from '../payroll/payroll-events.js';
@@ -78,7 +79,7 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
     select: { id: true, name: true, type: true, balance: true },
     orderBy: { createdAt: 'asc' },
   });
-  const cash = accounts.filter((a) => a.type === AccountType.CHECKING || a.type === AccountType.SAVINGS || a.type === AccountType.CASH);
+  const cash = accounts.filter((a) => isCashAccountType(a.type));
   const invest = accounts.filter((a) => a.type === AccountType.INVESTMENT);
   const cards = accounts.filter((a) => a.type === AccountType.CREDIT);
   const balanceIds = [...cash, ...invest].map((a) => a.id);

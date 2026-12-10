@@ -9,13 +9,16 @@
  * - Saved this month = what the "Investimentos" budget measures among the paid transfers into an investment account
  *   (P24); the goal is its limit. No such budget: no goal and nothing counted as saved. Money kept in a piggy bank
  *   inside a checking account is not saved (decision of 02/12/2026: it is for daily spending).
- * - Accumulated = the investments plus the reserves kept outside the accounts, as the net worth counts them.
+ * - Accumulated (P36): the savings goals and piggy banks plus the investments (the value of the portfolio), plus the
+ *   reserves kept outside the accounts (none today), see accumulatedCents in accounts/money-definitions.ts.
  * - A category is over when what was paid passed its limit; it will pass (forecast) when what was paid is within the
  *   limit and the planned entries take it past; it is ahead when, in the current month, its paid variable spending
  *   (the paid fixed charges left out of the pace) runs AHEAD_MARGIN_POINTS above the share of the month already gone
  *   and at least AHEAD_MIN_SHARE of the limit is paid. The General and the Investimentos budgets are never flagged.
  * - From the review (P26) only what may be a mistake shows here: possible double charges and new places.
  */
+
+import { accumulatedCents, type CardDebtSummary } from '../accounts/money-definitions.js';
 
 /** Points (percent of the limit) the variable spending must run above the share of the month gone. */
 export const AHEAD_MARGIN_POINTS = 25;
@@ -69,6 +72,8 @@ export interface HomeInput {
   review: readonly WatchItem[];
   investmentsCents: number;
   reservesCents: number;
+  /** What the savings goals and piggy banks hold (P36 "acumulado": goals + investments); absent counts as zero. */
+  goalsCents?: number;
   accumulatedEstimated: boolean;
 }
 
@@ -78,6 +83,10 @@ export interface HomeSummary {
   elapsedPercent: number;
   savings: { savedCents: number; goalCents: number | null; accumulatedCents: number; estimated: boolean };
   watch: { items: WatchItem[]; categories: WatchCategory[] };
+  /** P36: "dinheiro em conta" today (the loader adds it; the pure builder does not know it). */
+  moneyInAccountsCents?: number;
+  /** P36: "dívida do cartão", parcels included, with the invoice of the month apart; null when its read failed. */
+  cardDebt?: CardDebtSummary | null;
 }
 
 /** Share of `month` already gone on `today`, today included: 1 for a past month, 0 for a future one. */
@@ -113,12 +122,12 @@ export function categoryState(line: BudgetLine, elapsed: number): WatchState | n
  * The saved-against-goal block, shared by the Início and the Economias screen so both show the same numbers: the goal
  * and the saved come from the Investimentos budget, the accumulated from the net worth.
  */
-export function buildSavingsBlock(input: Pick<HomeInput, 'investmentsCategoryName' | 'budgets' | 'investmentsCents' | 'reservesCents' | 'accumulatedEstimated'>): HomeSummary['savings'] {
+export function buildSavingsBlock(input: Pick<HomeInput, 'investmentsCategoryName' | 'budgets' | 'investmentsCents' | 'reservesCents' | 'goalsCents' | 'accumulatedEstimated'>): HomeSummary['savings'] {
   const invest = input.investmentsCategoryName ? input.budgets.find((b) => b.categoryName === input.investmentsCategoryName) : undefined;
   return {
     savedCents: invest ? invest.paidCents : 0,
     goalCents: invest ? invest.limitCents : null,
-    accumulatedCents: input.investmentsCents + input.reservesCents,
+    accumulatedCents: accumulatedCents({ goalsCents: input.goalsCents, investmentsCents: input.investmentsCents, reservesCents: input.reservesCents }),
     estimated: input.accumulatedEstimated,
   };
 }

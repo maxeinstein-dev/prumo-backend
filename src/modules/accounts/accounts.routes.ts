@@ -16,6 +16,8 @@ import {
   adjustBalanceSchema,
 } from './accounts.schema.js';
 import * as accountsService from './accounts.service.js';
+import { loadCardDebtSummary } from './money-definitions.loader.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 import { deleteValuation, listValuations, saveValuation, valuationBodySchema } from './account-valuations.js';
 
 export async function accountRoutes(app: FastifyInstance) {
@@ -159,10 +161,12 @@ export async function accountRoutes(app: FastifyInstance) {
     await requireHouseholdMember(request, householdId);
 
     const summary = await accountsService.getAccountsSummary(householdId);
+    // P36 L1: the card debt (parcels included, the invoice of the month apart) is read apart: null when its read fails
+    const cardDebt = await loadCardDebtSummary(householdId, saoPauloToday()).catch(() => null);
 
     return reply.send({
       success: true,
-      data: summary,
+      data: { ...summary, cardDebt },
     });
   });
 

@@ -4,6 +4,7 @@ import { prisma } from '../../shared/db/prisma.js';
 import { NotFoundError, BadRequestError } from '../../shared/errors/index.js';
 import { fromCents, toCents } from '../transactions/credit-card-invoice-forecast.js';
 import { closingDayFromDue } from './closing-day.js';
+import { moneyInAccountsByCurrency, moneyInAccountsCents } from './money-definitions.js';
 import { CategoryName, AccountType, TransactionType } from '../../shared/enums/index.js';
 import { applyTransfer, updateBalanceForNormalTransaction, recalculateCreditCardLimit } from '../../shared/services/balance.service.js';
 import type {
@@ -835,7 +836,9 @@ export async function adjustBalance(
 }
 
 /**
- * Get account summary for a household
+ * Get account summary for a household.
+ * P36 L1: `byCurrency` and `moneyInAccountsCents` are "dinheiro em conta" (checking, savings and wallet): the investment
+ * and the card debt are no longer added into it. `byType` keeps the raw balance of each type (a card holds its debt there).
  */
 export async function getAccountsSummary(householdId: string) {
   const accounts = await prisma.account.findMany({
@@ -844,11 +847,11 @@ export async function getAccountsSummary(householdId: string) {
 
   // Totals are summed in integer cents and converted once at the end
   const typeCents: Record<string, number> = {};
-  const currencyCents: Record<string, number> = {};
   const summary = {
     totalAccounts: accounts.length,
     byType: {} as Record<string, { count: number; total: number }>,
     byCurrency: {} as Record<string, number>,
+    moneyInAccountsCents: 0,
   };
 
   for (const account of accounts) {
@@ -861,18 +864,12 @@ export async function getAccountsSummary(householdId: string) {
     }
     summary.byType[account.type].count++;
     typeCents[account.type] += cents;
-
-    // By currency
-    currencyCents[account.currency] = (currencyCents[account.currency] ?? 0) + cents;
   }
 
+  const balances = accounts.map((a) => ({ type: a.type, currency: a.currency, balanceCents: toCents(a.balance.toNumber()) }));
   for (const [type, cents] of Object.entries(typeCents)) summary.byType[type].total = fromCents(cents);
-  for (const [currency, cents] of Object.entries(currencyCents)) summary.byCurrency[currency] = fromCents(cents);
+  for (const [currency, cents] of Object.entries(moneyInAccountsByCurrency(balances))) summary.byCurrency[currency] = fromCents(cents);
+  summary.moneyInAccountsCents = moneyInAccountsCents(balances);
 
   return summary;
 }
-
-
-
-
-

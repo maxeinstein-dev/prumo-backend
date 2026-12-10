@@ -7,6 +7,7 @@ import { getBudgetSummary } from '../budgets/budgets.service.js';
 import { getReview } from '../review/review.service.js';
 import { buildHomeSummary, buildSavingsBlock, type BudgetLine, type HomeSummary } from './home-summary.js';
 import { loadNetWorth } from './net-worth.loader.js';
+import { loadCardDebtSummary, loadGoalsHeld, loadMoneyInAccountsCents } from '../accounts/money-definitions.loader.js';
 
 /** Most months the net worth walks back for the month shown (its own limit). */
 const NET_WORTH_MAX_MONTHS = 36;
@@ -95,14 +96,17 @@ export async function loadSavingsBlock(params: { householdId: string; month: str
   const invest = budgets.find((b) => b.categoryName === investmentsCategoryName);
   const lines = invest ? [await lineOf(householdId, month, invest)] : [];
   const { netWorth, shown, estimated } = await loadShownNetWorth(householdId, month, today);
+  // P36: the accumulated is the goals and piggy banks plus the investments (the value of the portfolio, from the net worth)
+  const goals = await loadGoalsHeld(householdId);
   const input = {
     investmentsCategoryName,
     budgets: lines,
     investmentsCents: shown ? toCents(shown.investments) : 0,
     reservesCents: shown ? toCents(shown.reserves) : 0,
+    goalsCents: goals.cents,
     accumulatedEstimated: estimated,
   };
-  return { input, savings: buildSavingsBlock(input), netWorth, shown };
+  return { input, savings: buildSavingsBlock(input), netWorth, shown, goals };
 }
 
 export async function loadHomeSummary(params: { householdId: string; month: string; today: string }): Promise<HomeSummary> {
@@ -112,6 +116,9 @@ export async function loadHomeSummary(params: { householdId: string; month: stri
   const { budgets, investmentsCategoryName } = await readBudgets(householdId, month);
   const lines: BudgetLine[] = await Promise.all(budgets.map((b) => lineOf(householdId, month, b)));
   const { shown, estimated } = await loadShownNetWorth(householdId, month, today);
+  const goals = await loadGoalsHeld(householdId);
+  // P36: the money in the accounts and the card debt come from the one definition; the debt is null when its read fails
+  const [moneyInAccountsCents, cardDebt] = await Promise.all([loadMoneyInAccountsCents(householdId), loadCardDebtSummary(householdId, today).catch(() => null)]);
 
   const review = month <= current ? await getReview(prisma as never, { householdId, month }) : null;
   // The Início looks for possible mistakes: an item whose entries are all still unpaid is a forecast the user typed
@@ -122,7 +129,7 @@ export async function loadHomeSummary(params: { householdId: string; month: stri
     : new Set<string>();
   const reviewItems = suggestions.filter((s) => (s.transactionIds ?? []).some((id) => paid.has(id)));
 
-  return buildHomeSummary({
+  const summary = buildHomeSummary({
     month,
     today,
     investmentsCategoryName,
@@ -130,6 +137,8 @@ export async function loadHomeSummary(params: { householdId: string; month: stri
     review: reviewItems.map((s) => ({ kind: s.kind, key: s.key, label: s.label, cents: s.oneOffCents ?? 0 })),
     investmentsCents: shown ? toCents(shown.investments) : 0,
     reservesCents: shown ? toCents(shown.reserves) : 0,
+    goalsCents: goals.cents,
     accumulatedEstimated: estimated,
   });
+  return { ...summary, moneyInAccountsCents, cardDebt };
 }

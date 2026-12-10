@@ -17,6 +17,7 @@ describe('getAccountsSummary', () => {
     expect(summary.byType.CHECKING).toEqual({ count: 2, total: 0.3 });
     expect(summary.byType.SAVINGS).toEqual({ count: 1, total: 0.3 });
     expect(summary.byCurrency.BRL).toBe(0.6);
+    expect(summary.moneyInAccountsCents).toBe(60);
     expect(summary.totalAccounts).toBe(3);
   });
 
@@ -24,6 +25,8 @@ describe('getAccountsSummary', () => {
     db.findMany.mockResolvedValue([row('CREDIT', 'BRL', '-10.05'), row('CHECKING', 'USD', '3.10')]);
     const summary = await getAccountsSummary('h1');
     expect(summary.byType.CREDIT).toEqual({ count: 1, total: -10.05 });
-    expect(summary.byCurrency).toEqual({ BRL: -10.05, USD: 3.1 });
+    // P36 L1: the card debt is not money in the account
+    expect(summary.byCurrency).toEqual({ USD: 3.1 });
+    expect(summary.moneyInAccountsCents).toBe(310);
   });
 });
