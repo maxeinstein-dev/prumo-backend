@@ -74,6 +74,8 @@ export interface CommitmentInput {
   postedCents: number;
   /** What is left to pay of the invoice (its statement minus the payments that cover it); absent: the whole statement. */
   remainingCents?: number;
+  /** What the card still owes from invoices before this one (P30 `previousOpenAmount`); absent: nothing. */
+  previousOpenCents?: number;
   /** Part of postedCents from installments. */
   installmentCents: number;
   /** Part of postedCents from recurrences already generated. The purchases are postedCents minus both parts. */
@@ -296,6 +298,7 @@ function invoiceReader(accountId: string, householdId: string, today: Date): (mo
       state: data.state,
       postedCents: toCents(data.statementTotal),
       remainingCents: toCents(data.remainingToPay ?? data.statementTotal),
+      previousOpenCents: toCents(data.previousOpenAmount ?? 0),
       installmentCents: toCents(data.statementInstallments ?? 0),
       recurringCents: toCents(data.statementRecurrences ?? 0),
       forecastCents: toCents(data.forecast.total),
@@ -306,14 +309,24 @@ function invoiceReader(accountId: string, householdId: string, today: Date): (mo
   };
 }
 
-/** Everything still to pay on a card: see `buildCardDebt`. */
+/** Everything still to pay on a card: see `buildCardDebt` and `getCardDebt`. */
 export interface CardDebt {
-  /** Whole statement (posted) of every unpaid invoice, in cents, positive. */
+  /**
+   * P36 "dívida do cartão", the one definition: what is still to pay on the card, in cents, positive. What it owes from
+   * invoices before the current month, plus what is left of every unpaid invoice from the current month on (parcels
+   * included). Every screen reads this number; the invoice of the month is `currentInvoiceCents`, apart.
+   */
   cents: number;
   /** Unpaid invoices that still hold an installment. */
   installmentInvoices: number;
   /** Last unpaid invoice month with an installment, 'YYYY-MM'; null when none. */
   lastMonth: string | null;
+  /** What is left to pay of the invoice of the current month (`remainingToPay`), part of `cents`. Absent from `buildCardDebt`. */
+  currentInvoiceCents?: number;
+  /** The whole statement of the current month's invoice (`invoiceAmount`), before any payment. Absent from `buildCardDebt`. */
+  currentInvoiceAmountCents?: number;
+  /** What the card still owes from invoices before the current month, part of `cents`. Absent from `buildCardDebt`. */
+  previousOpenCents?: number;
 }
 
 /** Pure: the statements of the invoices not paid yet, summed in whole cents; a paid invoice owes nothing. */
@@ -335,14 +348,25 @@ export function buildCardDebt(invoices: ReadonlyArray<Pick<CommitmentInput, 'mon
 /**
  * Everything that is still to be paid on a card (P27 L5, "Débito a quitar"): the statement of every invoice not paid
  * yet, from the current month to the last invoice that still holds an installment (at least the current and the next
- * month). It is the debt of today plus the parcels to come, so it is NOT the card debt of the net worth, which counts
- * only what is owed up to today (cardDebtAt). Read-only: it reuses the invoice calculation, month by month.
+ * month), plus what the card still owes from invoices before the current month. It is the debt of today plus the parcels
+ * to come, and the one "dívida do cartão" of P36: it is NOT the card debt of the net worth series, which counts only what
+ * is owed up to each date (cardDebtAt). Read-only: it reuses the invoice calculation, month by month.
  */
 export async function getCardDebt(accountId: string, householdId: string, options: { today?: Date } = {}): Promise<CardDebt> {
   const today = options.today ?? saoPauloTodayDate();
   const current = dayString(today).slice(0, 7);
   const invoices = await unpaidInstallmentInvoices(accountId, householdId, current, invoiceReader(accountId, householdId, today), addMonthKey(current, 1));
-  return buildCardDebt(invoices);
+  const debt = buildCardDebt(invoices);
+  // The walk always holds the current month first. What the card owes from before it is not on any invoice of the walk.
+  const first = invoices.find((i) => i.month === current);
+  const previousOpenCents = first?.previousOpenCents ?? 0;
+  return {
+    ...debt,
+    cents: debt.cents + previousOpenCents,
+    previousOpenCents,
+    currentInvoiceCents: first && first.state !== 'paid' ? (first.remainingCents ?? first.postedCents) : 0,
+    currentInvoiceAmountCents: first?.postedCents ?? 0,
+  };
 }
 
 /**

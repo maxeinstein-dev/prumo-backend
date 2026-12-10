@@ -42,7 +42,7 @@ describe('buildCardDebt', () => {
 
 describe('getCardDebt', () => {
   // statement and parcel part of each month's invoice; a paid state per month
-  let statements: Record<string, { total: number; installments: number; paid?: boolean }>;
+  let statements: Record<string, { total: number; installments: number; paid?: boolean; previousOpen?: number }>;
   beforeEach(() => {
     vi.clearAllMocks();
     statements = {};
@@ -54,6 +54,8 @@ describe('getCardDebt', () => {
           dueDate: `${month}-10`,
           state: s.paid ? 'paid' : 'open',
           statementTotal: s.total,
+          remainingToPay: s.paid ? 0 : s.total,
+          previousOpenAmount: s.previousOpen ?? 0,
           statementInstallments: s.installments,
           statementRecurrences: 0,
           statementInstallmentIds: s.installments > 0 ? ['i1'] : [],
@@ -68,7 +70,7 @@ describe('getCardDebt', () => {
     db.transaction.findFirst.mockResolvedValue({ date: new Date('2026-12-02T00:00:00.000Z') });
     statements = { '2026-12': { total: 1000, installments: 300 }, '2027-01': { total: 600, installments: 300 }, '2027-02': { total: 200, installments: 200 } };
     const debt = await getCardDebt('card-1', 'hh-1', { today: new Date('2026-12-10T00:00:00.000Z') });
-    expect(debt).toEqual({ cents: 180000, installmentInvoices: 3, lastMonth: '2027-02' });
+    expect(debt).toMatchObject({ cents: 180000, installmentInvoices: 3, lastMonth: '2027-02' });
   });
 
   it('leaves the invoice already paid out', async () => {
@@ -82,7 +84,25 @@ describe('getCardDebt', () => {
     db.transaction.findFirst.mockResolvedValue(null);
     statements = { '2026-12': { total: 400, installments: 0 }, '2027-01': { total: 150, installments: 0 }, '2027-02': { total: 999, installments: 0 } };
     const debt = await getCardDebt('card-1', 'hh-1', { today: new Date('2026-12-10T00:00:00.000Z') });
-    expect(debt).toEqual({ cents: 55000, installmentInvoices: 0, lastMonth: null });
+    expect(debt).toMatchObject({ cents: 55000, installmentInvoices: 0, lastMonth: null });
     expect(calculateCreditCardInvoice).toHaveBeenCalledTimes(2);
+  });
+
+  // P36 L1: one definition of the card debt: what the card owes from before the current month counts, and the invoice
+  // of the month comes apart
+  it('adds what the card still owes from before the current month, and gives the invoice of the month apart', async () => {
+    db.transaction.findFirst.mockResolvedValue(null);
+    statements = { '2026-12': { total: 400, installments: 0, previousOpen: 250 }, '2027-01': { total: 150, installments: 0 } };
+    const debt = await getCardDebt('card-1', 'hh-1', { today: new Date('2026-12-10T00:00:00.000Z') });
+    expect(debt).toEqual({ cents: 80000, installmentInvoices: 0, lastMonth: null, previousOpenCents: 25000, currentInvoiceCents: 40000, currentInvoiceAmountCents: 40000 });
+  });
+
+  it('a paid invoice of the month owes nothing, and it is not the invoice to pay', async () => {
+    db.transaction.findFirst.mockResolvedValue(null);
+    statements = { '2026-12': { total: 400, installments: 0, paid: true }, '2027-01': { total: 150, installments: 0 } };
+    const debt = await getCardDebt('card-1', 'hh-1', { today: new Date('2026-12-10T00:00:00.000Z') });
+    expect(debt.cents).toBe(15000);
+    expect(debt.currentInvoiceCents).toBe(0);
+    expect(debt.currentInvoiceAmountCents).toBe(40000);
   });
 });
