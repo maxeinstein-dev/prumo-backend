@@ -3,7 +3,7 @@ import { AccountType, TransactionType } from '../../shared/enums/index.js';
 import { isCashAccountType } from '../accounts/money-definitions.js';
 import { invoicePaymentCardId, invoicePaymentOfCardWhere, isInvoicePayment, withoutPaymentMarkerWhere } from '../transactions/invoice-payment-link.js';
 import { dayString } from '../recurring-transactions/recurring-dates.js';
-import { buildFgtsForecast } from '../payroll/payroll-events.js';
+import { buildFgtsForecast, fgtsBalanceOfMonth } from '../payroll/payroll-events.js';
 import { employmentInclude, toEmploymentData } from '../payroll/payroll.links.js';
 import { saoPauloToday, saoPauloTodayDate } from '../../shared/utils/sao-paulo-today.js';
 import { SETTLEMENT_LINK, isSettlement } from '../transactions/settlement-income.js';
@@ -225,7 +225,8 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
   });
   const fgts: FgtsInput[] = employments.map((row) => {
     const forecast = buildFgtsForecast(toEmploymentData(row), first, last, today);
-    return { id: row.id, name: row.employer, byMonth: new Map(forecast.months.map((m) => [m.month, m.accumulatedCents])) };
+    // The month in course is read on today (the same balance the employment detail shows), the others at their end
+    return { id: row.id, name: row.employer, byMonth: new Map(forecast.months.map((m) => [m.month, fgtsBalanceOfMonth(forecast, m.month, today)])) };
   });
 
   // Realized income and expense of each month, and what went into the investment accounts.
