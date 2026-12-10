@@ -1,0 +1,32 @@
+import { prisma } from '../../shared/db/prisma.js';
+import { AccountType } from '../../shared/enums/index.js';
+import { getCardDebt } from '../transactions/credit-card-commitment.js';
+import { goalIdsWithOpenPositions } from '../investments/investments.goals.js';
+import { buildCardDebtSummary, goalsHeldCents, moneyInAccountsCents, type CardDebtSummary } from './money-definitions.js';
+
+const cents = (d: { toNumber(): number }): number => Math.round(d.toNumber() * 100);
+
+/** "Dinheiro em conta" of the household today, in cents (see money-definitions.ts). */
+export async function loadMoneyInAccountsCents(householdId: string): Promise<number> {
+  const accounts = await prisma.account.findMany({ where: { householdId, isActive: true }, select: { type: true, balance: true } });
+  return moneyInAccountsCents(accounts.map((a) => ({ type: a.type, balanceCents: cents(a.balance) })));
+}
+
+/** "Dívida do cartão" of every active card of the household as of `today` ('YYYY-MM-DD'), see getCardDebt. */
+export async function loadCardDebtSummary(householdId: string, today: string): Promise<CardDebtSummary> {
+  const cards = await prisma.account.findMany({
+    where: { householdId, isActive: true, type: AccountType.CREDIT },
+    select: { id: true, name: true },
+    orderBy: { createdAt: 'asc' },
+  });
+  const asOf = new Date(`${today}T00:00:00.000Z`);
+  const debts = await Promise.all(cards.map(async (c) => ({ accountId: c.id, name: c.name, debt: await getCardDebt(c.id, householdId, { today: asOf }) })));
+  return buildCardDebtSummary(debts);
+}
+
+/** What the savings goals and piggy banks hold (cents) and how many there are; see goalsHeldCents. */
+export async function loadGoalsHeld(householdId: string): Promise<{ cents: number; count: number }> {
+  const rows = await prisma.savingsGoal.findMany({ where: { householdId }, select: { id: true, currentAmount: true } });
+  const withPositions = await goalIdsWithOpenPositions(rows.map((g) => g.id));
+  return { cents: goalsHeldCents(rows.map((g) => ({ id: g.id, currentCents: cents(g.currentAmount) })), withPositions), count: rows.length };
+}

@@ -1,0 +1,86 @@
+/**
+ * P36 L1: the one definition of each money number the screens show. Pure: no database, no clock. Money in whole cents.
+ * Every route that shows one of these reads it from here (through money-definitions.loader.ts), so two screens never
+ * add the same thing in two ways.
+ *
+ * - "Dinheiro em conta": the balance of the checking accounts, wallets and savings accounts. An investment account is
+ *   not money in the account (it is in Economias and in the Patrimônio) and a card is not an account to spend from.
+ * - "Dívida do cartão": everything still to pay on the credit cards, parcels to come included (`getCardDebt`, built on
+ *   the P30 invoice amounts: previousOpenAmount + remainingToPay of each unpaid invoice). The invoice of the month is
+ *   shown apart (`currentInvoiceCents`), never as the debt.
+ * - "Acumulado": the savings goals and piggy banks plus the investments (the value of the portfolio, P29). A goal worth
+ *   its investment positions is not added: its value is already in the investments.
+ */
+import type { CardDebt } from '../transactions/credit-card-commitment.js';
+
+/** The account types that hold money to spend: checking, savings and cash (wallet). */
+export const CASH_ACCOUNT_TYPES = ['CHECKING', 'SAVINGS', 'CASH'] as const;
+
+export const isCashAccountType = (type: string): boolean => (CASH_ACCOUNT_TYPES as readonly string[]).includes(type);
+
+export interface BalanceAccount {
+  type: string;
+  currency?: string;
+  balanceCents: number;
+}
+
+/** "Dinheiro em conta": the balances of the cash accounts, in cents. Investments and cards are left out. */
+export function moneyInAccountsCents(accounts: ReadonlyArray<Pick<BalanceAccount, 'type' | 'balanceCents'>>): number {
+  return accounts.reduce((sum, a) => (isCashAccountType(a.type) ? sum + a.balanceCents : sum), 0);
+}
+
+/** "Dinheiro em conta" by currency, in cents. */
+export function moneyInAccountsByCurrency(accounts: ReadonlyArray<BalanceAccount>): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const a of accounts) {
+    if (!isCashAccountType(a.type)) continue;
+    const currency = a.currency ?? 'BRL';
+    out[currency] = (out[currency] ?? 0) + a.balanceCents;
+  }
+  return out;
+}
+
+/** The "dívida do cartão" of the household, in cents: the total, the invoice of the month apart, and each card. */
+export interface CardDebtSummary {
+  /** Everything still to pay on every card, parcels included. */
+  totalCents: number;
+  /** What is left to pay of the invoice of the current month (part of `totalCents`). */
+  currentInvoiceCents: number;
+  /** The whole statement of the invoice of the current month, before any payment. */
+  currentInvoiceAmountCents: number;
+  /** What the cards still owe from invoices before the current month (part of `totalCents`). */
+  previousOpenCents: number;
+  /** Unpaid invoices that still hold a parcel. */
+  installmentInvoices: number;
+  /** Last unpaid invoice month with a parcel, 'YYYY-MM'; null when none. */
+  lastMonth: string | null;
+  cards: Array<{ accountId: string; name: string; totalCents: number; currentInvoiceCents: number }>;
+}
+
+export function buildCardDebtSummary(cards: ReadonlyArray<{ accountId: string; name: string; debt: CardDebt }>): CardDebtSummary {
+  let lastMonth: string | null = null;
+  for (const { debt } of cards) if (debt.lastMonth !== null && (lastMonth === null || debt.lastMonth > lastMonth)) lastMonth = debt.lastMonth;
+  const sum = (pick: (d: CardDebt) => number) => cards.reduce((total, c) => total + pick(c.debt), 0);
+  return {
+    totalCents: sum((d) => d.cents),
+    currentInvoiceCents: sum((d) => d.currentInvoiceCents ?? 0),
+    currentInvoiceAmountCents: sum((d) => d.currentInvoiceAmountCents ?? 0),
+    previousOpenCents: sum((d) => d.previousOpenCents ?? 0),
+    installmentInvoices: sum((d) => d.installmentInvoices),
+    lastMonth,
+    cards: cards.map((c) => ({ accountId: c.accountId, name: c.name, totalCents: c.debt.cents, currentInvoiceCents: c.debt.currentInvoiceCents ?? 0 })),
+  };
+}
+
+/**
+ * What the savings goals and piggy banks hold, in cents. A goal worth its open investment positions holds nothing of
+ * its own (its value is in the positions, hence in the investments): it is left out so nothing is counted twice.
+ */
+export function goalsHeldCents(goals: ReadonlyArray<{ id: string; currentCents: number }>, withPositions: ReadonlySet<string>): number {
+  return goals.reduce((sum, g) => (withPositions.has(g.id) ? sum : sum + g.currentCents), 0);
+}
+
+/** "Acumulado": the goals and piggy banks plus the investments (and the reserves kept outside the accounts, none today). */
+export function accumulatedCents(parts: { goalsCents?: number; investmentsCents: number; reservesCents?: number }): number {
+  return (parts.goalsCents ?? 0) + parts.investmentsCents + (parts.reservesCents ?? 0);
+}
