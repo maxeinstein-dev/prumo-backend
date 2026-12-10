@@ -662,7 +662,12 @@ async function loadCardContext(
       select: { id: true, amount: true, date: true, accountId: true, description: true },
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
     });
-    for (const p of found) taggedById.set(p.id, { id: p.id, amount: p.amount.toNumber(), date: p.date, accountId: p.accountId, description: p.description });
+    for (const p of found) {
+      // The old key is Cartões' key of the CURRENT invoice for a card due before its closing: a payment of the current invoice (made
+      // after this statement closed) must not be taken for the previous invoice's, or an adjust would undo it.
+      if (paymentKey === legacyPrevious && paymentKey !== previous && closingDate && storedDateString(p.date) >= closingDate) continue;
+      taggedById.set(p.id, { id: p.id, amount: p.amount.toNumber(), date: p.date, accountId: p.accountId, description: p.description });
+    }
   }
   const taggedPayments: RecordedPayment[] = [...taggedById.values()].sort((a, b) => b.date.getTime() - a.date.getTime());
   // A payment tagged to the invoice but recorded on the card itself (a refund the bank netted out, say) is not money that
@@ -789,7 +794,8 @@ function paymentDto(
     proposal,
     invoiceAmount: invoiceCents === null ? null : invoiceCents / 100,
     exceedsInvoice,
-    defaultApply: proposal !== 'ok' && !exceedsInvoice,
+    // An adjust undoes payments already recorded and records one: never ticked for the user, who ticks it if they want it.
+    defaultApply: proposal === 'create' && !exceedsInvoice,
   };
 }
 
@@ -1269,6 +1275,11 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
   if (paymentDtoNow?.exceedsInvoice) {
     warnings.push(
       `O pagamento de ${formatBRL(paymentDtoNow.amount)} em ${formatDay(paymentDtoNow.date)} é maior que a fatura de ${paymentDtoNow.invoiceMonthKey} no Prumo (${formatBRL(paymentDtoNow.invoiceAmount!)}): pode ser de outra fatura ou haver compras faltando. Ele vem desmarcado; confira antes de registrar.`,
+    );
+  }
+  if (paymentDtoNow?.proposal === 'adjust') {
+    warnings.push(
+      `O pagamento de ${formatBRL(paymentDtoNow.amount)} do OFX difere do registrado no Prumo: ajustar desfaz o pagamento registrado da fatura de ${paymentDtoNow.invoiceMonthKey} e registra outro com o valor e a data do OFX. Por isso vem desmarcado; marque se quiser ajustar.`,
     );
   }
   if (context.recordedPayments.length > 1 && result.payment && paymentProposal(result.payment.line, context.recordedPayments) === 'adjust') {
@@ -2095,6 +2106,7 @@ export function confirmClosingDate(
   request: Pick<CardOfxConfirmRequest, 'periodEnd' | 'monthSource'>,
   month: MaxFinMonth,
   card: Pick<ResolvedCardAccount, 'dueDay' | 'closingDay'>,
+  lines: ReadonlyArray<{ date: string }> = [],
 ): string | undefined {
   if (request.monthSource === 'override') return undefined;
   if (request.periodEnd) {
@@ -2111,7 +2123,15 @@ export function confirmClosingDate(
   }
   const effective = effectiveClosingDay(card);
   if (effective && card.dueDay != null && card.dueDay <= effective) {
-    throw new BadRequestError('periodEnd is required for a card due before its closing day: send the preview\'s period.end.');
+    // No closing day configured and the due day comes before the derived closing: derive the closing date the same way, and refuse only
+    // when a line sits on it or after it (the file's real closing is then another day, so the window could differ from the preview's).
+    const closingMonth = addMonths(month, -1);
+    const lastDay = new Date(Date.UTC(closingMonth.year, closingMonth.month, 0)).getUTCDate();
+    const derived = `${String(closingMonth.year).padStart(4, '0')}-${String(closingMonth.month).padStart(2, '0')}-${String(Math.min(effective, lastDay)).padStart(2, '0')}`;
+    if (lines.some((l) => l.date >= derived)) {
+      throw new BadRequestError(`periodEnd is required: a line is dated on or after ${derived}, the closing day derived for this card; send the preview's period.end.`);
+    }
+    return derived;
   }
   return undefined;
 }
@@ -2134,7 +2154,7 @@ export async function confirmCardOfxImport(params: ConfirmCardOfxParams): Promis
   const selected = new Set(parseSelectedGroups(request.selectedGroups, new Set(lineByRef.keys())));
 
   // Recompute on what is stored now; apply only the selected groups that still exist.
-  const context = await loadCardContext(account, month, lines, undefined, request.ledgerBalance ?? null, confirmClosingDate(request, month, account));
+  const context = await loadCardContext(account, month, lines, undefined, request.ledgerBalance ?? null, confirmClosingDate(request, month, account, lines));
   const invoiceMonth = context.previousKey;
   const result = reconcileCardOfx(context.input);
   const ticked = result.proposals.filter((p) => selected.has(p.group));

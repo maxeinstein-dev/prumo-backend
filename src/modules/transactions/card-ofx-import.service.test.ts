@@ -323,6 +323,8 @@ describe('card OFX import: a month that has sheet rows', () => {
     expect(preview.warnings).toEqual([
       expect.stringContaining('sobram linhas da planilha'),
       expect.stringContaining('é maior que a fatura de 2026-09'),
+      // P38 L2 fourth review: an adjust that undoes the recorded payment is described and comes unticked.
+      expect.stringContaining('ajustar desfaz o pagamento registrado'),
       expect.stringContaining('Sobram R$ 77,00 na planilha e R$ 40,00 no OFX'),
     ]);
   });

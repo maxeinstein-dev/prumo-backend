@@ -206,17 +206,24 @@ describe('card OFX import (L2 third review): month override, periodEnd coherence
     expect(store.transactions).toHaveLength(before);
   });
 
-  it('an old client (no periodEnd, no monthSource): a card with a closing day gets the preview\'s window; one whose closing is only derived from a due day before it is refused', async () => {
+  it('an old client (no periodEnd, no monthSource): a card with a closing day gets the preview\'s window; one whose closing is only derived from a due day before it is derived too, and refused only when a line sits on or after that day', async () => {
     const card = cardWith(28, 5);
     seedTransaction({ householdId: HH, accountId: CARD, type: 'EXPENSE', amount: 729.9, date: '2026-08-10', description: 'Compra antiga' });
     const preview = await stmt(card);
     await confirmCardOfxImport({ request: confirmRequest(preview, { periodEnd: undefined, payment: { apply: true, sourceAccountId: BANK } }), account: card });
     expect(fakeServices.payCreditCardInvoice).toHaveBeenCalledWith(expect.objectContaining({ month: '2026-08' }));
 
+    // A card with no closing day and a due day before its (derived) closing: the closing date is derived the same way. The confirm
+    // refuses only when a line is dated on that derived closing day or after it (the file's real closing is then another one).
     resetStore();
     const derived = cardWith(null, 3);
-    const p2 = await buildCardOfxPreview({ account: derived, buffer: ofx([{ fitid: 'a', date: '20260910', amount: '-40.00', memo: 'Livraria Nova' }], '20260826', '20260926') });
-    await expect(confirmCardOfxImport({ request: confirmRequest(p2, { periodEnd: undefined }), account: derived })).rejects.toMatchObject({ statusCode: 400 });
+    const quiet = await buildCardOfxPreview({ account: derived, buffer: ofx([{ fitid: 'a', date: '20260910', amount: '-40.00', memo: 'Livraria Nova' }], '20260826', '20260926') });
+    await expect(confirmCardOfxImport({ request: confirmRequest(quiet, { periodEnd: undefined }), account: derived })).resolves.toBeTruthy();
+
+    resetStore();
+    const risky = cardWith(null, 3);
+    const edge = await buildCardOfxPreview({ account: risky, buffer: ofx([{ fitid: 'a', date: '20260926', amount: '-40.00', memo: 'Livraria Nova' }], '20260826', '20260927') });
+    await expect(confirmCardOfxImport({ request: confirmRequest(edge, { periodEnd: undefined }), account: risky })).rejects.toMatchObject({ statusCode: 400 });
   });
 });
 
@@ -241,3 +248,19 @@ describe('card OFX import (L2 third review): an installment recorded by an earli
   });
 });
 
+
+
+describe('card OFX import (L2 fourth review): an adjust that undoes recorded payments is never ticked by default', () => {
+  it('proposal adjust comes with defaultApply false and a warning saying what would be undone', async () => {
+    const card = cardWith(2, 9);
+    seedTransaction({ householdId: HH, accountId: CARD, type: 'EXPENSE', amount: 600, date: '2026-08-10', description: 'Compra antiga' });
+    seedTransaction({ householdId: HH, accountId: BANK, type: 'EXPENSE', amount: 480, date: '2026-09-03', description: 'Pagamento de fatura - 09/2026', attachmentUrl: 'invoice_pay:card-1:2026-8' });
+    const preview = await buildCardOfxPreview({
+      account: card,
+      buffer: ofx([{ fitid: 'p', date: '20260903', amount: '500.00', memo: 'Pagamento recebido' }, { fitid: 'a', date: '20260910', amount: '-40.00', memo: 'Livraria Nova' }], '20260902', '20261002'),
+    });
+
+    expect(preview.payment).toMatchObject({ proposal: 'adjust', exceedsInvoice: false, defaultApply: false });
+    expect(preview.warnings.join(' ')).toMatch(/desfaz o pagamento registrado.*vem desmarcado/);
+  });
+});

@@ -201,4 +201,34 @@ describe.skipIf(!adminUrl)('card OFX (L2 second review) on a real database', () 
     expect(result.payment).toBeNull();
     expect(await prisma.transaction.count({ where: { householdId, description: { startsWith: 'Pagamento de fatura' } } })).toBe(1);
   });
+
+  it('the old key also holds the CURRENT invoice\'s payment (card due before its closing): only a payment dated before the closing counts, so it is never undone', async () => {
+    const card = await prisma.account.create({
+      data: { householdId, name: 'Cartao vence dia 3 b', type: 'CREDIT', closingDay: null, dueDay: 3, creditLimit: 5000, totalLimit: 5000, availableLimit: 5000 },
+    });
+    const resolved = { id: card.id, name: card.name, type: 'CREDIT' as never, householdId, dueDay: 3, closingDay: null };
+    const { invoicePaymentWrite } = await import('./invoice-payment-link.js');
+    const pay = (amount: number, date: string, description: string) =>
+      prisma.transaction.create({
+        data: { householdId, accountId: bankId, type: 'EXPENSE', amount, date: new Date(`${date}T00:00:00Z`), description, paid: true, ...invoicePaymentWrite(card.id, '2026-09') } as never,
+      });
+    // The previous invoice, paid near its old due day; and the invoice of this very statement, already paid after the closing (26/09).
+    await pay(500, '2026-09-01', 'Pagamento de fatura - 09/2026 (importação)');
+    await pay(480, '2026-10-02', 'Pagamento da fatura atual');
+    const buffer = ofx(
+      [{ fitid: 'cp', date: '20260901', amount: '500.00', memo: 'Pagamento recebido' }, { fitid: 'cq', date: '20260910', amount: '-40.00', memo: 'Livraria Nova' }],
+      '20260826', '20260926',
+    );
+
+    const preview = await ofxService.buildCardOfxPreview({ account: resolved, buffer });
+
+    expect(preview.payment).toMatchObject({ proposal: 'ok' });
+    expect(preview.payment!.recorded).toMatchObject({ amount: 500 });
+    const result = await ofxService.confirmCardOfxImport({
+      request: requestFor(preview, { selectedGroups: [], payment: { apply: true, sourceAccountId: bankId }, periodEnd: preview.period.end }) as never,
+      account: resolved as never,
+    });
+    expect(result.payment).toBeNull();
+    expect(await prisma.transaction.count({ where: { householdId, accountId: bankId, description: 'Pagamento da fatura atual' } })).toBe(1);
+  });
 });
