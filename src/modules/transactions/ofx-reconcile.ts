@@ -58,6 +58,7 @@ import { normalizeLabel } from './maxfin-import.helpers.js';
 import { recurrenceNameKeys } from '../recurring-transactions/recurring-aliases.js';
 import { normalizeDescription } from '../recurring-transactions/detect.js';
 import { isCaptureFutureRef } from '../captures/capture-installments.js';
+import { expectedInstallmentInvoice, ordinalKey, withinOriginTolerance } from './installment-invoice-check.js';
 
 export type ReconcileLine = CardOfxStatementLine;
 
@@ -199,6 +200,13 @@ export interface ReconcileInput {
    * the bank dated outside the window (the original purchase day) that is matched to a row inside it does not move the row out.
    */
   window?: { start: string; end: string } | null;
+  /** The card's effective closing day (the invoice rule); with `window` it lets an installment's bank day be checked against the invoice it belongs to. */
+  closingDay?: number | null;
+  /**
+   * installmentId -> the purchase day of that series on the card (the "Compra original" note of one of its rows, else the day of its
+   * installment 1). A line NN/TT only joins a stored series whose purchase day matches its bank day (a few days of tolerance).
+   */
+  seriesOrigin?: ReadonlyMap<string, string>;
 }
 
 export type PaymentBasis = 'ledger' | 'reference' | 'dominant' | 'ambiguous' | 'single';
@@ -253,6 +261,8 @@ export interface ReconcileProposal {
   partnerGroup: string | null;
   /** create of a partial credit: the purchase it comes from when there is one clear candidate; null otherwise. */
   origin: RefundOrigin | null;
+  /** installment-invoice-differs: 'YYYY-MM' of the invoice the installment belongs to by its bank day, when it is not this statement's. */
+  expectedInvoice: string | null;
   /** value-differs: why "update the amount" is not offered for the target (the pair stays: create another or leave); else null. */
   updateBlocked: UpdateBlock | null;
 }
@@ -583,7 +593,7 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
     kind: ProposalKind,
     states: LineState[],
     target: RowState | null,
-    extra: Partial<Pick<ReconcileProposal, 'defaultSelected' | 'ambiguous' | 'result' | 'futureNumbers' | 'futureBaseRef' | 'tieBroken' | 'reason' | 'counterpart' | 'differenceCents' | 'origin' | 'updateBlocked' | 'partnerGroup'>> & {
+    extra: Partial<Pick<ReconcileProposal, 'defaultSelected' | 'ambiguous' | 'result' | 'futureNumbers' | 'futureBaseRef' | 'tieBroken' | 'reason' | 'counterpart' | 'differenceCents' | 'origin' | 'updateBlocked' | 'partnerGroup' | 'expectedInvoice'>> & {
       absorbed?: RowState[];
     } = {},
   ): void => {
@@ -615,6 +625,7 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
       origin: extra.origin ?? null,
       updateBlocked: extra.updateBlocked ?? null,
       partnerGroup: extra.partnerGroup ?? null,
+      expectedInvoice: extra.expectedInvoice ?? null,
     });
   };
 
@@ -750,6 +761,27 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
     }
   }
 
+  // The bank day of an installment line is the PURCHASE day when it is installment 1 or dated before the window (the issuer's habit of
+  // dating NN on the original purchase day); inside the window it is just the statement's own day and says nothing.
+  const purchaseDayOf = (state: LineState): string | null => {
+    const inst = state.line.installment;
+    if (!inst || state.line.kind !== 'purchase') return null;
+    // A date past the window's end is not a purchase day this statement can speak about (the statement lists nothing after its closing).
+    if (input.window && state.line.date >= input.window.end) return null;
+    if (inst.number === 1) return state.line.date;
+    return input.window && state.line.date < input.window.start ? state.line.date : null;
+  };
+  /** Lines that found a series with the same N/M and amount but another purchase day: they are another purchase (held in step 7). */
+  const seriesMismatch = new Map<LineState, StoredCardRow>();
+  /** True when the stored row's series began on another day than the line's purchase day. */
+  const otherSeries = (state: LineState, row: StoredCardRow): boolean => {
+    const day = purchaseDayOf(state);
+    const origin = row.installmentId ? input.seriesOrigin?.get(row.installmentId) : undefined;
+    if (!day || !origin || withinOriginTolerance(day, origin)) return false;
+    if (!seriesMismatch.has(state)) seriesMismatch.set(state, row);
+    return true;
+  };
+
   // 3. Exact, one to one: same type and amount, or one cent apart when both sides carry the same installment N/M
   // (installment rounding: the sheet row keeps its own amount). Equal N/M goes first, then the exact amount, then
   // words in common.
@@ -769,6 +801,7 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
         const sameInstallment =
           row.installment !== null && inst !== null && row.installment.number === inst.number && row.installment.total === inst.total;
         if (delta !== 0 && !sameInstallment) continue;
+        if (sameInstallment && row.row.installmentId && otherSeries(state, row.row)) continue;
         pairs.push({ row, state, inst: sameInstallment ? 1 : 0, exact: delta === 0 ? 1 : 0, shared: sharedWordCount(row.words, state.words) });
       }
     }
@@ -890,7 +923,7 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
     const inst = state.line.installment!;
     const ownPlan = `ofx:${fitidToken(state.line.fitid)}`;
     const pool = (futuresByKey.get(`${inst.number}/${inst.total}`) ?? []).filter(
-      (f) => !f.used && Math.abs(f.cents - state.cents) <= futureToleranceCents(f, inst.total),
+      (f) => !f.used && Math.abs(f.cents - state.cents) <= futureToleranceCents(f, inst.total) && !otherSeries(state, f.row),
     );
     // P31: a sheet future carries the name the user gave the purchase and the bank memo carries the shop, so they rarely
     // share a word: a lone candidate is adopted. Only when two or more candidates (same card, N/M, amount) compete does
@@ -1268,7 +1301,27 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
         heldCounterpart = changed.row;
       }
       const refundOrigin = part.length === 1 && part[0]!.line.kind === 'refund' ? findRefundOrigin(part[0]!, lines, [...new Map([...input.sheetRows, ...input.legacy, ...(input.refundOriginRows ?? [])].map((r) => [r.id, r] as const)).values()], standingForLines(lines, proposals, [...new Map([...input.sheetRows, ...input.legacy, ...(input.refundOriginRows ?? [])].map((r) => [r.id, r] as const)).values()])) : null;
+      // The bank day of an installment says which purchase it is and which invoice it falls in: a line that met another purchase's series,
+      // or whose invoice is not this statement's, is not recorded without the user (never silently in the wrong month).
+      const first = part[0]!;
+      const mismatch = seriesMismatch.get(first) ?? null;
+      let expectedInvoice: string | null = null;
+      const day = purchaseDayOf(first);
+      if (day && input.window && input.closingDay) {
+        const here = Number(input.window.end.slice(0, 4)) * 12 + Number(input.window.end.slice(5, 7)) - 1;
+        const expected = expectedInstallmentInvoice(day, first.line.installment!.number, input.closingDay);
+        if (expected !== here) expectedInvoice = ordinalKey(expected);
+      }
+      if (selected && mismatch) {
+        selected = false;
+        reason = 'installment-series-differs';
+        heldCounterpart = mismatch;
+      } else if (selected && expectedInvoice) {
+        selected = false;
+        reason = 'installment-invoice-differs';
+      }
       propose('create', part, null, {
+        expectedInvoice: reason === 'installment-invoice-differs' ? expectedInvoice : null,
         origin: refundOrigin,
         defaultSelected: selected,
         reason,

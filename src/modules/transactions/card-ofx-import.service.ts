@@ -11,6 +11,7 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { effectiveClosingDay } from '../accounts/closing-day.js';
 import { creditCardInvoiceWindow } from './credit-card-invoice-window.js';
+import { originNote, parseOriginNote } from './installment-invoice-check.js';
 import { BadRequestError, NotFoundError } from '../../shared/errors/app-error.js';
 import { AccountType, CategoryName, CategoryType, TransactionType, getCategoriesByType } from '../../shared/enums/index.js';
 import { isCustomCategoryName, toCustomCategoryId } from '../../shared/utils/categoryHelpers.js';
@@ -703,6 +704,36 @@ async function loadCardContext(
     paymentReference = net > 0 ? net / 100 : null;
   }
 
+  // Where each stored series began (its purchase day), only when that is trustworthy: the "Compra original" note of its rows (rows that
+  // disagree with each other: no origin), or the day of installment 1 of a series the OFX import created (`ofx:`). A MaxFin sheet series
+  // (`maxfin:<slug>:<total>`) has no purchase day of its own: the sheet dates every row on the 1st of its tab and the id is shared by
+  // every purchase of that slug and total, so without a note it is not checked (it reconciles as it always did).
+  const seriesIds = Array.from(new Set([...sheetRows, ...futures].map((r) => r.installmentId).filter((id): id is string => !!id)));
+  const seriesOrigin = new Map<string, string>();
+  if (seriesIds.length > 0) {
+    const members = await prisma.transaction.findMany({
+      where: { householdId, accountId: card.id, installmentId: { in: seriesIds } },
+      select: { installmentId: true, installmentNumber: true, date: true, notes: true },
+      orderBy: [{ installmentNumber: 'asc' }, { date: 'asc' }, { id: 'asc' }],
+    });
+    const noted = new Map<string, Set<string>>();
+    const firstDay = new Map<string, string>();
+    for (const m of members) {
+      if (!m.installmentId) continue;
+      const day = parseOriginNote(m.notes);
+      if (day) noted.set(m.installmentId, (noted.get(m.installmentId) ?? new Set<string>()).add(day));
+      else if (m.installmentNumber === 1 && m.installmentId.startsWith('ofx:') && !firstDay.has(m.installmentId)) firstDay.set(m.installmentId, storedDateString(m.date));
+    }
+    for (const id of seriesIds) {
+      const days = noted.get(id);
+      if (days) {
+        if (days.size === 1) seriesOrigin.set(id, [...days][0]!);
+      } else if (firstDay.has(id)) {
+        seriesOrigin.set(id, firstDay.get(id)!);
+      }
+    }
+  }
+
   const earliestSheetMonth = await loadEarliestSheetMonth(householdId, card.id);
   // History = purchases dated before the calendar month of the first sheet month (the sheet never covered them).
   const historyBefore = earliestSheetMonth ? `${earliestSheetMonth}-01` : null;
@@ -724,6 +755,8 @@ async function loadCardContext(
       neighbourRows,
       refundOriginRows,
       window: invoice.window,
+      closingDay: effectiveClosingDay(card),
+      seriesOrigin,
       vanished,
       neighbourStatementMonths: new Set(
         neighbourRows
@@ -979,6 +1012,7 @@ function toProposalDto(p: ReconcileProposal): CardOfxProposal {
     origin: p.origin,
     updateBlocked: p.updateBlocked,
     partnerGroup: p.partnerGroup,
+    expectedInvoice: p.expectedInvoice,
   };
 }
 
@@ -1256,6 +1290,31 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
     const listed = thirdParty.slice(0, 5).map((p) => `${lineByRef.get(p.refs[0]!)!.memo} (${formatBRL(lineByRef.get(p.refs[0]!)!.amount)} em ${formatDay(lineByRef.get(p.refs[0]!)!.date)})`).join('; ');
     warnings.push(
       `${thirdParty.length} compra(s) com um "Pagamento recebido" de mesmo valor parecem compras de terceiro pagas antecipadamente: ${listed}. A prévia não lança essas despesas nem os pagamentos (vêm desmarcados, juntos); o que ficou de fora explica a diferença do fechamento. Para registrar uma delas, marque a compra e o pagamento juntos.`,
+    );
+  }
+  const wrongInvoice = result.proposals.filter((p) => p.reason === 'installment-invoice-differs');
+  if (wrongInvoice.length > 0) {
+    const here = monthKey(addMonths(context.previousKey, 1));
+    warnings.push(
+      wrongInvoice
+        .slice(0, 5)
+        .map((p) => {
+          const l = lineByRef.get(p.refs[0]!)!;
+          return `a parcela ${l.installment!.number}/${l.installment!.total} (${l.merchant}), de uma compra de ${formatDay(l.date)}, cai na fatura de ${p.expectedInvoice} e não nesta (${here})`;
+        })
+        .join('; ') + '. Vem desmarcada: confira se o arquivo é o do mês certo ou se o banco adiantou ou atrasou a parcela; nada é gravado em outro mês.',
+    );
+  }
+  const otherSeries = result.proposals.filter((p) => p.reason === 'installment-series-differs');
+  if (otherSeries.length > 0) {
+    warnings.push(
+      otherSeries
+        .slice(0, 5)
+        .map((p) => {
+          const l = lineByRef.get(p.refs[0]!)!;
+          return `a parcela ${l.installment!.number}/${l.installment!.total} (${l.merchant}), de uma compra de ${formatDay(l.date)}, tem o valor de uma série do Prumo que começou em outra data (${p.counterpart!.description}, ${formatBRL(p.counterpart!.amount)} em ${formatDay(p.counterpart!.date)}): é outra compra`;
+        })
+        .join('; ') + '. Vem desmarcada para não juntar duas compras parceladas de mesmo valor e total.',
     );
   }
   const selectedAdvances = advanceProposals.filter((p) => p.defaultSelected);
@@ -1867,6 +1926,9 @@ async function createLines(ctx: CreateContext, refs: string[], fixedCategory?: s
           amount: line.amount,
           description: line.memo.slice(0, MAX_DESCRIPTION),
           ...(origin ? { notes: clampText(`Crédito parcial de ${origin.description} (${formatBRL(origin.amount)} em ${formatDay(origin.date)})`, MAX_NOTES) } : {}),
+          // The bank day of an installment that is the purchase day (installment 1, or dated before the window) is kept, so a later statement can
+          // check the series against it.
+          ...(installment && purchaseDayKnown(line, ctx.window) ? { notes: originNote(line.date) } : {}),
           date: parseLocalDateString(recordedDay),
           paid: true,
           isSplit: false,
@@ -1945,7 +2007,7 @@ async function createFutureInstallments(ctx: CreateContext, proposal: ReconcileP
           amount: base.amount,
           description: futureInstallmentMemo(base.memo, n, total).slice(0, MAX_DESCRIPTION),
           date: dates[offset]!,
-          notes: `parcela futura gerada na importação do OFX da fatura ${monthKey(ctx.month)}`,
+          notes: `parcela futura gerada na importação do OFX da fatura ${monthKey(ctx.month)}${purchaseDayKnown(base, ctx.window) ? `; ${originNote(base.date)}` : ''}`,
           paid: true,
           isSplit: false,
           sourceRef: `${base.ref}:f${offset}`,
@@ -1961,6 +2023,12 @@ async function createFutureInstallments(ctx: CreateContext, proposal: ReconcileP
     }
   }
   return created;
+}
+
+/** The bank day of an installment line is the purchase day: installment 1, or dated before the invoice window (the original day). */
+function purchaseDayKnown(line: CardOfxStatementLine, window: { start: string; end: string } | null): boolean {
+  if (!line.installment) return false;
+  return line.installment.number === 1 || (window !== null && line.date < window.start);
 }
 
 function errorText(error: unknown): string {

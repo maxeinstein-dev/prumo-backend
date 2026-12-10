@@ -209,3 +209,52 @@ describe('reconcile: a consumed future with the bank day before the window, and 
     expect(advance.partnerGroup).toBe(create.group);
   });
 });
+
+describe('reconcile: the bank day of an installment says which purchase and which invoice it is (P38)', () => {
+  const WINDOW = { start: '2026-10-02', end: '2026-11-02' }; // the invoice of November (closing 2)
+  const base = { window: WINDOW, closingDay: 2 };
+  const inst = (fitid: string, memo: string, amount: number, date: string) => line(fitid, memo, -amount, date);
+
+  it('3/10 dated 15/08 belongs to the invoice of November: a statement of November takes it, ticked', () => {
+    const result = run([inst('a', 'Curso Alfa - Parcela 3/10', 100, '2026-08-15')], base);
+    expect(result.proposals[0]).toMatchObject({ kind: 'create', defaultSelected: true, reason: null });
+  });
+
+  it('3/10 dated 15/08 in a statement of December (window 02/11..01/12) is not that invoice: held back with its own reason', () => {
+    const result = run([inst('a', 'Curso Alfa - Parcela 3/10', 100, '2026-08-15')], { window: { start: '2026-11-02', end: '2026-12-02' }, closingDay: 2 });
+    expect(result.proposals[0]).toMatchObject({ kind: 'create', defaultSelected: false, reason: 'installment-invoice-differs' });
+    expect(result.proposals[0]!.expectedInvoice).toBe('2026-11');
+  });
+
+  it('a date inside the window is the statement\'s own day (the issuer dates NN>1 on the closing day): no check', () => {
+    const result = run([inst('a', 'Curso Alfa - Parcela 3/10', 100, '2026-10-05')], base);
+    expect(result.proposals[0]).toMatchObject({ defaultSelected: true, reason: null });
+  });
+
+  it('a stored future whose series began on another day than the line\'s purchase day is not consumed: a different purchase, held with a warning reason', () => {
+    const future = row('Curso Alfa - Parcela 3/10', 100, '2026-11-15', { sourceRef: 'ofx:zzz:0a1b2c3d:f2', installmentId: 'ofx:zzz', installmentNumber: 3, totalInstallments: 10 });
+    const result = run([inst('a', 'Curso Alfa - Parcela 3/10', 100, '2026-08-15')], { ...base, futures: [future], seriesOrigin: new Map([['ofx:zzz', '2026-05-20']]) });
+    expect(result.proposals.map((p) => p.kind)).toEqual(['create']);
+    expect(result.proposals[0]).toMatchObject({ defaultSelected: false, reason: 'installment-series-differs' });
+    expect(result.proposals[0]!.counterpart?.id).toBe(future.id);
+  });
+
+  it('the same series (origin within a few days) is consumed as before, and an unknown origin is accepted', () => {
+    const future = row('Curso Alfa - Parcela 3/10', 100, '2026-11-15', { sourceRef: 'ofx:zzz:0a1b2c3d:f2', installmentId: 'ofx:zzz', installmentNumber: 3, totalInstallments: 10 });
+    const near = run([inst('a', 'Curso Alfa - Parcela 3/10', 100, '2026-08-15')], { ...base, futures: [future], seriesOrigin: new Map([['ofx:zzz', '2026-08-17']]) });
+    expect(near.proposals[0]!.kind).toBe('consume-future');
+    const unknown = run([inst('a', 'Curso Alfa - Parcela 3/10', 100, '2026-08-15')], { ...base, futures: [future] });
+    expect(unknown.proposals[0]!.kind).toBe('consume-future');
+  });
+
+  it('two purchases of the same value and total: each line takes the series of its own purchase day', () => {
+    const f1 = row('Curso A - Parcela 3/10', 100, '2026-11-15', { sourceRef: 'ofx:s1:0a1b2c3d:f2', installmentId: 'ofx:s1', installmentNumber: 3, totalInstallments: 10 });
+    const f2 = row('Curso B - Parcela 3/10', 100, '2026-11-20', { sourceRef: 'ofx:s2:0a1b2c3d:f2', installmentId: 'ofx:s2', installmentNumber: 3, totalInstallments: 10 });
+    const result = run(
+      [inst('x', 'Loja X - Parcela 3/10', 100, '2026-08-20')],
+      { ...base, futures: [f1, f2], seriesOrigin: new Map([['ofx:s1', '2026-08-02'], ['ofx:s2', '2026-08-20']]) },
+    );
+    expect(result.proposals[0]).toMatchObject({ kind: 'consume-future' });
+    expect(result.proposals[0]!.target?.id).toBe(f2.id);
+  });
+});
