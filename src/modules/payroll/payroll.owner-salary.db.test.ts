@@ -190,7 +190,7 @@ describe.skipIf(!adminUrl)('own employment: owner and salary recurrence (P40 L1)
       expect(await prisma.recurringTransaction.count()).toBe(0);
     });
 
-    it('linking a recurrence that already exists creates no other; with the salary informed it takes the net, without it stays as it was', async () => {
+    it('linking a recurrence that already exists creates no other and never overwrites its amount, with or without the salary informed', async () => {
       const mine = await prisma.recurringTransaction.create({
         data: { householdId, accountId: account, categoryName: 'SALARY', description: 'Meu salario', amount: 2500, frequency: 'MONTHLY', startDate: new Date(2026, 0, 5), nextRunAt: new Date(2027, 0, 5) },
       });
@@ -200,9 +200,7 @@ describe.skipIf(!adminUrl)('own employment: owner and salary recurrence (P40 L1)
       expect((await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: mine.id } })).amount.toNumber()).toBe(2500);
       await prisma.employment.deleteMany();
       await service.createEmployment(input({ createSalaryRecurrence: false, recurringTransactionId: mine.id }), ctx());
-      const amount = (await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: mine.id } })).amount.toNumber();
-      expect(amount).not.toBe(2500);
-      expect(amount).toBeGreaterThan(2000);
+      expect((await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: mine.id } })).amount.toNumber()).toBe(2500);
     });
 
     it('a salary that changes carries the net to the linked recurrence (create, edit and remove of an entry)', async () => {
@@ -248,6 +246,219 @@ describe.skipIf(!adminUrl)('own employment: owner and salary recurrence (P40 L1)
       expect(edited.recurringTransactionId).toBeTruthy();
       await expect(service.updateEmployment(householdId, out.id, { createSalaryRecurrence: true }, ctx())).rejects.toMatchObject({ statusCode: 409 });
       expect(await prisma.recurringTransaction.count({ where: { householdId } })).toBe(1);
+    });
+  });
+
+  // ---- Review of P40 L1 -------------------------------------------------------------------------------------------------
+
+  const recOf = (over: Record<string, unknown> = {}) =>
+    prisma.recurringTransaction.create({
+      data: { householdId, accountId: account, categoryName: 'SALARY', description: 'Meu salario', amount: 2500, frequency: 'MONTHLY', startDate: new Date(2026, 0, 5), nextRunAt: new Date(2027, 0, 5), ...over },
+    });
+  const amountOf = async (id: string) => (await prisma.recurringTransaction.findUniqueOrThrow({ where: { id } })).amount.toNumber();
+  const iso = (d: Date) => d.toISOString().slice(0, 10);
+  const todayIso = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+  const plain = (extra: Record<string, unknown> = {}) => input({ createSalaryRecurrence: false, grossSalary: undefined, ...extra });
+
+  describe('when the amount of the recurrence is synced', () => {
+    it('editing only the employer leaves the amount alone', async () => {
+      const out = await service.createEmployment(input(), ctx());
+      await prisma.recurringTransaction.update({ where: { id: out.recurringTransactionId! }, data: { amount: 1234 } });
+      await service.updateEmployment(householdId, out.id, { employer: 'Outra Empresa' }, ctx());
+      expect(await amountOf(out.recurringTransactionId!)).toBe(1234);
+    });
+
+    it('what changes the net (dependents) does carry it', async () => {
+      const out = await service.createEmployment(input({ grossSalary: 6000 }), ctx());
+      const before = await amountOf(out.recurringTransactionId!);
+      await service.updateEmployment(householdId, out.id, { dependents: 3 }, ctx());
+      expect(await amountOf(out.recurringTransactionId!)).toBeGreaterThan(before);
+    });
+
+    it('a fixed item that changes the net carries it too', async () => {
+      const out = await service.createEmployment(input(), ctx());
+      const before = await amountOf(out.recurringTransactionId!);
+      await service.items.create(householdId, out.id, { name: 'Plano', kind: 'DEDUCTION', inInssBase: false, inIrrfBase: false, inFgtsBase: false, calcMode: 'FIXED_MONTHLY', value: { amount: 300, startDate: '2025-01-01' } });
+      expect(await amountOf(out.recurringTransactionId!)).toBeLessThan(before);
+    });
+
+    it('a recurrence linked by hand that follows the last amount is not touched when the salary changes', async () => {
+      const mine = await recOf({ followLastAmount: true });
+      const out = await service.createEmployment(plain({ recurringTransactionId: mine.id }), ctx());
+      await service.salaries.create(householdId, out.id, { amount: 4000, startDate: '2025-02-01' });
+      expect(await amountOf(mine.id)).toBe(2500);
+    });
+
+    it('a recurrence linked by hand with another forecast strategy is not touched either', async () => {
+      const mine = await recOf({ forecastStrategy: 'CONSERVATIVE' });
+      const out = await service.createEmployment(plain({ recurringTransactionId: mine.id }), ctx());
+      await service.salaries.create(householdId, out.id, { amount: 4000, startDate: '2025-02-01' });
+      expect(await amountOf(mine.id)).toBe(2500);
+    });
+
+    it('a recurrence linked by hand with a fixed value follows the salary from the next change on, but linking never overwrites it', async () => {
+      const mine = await recOf();
+      const out = await service.createEmployment(plain({ recurringTransactionId: mine.id, grossSalary: 3000 }), ctx());
+      expect(await amountOf(mine.id)).toBe(2500);
+      await service.salaries.create(householdId, out.id, { amount: 4000, startDate: '2025-02-01' });
+      expect(await amountOf(mine.id)).not.toBe(2500);
+    });
+
+    it('the recurrence the employment created follows the salary even if it was set to follow the last amount', async () => {
+      const out = await service.createEmployment(input(), ctx());
+      await prisma.recurringTransaction.update({ where: { id: out.recurringTransactionId! }, data: { followLastAmount: true, forecastStrategy: 'CONSERVATIVE' } });
+      const before = await amountOf(out.recurringTransactionId!);
+      await service.salaries.create(householdId, out.id, { amount: 6000, startDate: '2025-02-01' });
+      expect(await amountOf(out.recurringTransactionId!)).toBeGreaterThan(before);
+    });
+
+    it('a raise that starts this month already counts when the next run pays this month (pay day already gone)', async () => {
+      if (new Date().getDate() === 1) return; // the next run would be today's month, not the next one
+      const out = await service.createEmployment(input({ payDay: 1 }), ctx());
+      const month = todayIso().slice(0, 7);
+      await service.salaries.create(householdId, out.id, { amount: 9000, startDate: `${month}-01` });
+      expect(await amountOf(out.recurringTransactionId!)).toBeGreaterThan(5000);
+    });
+  });
+
+  describe('a salary recurrence that looks like the one being created', () => {
+    const similar = (over: Record<string, unknown> = {}) => service.createEmployment(input(over), ctx());
+
+    it('an active income recurrence with the salary category: 409 with its id, and nothing is created', async () => {
+      const old = await recOf();
+      await expect(similar()).rejects.toMatchObject({ statusCode: 409, code: 'SIMILAR_SALARY_RECURRENCE', details: { id: [old.id] } });
+      expect(await prisma.employment.count()).toBe(0);
+      expect(await prisma.person.count()).toBe(0);
+      expect(await prisma.recurringTransaction.count()).toBe(1);
+    });
+
+    it('the same name (the employer in the description) or a net within 5% counts, whatever the category', async () => {
+      const byName = await recOf({ categoryName: 'OTHER_INCOME', description: 'Pix da ACME mensal', amount: 100 });
+      await expect(similar()).rejects.toMatchObject({ details: { id: [byName.id] } });
+      await prisma.recurringTransaction.delete({ where: { id: byName.id } });
+      const probe = await service.createEmployment(input(), ctx());
+      const net = await amountOf(probe.recurringTransactionId!);
+      await prisma.employment.deleteMany();
+      await prisma.recurringTransaction.deleteMany();
+      const byAmount = await recOf({ categoryName: 'OTHER_INCOME', description: 'Renda mensal', amount: net * 1.03 });
+      await expect(similar()).rejects.toMatchObject({ details: { id: [byAmount.id] } });
+    });
+
+    it('an expense, an inactive one, a far amount or one that already feeds a job is not a candidate', async () => {
+      await recOf({ categoryName: 'HOUSING', description: 'Acme aluguel', amount: 2500 });
+      await recOf({ isActive: false });
+      await recOf({ categoryName: 'OTHER_INCOME', description: 'Renda mensal', amount: 40 });
+      const taken = await recOf({ description: 'Salario da Bia' });
+      await prisma.employment.create({ data: { householdId, personId: (await prisma.person.create({ data: { householdId, name: 'Bia' } })).id, employer: 'Beta', admissionDate: new Date(Date.UTC(2025, 0, 10)), recurringTransactionId: taken.id } });
+      const out = await similar();
+      expect(out.recurringTransactionId).toBeTruthy();
+    });
+
+    it('asking to create another anyway goes through', async () => {
+      await recOf();
+      const out = await similar({ ignoreSimilarRecurrence: true });
+      expect(out.recurringTransactionId).toBeTruthy();
+      expect(await prisma.recurringTransaction.count()).toBe(2);
+    });
+
+    it('the same on an edit that creates the recurrence', async () => {
+      const job = await service.createEmployment(input({ createSalaryRecurrence: false }), ctx());
+      const old = await recOf();
+      await expect(service.updateEmployment(householdId, job.id, { createSalaryRecurrence: true }, ctx())).rejects.toMatchObject({ code: 'SIMILAR_SALARY_RECURRENCE', details: { id: [old.id] } });
+      const done = await service.updateEmployment(householdId, job.id, { createSalaryRecurrence: true, ignoreSimilarRecurrence: true }, ctx());
+      expect(done.recurringTransactionId).toBeTruthy();
+    });
+  });
+
+  describe('a salary already entered this month', () => {
+    it('the job adopts it instead of creating another, when the pay day is still ahead', async () => {
+      const day = new Date().getDate();
+      if (day > 26) return; // no room for a pay day after today in this month
+      const entered = await prisma.transaction.create({
+        data: { householdId, type: 'INCOME', accountId: account, categoryName: 'SALARY', amount: 2700, description: 'Salario Acme', date: new Date(Date.UTC(new Date().getFullYear(), new Date().getMonth(), day)), paid: true },
+      });
+      const out = await service.createEmployment(input({ payDay: day + 1 }), ctx());
+      const rec = await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: out.recurringTransactionId! } });
+      expect(iso(rec.nextRunAt).slice(0, 7)).toBe(todayIso().slice(0, 7));
+      const recurring = await import('../recurring-transactions/recurring-transactions.service.js');
+      await recurring.executeRecurringTransaction(rec.id, householdId, {});
+      const rows = await prisma.transaction.findMany({ where: { householdId } });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.id).toBe(entered.id);
+      expect(rows[0]!.recurringTransactionId).toBe(rec.id);
+    });
+  });
+
+  describe('the end of the job and the recurrence the job turned off', () => {
+    it('taking the end date away puts a recurrence that the job turned off back on, at the next pay day', async () => {
+      const out = await service.createEmployment(input(), ctx());
+      const recId = out.recurringTransactionId!;
+      await service.updateEmployment(householdId, out.id, { endDate: '2026-01-31' }, ctx());
+      await prisma.recurringTransaction.update({ where: { id: recId }, data: { isActive: false, nextRunAt: new Date(Date.UTC(2026, 1, 5)) } }); // what the job does when it runs out
+      await service.updateEmployment(householdId, out.id, { endDate: null }, ctx());
+      const rec = await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: recId } });
+      expect(rec).toMatchObject({ isActive: true, endDate: null });
+      expect(iso(rec.nextRunAt) > todayIso()).toBe(true);
+      expect(Number(iso(rec.nextRunAt).slice(8, 10))).toBe(5);
+    });
+
+    it('moving the end date to the future does the same', async () => {
+      const out = await service.createEmployment(input(), ctx());
+      const recId = out.recurringTransactionId!;
+      await service.updateEmployment(householdId, out.id, { endDate: '2026-01-31' }, ctx());
+      await prisma.recurringTransaction.update({ where: { id: recId }, data: { isActive: false, nextRunAt: new Date(Date.UTC(2026, 1, 5)) } });
+      const future = `${new Date().getFullYear() + 1}-12-31`;
+      await service.updateEmployment(householdId, out.id, { endDate: future }, ctx());
+      const rec = await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: recId } });
+      expect(rec.isActive).toBe(true);
+      expect(iso(rec.endDate!)).toBe(future);
+      expect(iso(rec.nextRunAt) > todayIso()).toBe(true);
+    });
+
+    it('turning the employment off turns the recurrence it made off; turning it on turns it back on', async () => {
+      const out = await service.createEmployment(input(), ctx());
+      await service.updateEmployment(householdId, out.id, { isActive: false }, ctx());
+      expect((await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: out.recurringTransactionId! } })).isActive).toBe(false);
+      await service.updateEmployment(householdId, out.id, { isActive: true }, ctx());
+      expect((await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: out.recurringTransactionId! } })).isActive).toBe(true);
+    });
+
+    it('a recurrence linked by hand is not turned off with the employment', async () => {
+      const mine = await recOf();
+      const out = await service.createEmployment(plain({ recurringTransactionId: mine.id }), ctx());
+      await service.updateEmployment(householdId, out.id, { isActive: false }, ctx());
+      expect((await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: mine.id } })).isActive).toBe(true);
+    });
+  });
+
+  describe('the person "this is me"', () => {
+    it('an inactive one linked to the user is made active again instead of creating another', async () => {
+      const me = await prisma.person.create({ data: { householdId, name: 'Eu Mesma', userId, isActive: false } });
+      const out = await service.createEmployment(plain(), ctx());
+      expect(out.personId).toBe(me.id);
+      expect(await prisma.person.count({ where: { householdId } })).toBe(1);
+      expect((await prisma.person.findUniqueOrThrow({ where: { id: me.id } })).isActive).toBe(true);
+    });
+
+    it('an active one wins over an inactive one', async () => {
+      await prisma.person.create({ data: { householdId, name: 'Antiga', userId, isActive: false } });
+      const active = await prisma.person.create({ data: { householdId, name: 'Atual', userId } });
+      const out = await service.createEmployment(plain(), ctx());
+      expect(out.personId).toBe(active.id);
+    });
+
+    it('two first employments at once, and marking a person as me at the same time, leave one person linked', async () => {
+      const bia = await prisma.person.create({ data: { householdId, name: 'Bia' } });
+      const people = await import('../people/people.service.js');
+      await Promise.all([
+        service.createEmployment(plain(), ctx()),
+        service.createEmployment(plain({ employer: 'Beta' }), ctx()),
+        people.updatePerson(householdId, bia.id, { isMe: true }, userId),
+      ]);
+      expect(await prisma.person.count({ where: { householdId, userId } })).toBe(1);
     });
   });
 });

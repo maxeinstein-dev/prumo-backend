@@ -261,12 +261,9 @@ export async function createEmployment(input: CreateEmploymentInput, ctx: Payrol
         },
         ...full,
       });
-      if (!input.createSalaryRecurrence) {
-        // A recurrence linked at creation follows the salary just informed, like it will on every later change
-        if (input.recurringTransactionId && input.grossSalary !== undefined) await syncSalaryRecurrence(tx, created, { today });
-        return created;
-      }
-      await createSalaryRecurrence(tx, created, input.accountId ?? null, today, ctx.locale ?? DEFAULT_LOCALE);
+      // A recurrence linked here keeps its own amount; from the next change of the salary on it follows the net (see the module)
+      if (!input.createSalaryRecurrence) return created;
+      await createSalaryRecurrence(tx, created, { accountId: input.accountId ?? null, today, locale: ctx.locale ?? DEFAULT_LOCALE, ignoreSimilar: input.ignoreSimilarRecurrence });
       return tx.employment.findUniqueOrThrow({ where: { id: created.id }, ...full });
     }),
   );
@@ -312,6 +309,8 @@ export async function updateEmployment(householdId: string, id: string, input: U
           ...(input.payDay !== undefined && { payDay: input.payDay }),
           ...(input.accountId !== undefined && { accountId: input.accountId }),
           ...(input.recurringTransactionId !== undefined && { recurringTransactionId: input.recurringTransactionId }),
+          // Another recurrence (or none) is not the employment's own
+          ...(input.recurringTransactionId !== undefined && input.recurringTransactionId !== current.recurringTransactionId && { salaryRecurrenceOwned: false }),
           ...(input.bracketMethod !== undefined && { bracketMethod: input.bracketMethod }),
           ...(input.rounding !== undefined && { rounding: input.rounding }),
           ...(input.thirteenthFirstMonth !== undefined && { thirteenthFirstMonth: input.thirteenthFirstMonth }),
@@ -323,12 +322,23 @@ export async function updateEmployment(householdId: string, id: string, input: U
         ...full,
       });
       if (creating) {
-        await createSalaryRecurrence(tx, updated, receivingAccount ?? null, today, ctx.locale ?? DEFAULT_LOCALE);
+        await createSalaryRecurrence(tx, updated, { accountId: receivingAccount ?? null, today, locale: ctx.locale ?? DEFAULT_LOCALE, ignoreSimilar: input.ignoreSimilarRecurrence === true });
         return tx.employment.findUniqueOrThrow({ where: { id }, ...full });
       }
-      // A recurrence that was just linked by hand is left as the user made it; one that was already linked follows the job
+      // A recurrence that was just linked (or unlinked) by hand is left as the user made it; one that was already linked follows the job
       if (input.recurringTransactionId === undefined || input.recurringTransactionId === current.recurringTransactionId) {
-        await syncSalaryRecurrence(tx, updated, { today, endDateChanged: input.endDate !== undefined, payDayChanged: input.payDay !== undefined && input.payDay !== current.payDay });
+        const currentEnd = current.endDate ? dayString(current.endDate) : null;
+        await syncSalaryRecurrence(tx, updated, {
+          today,
+          amount:
+            (input.dependents !== undefined && input.dependents !== current.dependents) ||
+            (input.bracketMethod !== undefined && input.bracketMethod !== current.bracketMethod) ||
+            (input.rounding !== undefined && input.rounding !== current.rounding) ||
+            (input.admissionDate !== undefined && input.admissionDate !== dayString(current.admissionDate)),
+          endDateChanged: input.endDate !== undefined && (input.endDate ?? null) !== currentEnd,
+          payDayChanged: input.payDay !== undefined && input.payDay !== current.payDay,
+          activeChanged: input.isActive !== undefined && input.isActive !== current.isActive,
+        });
       }
       return updated;
     }),
@@ -415,7 +425,7 @@ export const salaries: SubService = {
         const employment = await tx.employment.findFirst({ where: { id: employmentId, householdId }, select: { id: true } });
         if (!employment) throw new NotFoundError('Employment');
         const row = await tx.employmentSalary.create({ data: { employmentId, amount: c(body.amount), startDate: date(body.startDate) } });
-        await syncSalaryRecurrenceOf(tx, employmentId, { today: todayString() });
+        await syncSalaryRecurrenceOf(tx, employmentId, { today: todayString(), amount: true });
         return serializeSalary(row);
       }),
     );
@@ -426,7 +436,7 @@ export const salaries: SubService = {
         const current = await tx.employmentSalary.findFirst({ where: { id: subId, employmentId, employment: { householdId } } });
         if (!current) throw new NotFoundError('Salary entry');
         const row = await tx.employmentSalary.update({ where: { id: subId }, data: pick(body, { amount: c, startDate: asDate }) });
-        await syncSalaryRecurrenceOf(tx, employmentId, { today: todayString() });
+        await syncSalaryRecurrenceOf(tx, employmentId, { today: todayString(), amount: true });
         return serializeSalary(row);
       }),
     );
@@ -436,7 +446,7 @@ export const salaries: SubService = {
       const current = await tx.employmentSalary.findFirst({ where: { id: subId, employmentId, employment: { householdId } } });
       if (!current) throw new NotFoundError('Salary entry');
       await tx.employmentSalary.delete({ where: { id: subId } });
-      await syncSalaryRecurrenceOf(tx, employmentId, { today: todayString() });
+      await syncSalaryRecurrenceOf(tx, employmentId, { today: todayString(), amount: true });
     });
   },
 };
@@ -626,6 +636,11 @@ async function ensureRecurrenceFree(recurringId: string | null | undefined): Pro
   if (used) throw new ConflictError('That recurrence already feeds an employment');
 }
 
+/** A fixed item changed what the employment takes home: the recurrence it feeds follows (when it may). */
+async function followNet(employmentId: string): Promise<void> {
+  await prisma.$transaction((tx) => syncSalaryRecurrenceOf(tx, employmentId, { today: todayString(), amount: true }));
+}
+
 const itemInclude = { values: { orderBy: { startDate: 'asc' } } } as const;
 
 export const items: SubService = {
@@ -654,6 +669,7 @@ export const items: SubService = {
       }),
     );
     await syncLinkedRecurrenceOffset(householdId, row);
+    await followNet(employmentId);
     return serializeItem(row);
   },
   async update(householdId, employmentId, subId, body) {
@@ -671,11 +687,13 @@ export const items: SubService = {
       }),
     );
     if (calc) await syncLinkedRecurrenceOffset(householdId, row);
+    await followNet(employmentId);
     return serializeItem(row);
   },
   async remove(householdId, employmentId, subId) {
     await requireItem(householdId, employmentId, subId);
     await prisma.employmentItem.delete({ where: { id: subId } });
+    await followNet(employmentId);
   },
 };
 
@@ -690,6 +708,7 @@ export const itemValues = {
     const row = await conflictOnUnique('There is already a value starting that day', 'The item was removed meanwhile', () =>
       prisma.employmentItemValue.create({ data: { itemId, amount: c(body.amount), startDate: date(body.startDate) } }),
     );
+    await followNet(employmentId);
     return serializeValue(row);
   },
   async update(householdId: string, employmentId: string, itemId: string, valueId: string, body: { amount?: number; startDate?: string }) {
@@ -699,12 +718,14 @@ export const itemValues = {
     const row = await conflictOnUnique('There is already a value starting that day', () =>
       prisma.employmentItemValue.update({ where: { id: valueId }, data: pick(body, { amount: c, startDate: asDate }) }),
     );
+    await followNet(employmentId);
     return serializeValue(row);
   },
   async remove(householdId: string, employmentId: string, itemId: string, valueId: string) {
     await requireItem(householdId, employmentId, itemId);
     const { count } = await prisma.employmentItemValue.deleteMany({ where: { id: valueId, itemId } });
     if (count === 0) throw new NotFoundError('Item value');
+    await followNet(employmentId);
   },
 };
 

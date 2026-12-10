@@ -1143,6 +1143,8 @@ model Employment {
   accountId              String?              @map("account_id") @db.Uuid
   // The "Salary" income recurrence this employment feeds (its monthly amount comes from the calculation).
   recurringTransactionId String?              @unique @map("recurring_transaction_id") @db.Uuid
+  // True when the employment itself created that recurrence (it then follows the job without exception).
+  salaryRecurrenceOwned  Boolean              @default(false) @map("salary_recurrence_owned")
   bracketMethod          PayrollBracketMethod @default(DEDUCTION) @map("bracket_method")
   rounding               PayrollRounding      @default(TRUNCATE)
   thirteenthFirstMonth   Int                  @default(6) @map("thirteenth_first_month")

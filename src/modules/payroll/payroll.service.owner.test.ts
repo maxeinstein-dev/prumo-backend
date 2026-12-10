@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const db = vi.hoisted(() => ({
   $transaction: vi.fn(),
   person: { findFirst: vi.fn() },
-  employment: { findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn(), update: vi.fn() },
+  employment: { findFirst: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
   employmentItem: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
   account: { findFirst: vi.fn() },
   recurringTransaction: { findFirst: vi.fn(), updateMany: vi.fn() },

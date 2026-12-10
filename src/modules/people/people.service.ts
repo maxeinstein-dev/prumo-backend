@@ -122,8 +122,12 @@ export async function createPerson(input: { householdId: string; name: string; a
 export async function ensureSelfPerson(tx: Db, householdId: string, userId: string | undefined, locale: 'pt-BR' | 'en-US' = 'pt-BR'): Promise<string> {
   if (!userId) throw new BadRequestError('Inform the owner of the employment');
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`self-person:${householdId}:${userId}`}))`;
-  const mine = await tx.person.findFirst({ where: { householdId, userId }, orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }], select: { id: true } });
-  if (mine) return mine.id;
+  const mine = await tx.person.findFirst({ where: { householdId, userId }, orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }], select: { id: true, isActive: true } });
+  if (mine) {
+    // Only inactive ones are left: bring it back instead of making a second "this is me"
+    if (!mine.isActive) await tx.person.update({ where: { id: mine.id }, data: { isActive: true } });
+    return mine.id;
+  }
   if ((await tx.person.count({ where: { householdId } })) >= MAX_PEOPLE_PER_HOUSEHOLD) {
     throw new BadRequestError(`A household can have at most ${MAX_PEOPLE_PER_HOUSEHOLD} people`);
   }
@@ -156,6 +160,8 @@ export async function updatePerson(
 ): Promise<PersonDto> {
   return conflictOnUnique(NAME_CONFLICT, () =>
     prisma.$transaction(async (tx) => {
+      // The same lock as ensureSelfPerson: marking "this is me" and creating it on the first job never run side by side
+      if (input.isMe !== undefined && viewerUserId !== undefined) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`self-person:${householdId}:${viewerUserId}`}))`;
       const person = await findPersonOrThrow(tx, householdId, personId);
       const current = (await loadAliasRows(tx, householdId)).filter((a) => a.personId === personId);
 
