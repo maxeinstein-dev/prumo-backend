@@ -221,6 +221,17 @@ describe('POST /transactions/import/card-ofx/confirm', () => {
     expect(mockedConfirm).toHaveBeenCalledWith({ request: confirmBody(), account: RESOLVED, userId: 'user-1' });
   });
 
+  it('passes createInstead (possible pairs kept apart) to the service, and rejects more than 1000 of them', async () => {
+    const createInstead = ['enrich-near|ofx:f1:0a1b2c3d|t-pair'];
+    const res = await confirm(confirmBody({ createInstead }));
+
+    expect(res.statusCode).toBe(201);
+    expect(mockedConfirm).toHaveBeenCalledWith(expect.objectContaining({ request: expect.objectContaining({ createInstead }) }));
+
+    const tooMany = await confirm(confirmBody({ createInstead: Array.from({ length: 1001 }, (_, i) => `enrich-near|ofx:f${i}:0a1b2c3d|t`) }));
+    expect(tooMany.statusCode).toBe(400);
+  });
+
   it('accepts a null payment decision', async () => {
     expect((await confirm(confirmBody({ payment: null }))).statusCode).toBe(201);
   });
