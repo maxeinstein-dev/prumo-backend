@@ -827,7 +827,8 @@ describe('card OFX import: a month without sheet rows', () => {
       [true, 2, 1], // Loja Nova 1/3: installments 2 and 3 to come
       [true, 0, 1], // the prepayment discount of Curso Beta
     ]);
-    expect(preview.warnings).toEqual([]);
+    // P38 L2: the Curso Beta installment dated on the closing day (02/11) is outside the card's window (02/10..01/11).
+    expect(preview.warnings).toEqual([expect.stringContaining('fora da janela da fatura')]);
     expect(preview.payment).toMatchObject({ proposal: 'create', recorded: null, invoiceMonthKey: '2026-10' });
   });
 
@@ -1603,7 +1604,7 @@ describe('card OFX import: closing period end', () => {
     expect(preview.closing.endInclusive).toBe(false);
   });
 
-  it('counts DTEND in the period when a purchase is dated on it', async () => {
+  it('compares with the card\'s window: a purchase dated on DTEND (the closing day) is outside it and named apart (P38 L2)', async () => {
     const card = seedCard();
     seedJanuaryRow(1, 'Banca Janeiro', 12);
     const preview = await buildCardOfxPreview({
@@ -1611,7 +1612,8 @@ describe('card OFX import: closing period end', () => {
       buffer: ofx([{ fitid: 'e-1', date: '20260202', amount: '-12.00', memo: 'Banca Janeiro' }], OPTS),
     });
 
-    expect(preview.closing.endInclusive).toBe(true);
+    expect(preview.closing.endInclusive).toBe(false);
+    expect(preview.closing.components.outsideWindow).toBe(12);
   });
 });
 
@@ -1908,7 +1910,8 @@ describe('card OFX import: guards of the updated-statement checks', () => {
     const second = await buildCardOfxPreview({ account: card, buffer: ofx([line], { start: '20260902', end: '20261002' }) });
 
     expect(second.proposals).toEqual([]);
-    expect(second.warnings).toEqual([]);
+    // Nothing held or warned about the repeated line; only the closing-day line outside the card's window is named (P38 L2).
+    expect(second.warnings.filter((w) => !w.includes('fora da janela da fatura'))).toEqual([]);
     expect(store.transactions).toHaveLength(count);
   });
 

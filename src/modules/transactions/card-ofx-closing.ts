@@ -14,7 +14,9 @@
  *  - residual:       what none of the above explains (cents of rounding, matched rows dated outside the period).
  *  - advancePayments: credits of advance payment lines, whether a sheet credit paired with them or recorded from the
  *                    OFX (the payment is not in the OFX total);
- * delta = uncreated + heldMatches - sheetOnlyIn - foreignIn - advancePayments + residual.
+ * delta = outsideWindow + uncreated + heldMatches - sheetOnlyIn - foreignIn - advancePayments + residual.
+ *  - outsideWindow:  OFX lines dated outside the window (the bank put them in this statement, the card counts them in a
+ *                    neighbouring invoice): never in the card total of the window, so they are named apart (P38).
  */
 import type { CardOfxClosing } from './card-ofx-import.types.js';
 import { toCents, type ReconcileLine, type ReconcileResult, type StoredCardRow } from './ofx-reconcile.js';
@@ -47,7 +49,15 @@ export function computeClosing(input: ClosingInput): CardOfxClosing {
   const { period, result } = input;
   const inPeriod = (date: string) => date >= period.start && (input.endInclusive ? date <= period.end : date < period.end);
   const lineByRef = new Map(input.lines.map((line) => [line.ref, line]));
-  const netOf = (refs: string[]) => refs.reduce((total, ref) => total + signedCents(lineByRef.get(ref)!.type, lineByRef.get(ref)!.amount), 0);
+  // Only the lines inside the window count against the card; the ones outside it are named apart (`outsideWindow`).
+  const netOf = (refs: string[]) =>
+    refs.reduce((total, ref) => {
+      const l = lineByRef.get(ref)!;
+      return inPeriod(l.date) ? total + signedCents(l.type, l.amount) : total;
+    }, 0);
+  const outsideWindow = input.lines
+    .filter((l) => l.kind !== 'payment' && !inPeriod(l.date))
+    .reduce((total, l) => total + signedCents(l.type, l.amount), 0);
 
   // The card as it is now, then the selected proposals applied to it.
   const projected = new Map<string, { cents: number; date: string; ofSheetOnly: boolean }>();
@@ -135,7 +145,7 @@ export function computeClosing(input: ClosingInput): CardOfxClosing {
     .reduce((total, row) => total + signedCents(row.type, row.amount), 0);
 
   const delta = input.ofxTotalCents - recorded;
-  const residual = delta - (uncreated + heldMatches - sheetOnlyIn - foreignIn - advancePayments);
+  const residual = delta - (outsideWindow + uncreated + heldMatches - sheetOnlyIn - foreignIn - advancePayments);
   const to = (cents: number) => cents / 100;
   return {
     periodStart: period.start,
@@ -145,6 +155,7 @@ export function computeClosing(input: ClosingInput): CardOfxClosing {
     recordedTotal: to(recorded),
     delta: to(delta),
     components: {
+      outsideWindow: to(outsideWindow),
       uncreated: to(uncreated),
       heldMatches: to(heldMatches),
       sheetOnlyInPeriod: to(sheetOnlyIn),

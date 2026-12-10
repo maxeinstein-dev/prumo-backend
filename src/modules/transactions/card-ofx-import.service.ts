@@ -905,6 +905,32 @@ function toProposalDto(p: ReconcileProposal): CardOfxProposal {
   };
 }
 
+function shiftIsoDay(day: string, days: number): string {
+  return shiftUtcDay(utcDay(day), days).toISOString().slice(0, 10);
+}
+
+/**
+ * The window Cartões counts for the invoice this statement closes (`creditCardInvoiceWindow` with the card's effective closing
+ * day), as `start` (first day) and `end` (the closing day, exclusive): the invoice that holds the day before DTEND. Null when
+ * the card has neither a closing nor a due day (Cartões would use the calendar month, which says nothing about this statement).
+ */
+export function statementInvoiceWindow(
+  periodEnd: string,
+  card: Pick<ResolvedCardAccount, 'dueDay' | 'closingDay'>,
+): { start: string; end: string } | null {
+  const closingDay = effectiveClosingDay(card);
+  if (!closingDay) return null;
+  const last = shiftUtcDay(utcDay(periodEnd), -1);
+  const base = last.getUTCFullYear() * 12 + last.getUTCMonth();
+  for (const ordinal of [base, base + 1]) {
+    const w = creditCardInvoiceWindow(Math.floor(ordinal / 12), (ordinal % 12) + 1, closingDay);
+    if (last >= w.start && last <= w.end) {
+      return { start: w.start.toISOString().slice(0, 10), end: shiftUtcDay(w.end, 1).toISOString().slice(0, 10) };
+    }
+  }
+  return null;
+}
+
 /** What the statement changed in a recorded line, said by name: the day, the description and/or the value, each with before and after. */
 export function describeChange(
   row: Pick<StoredCardRow, 'description' | 'amount' | 'date'>,
@@ -1158,25 +1184,41 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
     );
   }
 
+  // The closing compares with the invoice as Cartões counts it (the card's closing window), not with the statement's own
+  // DTSTART..DTEND: a line the bank dated on the closing day (or any day the window leaves out) is named apart.
+  const invoiceWindow = statementInvoiceWindow(period.end, account);
+  const closingPeriod = invoiceWindow ?? period;
+  const closingEndInclusive = invoiceWindow ? false : statement.lines.some((l) => l.kind !== 'payment' && l.date === period.end);
   const storedInPeriod = storedRows(
     await prisma.transaction.findMany({
       where: {
         householdId: account.householdId,
         accountId: account.id,
         attachmentUrl: null,
-        date: { gte: utcDay(period.start), lte: utcDay(period.end) },
+        date: { gte: utcDay(closingPeriod.start), lte: utcDay(closingPeriod.end) },
       },
       select: CARD_ROW_SELECT,
     }),
   );
   const closing = computeClosing({
-    period,
-    endInclusive: statement.lines.some((l) => l.kind !== 'payment' && l.date === period.end),
+    period: closingPeriod,
+    endInclusive: closingEndInclusive,
     ofxTotalCents,
     lines: statement.lines,
     result,
     stored: storedInPeriod,
   });
+
+  // Lines inside the statement's own period that the card's window leaves out: the bank and the card disagree on the closing day.
+  const outside = statement.lines.filter(
+    (l) => l.kind !== 'payment' && !(l.date >= closingPeriod.start && l.date < closingPeriod.end) && l.date >= period.start && l.date <= period.end,
+  );
+  if (invoiceWindow && outside.length > 0) {
+    warnings.push(
+      `${outside.length} linha(s) do OFX (${formatBRL(netCents(outside) / 100)} líquidos) caem fora da janela da fatura no Prumo (${formatDay(closingPeriod.start)} a ${formatDay(shiftIsoDay(closingPeriod.end, -1))}, pelo dia de fechamento do cartão): ` +
+        `${outside.slice(0, 5).map((l) => `${l.memo} em ${formatDay(l.date)}`).join('; ')}. O Prumo conta essas linhas na fatura vizinha, então o total desta fatura no Prumo fica abaixo do total do OFX; se o banco fechou em outro dia, ajuste o dia de fechamento do cartão.`,
+    );
+  }
 
   return {
     accountId: account.id,

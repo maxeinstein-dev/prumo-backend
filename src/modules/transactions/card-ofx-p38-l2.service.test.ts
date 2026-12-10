@@ -394,3 +394,42 @@ describe('card OFX import (P38 L2): a partial credit ties to its purchase', () =
     expect(credit).toMatchObject({ isRefund: true, categoryName: 'ONLINE_SHOPPING' });
   });
 });
+
+describe('card OFX import (P38 L2): the preview compares with the real window of the invoice', () => {
+  let card: ResolvedCardAccount;
+
+  beforeEach(() => {
+    card = seedCard();
+  });
+
+  // The card closes on the 2nd: Cartões counts 02/09..01/10 in the October invoice. This file lists a purchase on 02/10 too
+  // (the bank put the closing day in this statement), which Cartões counts in the NEXT invoice.
+  const CLOSING_DAY_LINE: Trn[] = [
+    { fitid: 'a1', date: '20260910', amount: '-100.00', memo: 'Livraria Nova' },
+    { fitid: 'b1', date: '20261002', amount: '-210.00', memo: 'Padaria Delta' },
+  ];
+
+  it('reproduction: the total "after importing" is what Cartões will show for that invoice, not the OFX period\'s', async () => {
+    const preview = await buildCardOfxPreview({ account: card, buffer: ofx(CLOSING_DAY_LINE) });
+    await confirmCardOfxImport({ request: confirmRequest(preview), account: card });
+
+    // What Cartões counts for the invoice of 2026-10 (window 2026-09-02..2026-10-01): the card rows of the window.
+    const windowTotal = store.transactions
+      .filter((t) => t.accountId === CARD && t.attachmentUrl === null && t.date >= '2026-09-02' && t.date <= '2026-10-01')
+      .reduce((total, t) => total + (t.type === 'EXPENSE' ? t.amount : -t.amount), 0);
+
+    expect(windowTotal).toBe(100);
+    expect(preview.closing.recordedTotal).toBe(windowTotal);
+    expect(preview.closing).toMatchObject({ periodStart: '2026-09-02', periodEnd: '2026-10-02', endInclusive: false });
+    expect(preview.closing.components).toMatchObject({ outsideWindow: 210, residual: 0 });
+    expect(preview.closing.delta).toBe(210);
+    expect(preview.warnings.join(' ')).toMatch(/210,00.*fora da janela/);
+  });
+
+  it('a statement that fits the window has nothing outside it', async () => {
+    const preview = await buildCardOfxPreview({ account: card, buffer: ofx([CLOSING_DAY_LINE[0]!]) });
+
+    expect(preview.closing.components.outsideWindow).toBe(0);
+    expect(preview.warnings.join(' ')).not.toMatch(/fora da janela/);
+  });
+});

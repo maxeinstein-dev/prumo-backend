@@ -139,14 +139,15 @@ describe('computeClosing', () => {
     expect(result.explained).toBe(true);
   });
 
-  it('is not explained when matched rows sit outside the period', () => {
+  it('names the lines dated outside the window apart when a matched row ends up outside it', () => {
     const rows = [row('Mercado', 100, '2026-02-01')];
     const lines = [line('a', 'Mercado Zeta', -100, '2026-03-10')];
 
     const result = closing(lines, rows);
 
     expect(result.recordedTotal).toBe(0);
-    expect(result.explained).toBe(false);
+    expect(result.delta).toBe(100);
+    expect(result.components).toMatchObject({ outsideWindow: 100, residual: 0 });
   });
 
   it('leaves the closing day to the next statement unless the OFX lists lines on it', () => {
@@ -241,5 +242,29 @@ describe('computeClosing: a possible pair with another value is not an explanati
     const after = computeClosing({ period: PERIOD, endInclusive: false, ofxTotalCents: 38500, lines, result: selected, stored: [stored] });
 
     expect(after).toMatchObject({ delta: 0, pendingPairs: 0, explained: true });
+  });
+});
+
+describe('computeClosing: lines dated outside the window are named apart', () => {
+  it('counts a held purchase only by its part inside the window and names the part outside', () => {
+    const lines = [line('a', 'Livraria Nova', -40, '2026-02-10'), line('b', 'Padaria Delta', -210, '2026-03-01')];
+    const result = reconcileCardOfx({ lines, sheetRows: [], futures: [], legacy: [], knownRefs: new Map(), linkedTransactionIds: new Set(), planNumbers: new Map(), paymentReference: null });
+    // Both come as new purchases; the user unticks them.
+    const heldAll = { ...result, proposals: result.proposals.map((p) => ({ ...p, defaultSelected: false })) };
+
+    const closed = computeClosing({ period: PERIOD, endInclusive: false, ofxTotalCents: 25000, lines, result: heldAll, stored: [] });
+
+    expect(closed).toMatchObject({ ofxTotal: 250, recordedTotal: 0, delta: 250, explained: true });
+    expect(closed.components).toMatchObject({ uncreated: 40, outsideWindow: 210, residual: 0 });
+  });
+
+  it('a selected purchase outside the window does not reach the card total of the window', () => {
+    const lines = [line('a', 'Livraria Nova', -40, '2026-02-10'), line('b', 'Padaria Delta', -210, '2026-03-01')];
+    const result = reconcileCardOfx({ lines, sheetRows: [], futures: [], legacy: [], knownRefs: new Map(), linkedTransactionIds: new Set(), planNumbers: new Map(), paymentReference: null });
+
+    const closed = computeClosing({ period: PERIOD, endInclusive: false, ofxTotalCents: 25000, lines, result, stored: [] });
+
+    expect(closed).toMatchObject({ recordedTotal: 40, delta: 210, explained: true });
+    expect(closed.components).toMatchObject({ outsideWindow: 210, uncreated: 0, residual: 0 });
   });
 });

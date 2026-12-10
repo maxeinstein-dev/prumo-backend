@@ -142,6 +142,8 @@ export interface CardOfxClosing {
   /** ofxTotal - recordedTotal: positive = the card holds less than the bank charged. */
   delta: number;
   components: {
+    /** OFX lines (purchases and credits) dated outside the window: the card counts them in a neighbouring invoice. */
+    outsideWindow: number;
     /** Lines of unselected proposals (new purchases, reversal pairs): missing from the card. */
     uncreated: number;
     /** Lines of unselected matches minus the sheet rows standing in for them. */
