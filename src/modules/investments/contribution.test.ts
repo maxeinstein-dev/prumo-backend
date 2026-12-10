@@ -197,3 +197,18 @@ describe('planContribution: the assets the user is studying (carteira L20)', () 
     expect(byClass(r).STOCK!.toChoose).toBe(true);
   });
 });
+
+describe('planContribution: a type planned at 0 gets nothing (P43 L1, decision 6)', () => {
+  it('never suggests a purchase in a type at 0%, even with room in the contribution, and the others take it all', () => {
+    const r = planContribution({
+      amountCents: 100_000,
+      otherValueCents: 300_000,
+      classes: [cls('TREASURY', 0, 0), cls('FIXED_INCOME', 500_000, 70), cls('REAL_ESTATE_FUND', 0, 30), cls('STOCK', 100_000, 0)],
+    });
+    const c = byClass(r);
+    expect(c.TREASURY!.buyCents).toBe(0);
+    expect(c.STOCK!.buyCents).toBe(0);
+    expect(c.REAL_ESTATE_FUND!.toChoose).toBe(true);
+    expect(r.classes.reduce((s, x) => s + x.buyCents, 0)).toBe(100_000);
+  });
+});

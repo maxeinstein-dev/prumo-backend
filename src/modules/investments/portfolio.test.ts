@@ -324,3 +324,42 @@ describe('taxas da renda fixa (carteira L18)', () => {
     expect(p.groups.flatMap((g) => g.classes).flatMap((c) => c.positions)[0]!.rates).toBeNull();
   });
 });
+
+describe('the new classes in the portfolio (P43 L1)', () => {
+  const fixed = pos({ id: 'f', kind: 'FIXED_INCOME', assetClass: 'FIXED_INCOME', ticker: null, movements: [mv('OPENING', '2026-01-01', 700000)] }, 700000, 700000);
+  const etf = pos({ id: 'e', assetClass: 'ETF', ticker: 'BOVA11', name: 'ETF Exemplo', movements: [mv('OPENING', '2026-01-01', 300000, 30)] }, 300000, 300000);
+  const classesOf = (p: ReturnType<typeof buildPortfolio>) => p.groups.flatMap((g) => g.classes);
+
+  it('an ETF shows as its own class, in variable income, with its slice of the portfolio', () => {
+    const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [fixed, etf] });
+    const variable = p.groups.find((g) => g.group === 'VARIABLE_INCOME')!;
+    expect(variable.classes.map((c) => c.assetClass)).toContain('ETF');
+    expect(classesOf(p).find((c) => c.assetClass === 'ETF')).toMatchObject({ valueCents: 300000, sharePct: 30, positionsCount: 1 });
+    expect(variable.sharePct).toBe(30);
+  });
+  it('a new class with no position and no plan does not clutter the screen', () => {
+    const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [fixed], plan: { FIXED_INCOME: 100 } });
+    expect(classesOf(p).map((c) => c.assetClass)).toEqual(['TREASURY', 'FIXED_INCOME', 'REAL_ESTATE_FUND', 'STOCK']);
+  });
+  it('planned above 0, a new class shows even with nothing in it, and is below the plan', () => {
+    const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [fixed], plan: { FIXED_INCOME: 90, CRYPTO: 10 } });
+    expect(classesOf(p).find((c) => c.assetClass === 'CRYPTO')).toMatchObject({ plannedPct: 10, status: 'BELOW', missingCents: 70000 });
+  });
+  it('planned at 0 with nothing in it: no "below" warning (on the plan)', () => {
+    const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [fixed, etf], plan: { FIXED_INCOME: 70, STOCK: 30, ETF: 0, BDR: 0, CRYPTO: 0 } });
+    const by = Object.fromEntries(classesOf(p).map((c) => [c.assetClass, c]));
+    expect(by.BDR).toBeUndefined(); // no position, planned 0: not listed
+    expect(classesOf(p).every((c) => c.status !== 'BELOW' || c.plannedPct! > 0)).toBe(true);
+  });
+  it('money in a class planned at 0 is above the plan, with how much, and not a "below" anywhere for it', () => {
+    const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [fixed, etf], plan: { FIXED_INCOME: 70, STOCK: 30, ETF: 0 } });
+    const e = classesOf(p).find((c) => c.assetClass === 'ETF')!;
+    expect(e).toMatchObject({ plannedPct: 0, status: 'ABOVE', missingCents: 0, aboveCents: 300000 });
+    // The other classes carry the field too: zero when not above.
+    expect(classesOf(p).find((c) => c.assetClass === 'FIXED_INCOME')).toMatchObject({ aboveCents: 0 });
+  });
+  it('a class left out of a plan that exists counts as planned at 0 (the same as 0 typed)', () => {
+    const p = buildPortfolio({ asOf: ASOF, cashCents: 0, positions: [fixed, etf], plan: { FIXED_INCOME: 100 } });
+    expect(classesOf(p).find((c) => c.assetClass === 'ETF')).toMatchObject({ plannedPct: 0, status: 'ABOVE', aboveCents: 300000 });
+  });
+});

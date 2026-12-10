@@ -84,6 +84,7 @@ export async function getRatingQuestions(householdId: string, ownerUserId: strin
  * one starts unanswered. The ratings by answers change with it, since they are read from the questions.
  */
 export async function replaceRatingQuestions(householdId: string, ownerUserId: string, assetClass: PlannableClass, input: readonly QuestionInput[]) {
+  if (!(PLANNABLE_CLASSES as readonly string[]).includes(assetClass)) throw new BadRequestError('Only FIIs, stocks and the fixed-income types have questions');
   const questions = validateQuestions(input).map((q) => {
     if (!q.rule) return { ...q, rule: null };
     if (!RULE_CLASSES.includes(assetClass)) throw new BadRequestError('Only the questions of FIIs and stocks can be answered from public data');
@@ -144,6 +145,10 @@ export interface RatingInput {
 }
 
 export async function savePositionRating(position: Position, ownerUserId: string, input: RatingInput) {
+  // P43 L1: ETF, BDR and crypto have no notes: only FIIs and stocks are weighed by rating in "Quanto comprar".
+  if (['ETF', 'BDR', 'CRYPTO'].includes(classOf(position))) {
+    throw new BadRequestError('ETFs, BDRs and crypto have no notes: only FIIs and stocks are rated');
+  }
   if (input.rating !== undefined && input.rating !== null && (!Number.isInteger(input.rating) || input.rating < 0 || input.rating > 10)) {
     throw new BadRequestError('A rating goes from 0 to 10, in whole numbers');
   }

@@ -1,4 +1,4 @@
-import { planStatus, type PlanStatus } from './allocation.js';
+import { aboveCents, planStatus, type PlanStatus } from './allocation.js';
 import type { AssetClass } from './investments.asset-class.js';
 import { incomeLast12MonthsCents, type CalcMovement, type PositionKind } from './investments.calc.js';
 import { titleRates, type MarketLevels, type TitleRates } from './fixed-income-rates.js';
@@ -27,9 +27,15 @@ export type PortfolioGroup = 'FIXED_INCOME' | 'VARIABLE_INCOME' | 'OTHER';
 /** The classes of each group, in the order the screen lists them. OTHER is its own group, shown only when used. */
 const GROUPS: ReadonlyArray<{ group: PortfolioGroup; classes: readonly AssetClass[] }> = [
   { group: 'FIXED_INCOME', classes: ['TREASURY', 'FIXED_INCOME'] },
-  { group: 'VARIABLE_INCOME', classes: ['REAL_ESTATE_FUND', 'STOCK'] },
+  { group: 'VARIABLE_INCOME', classes: ['REAL_ESTATE_FUND', 'STOCK', 'ETF', 'BDR', 'CRYPTO'] },
   { group: 'OTHER', classes: ['OTHER'] },
 ];
+
+/**
+ * The classes of P43 L1: they are listed only when they hold a position (open or closed) or the plan gives them a share
+ * above 0, so the screen of someone who does not use them stays as it was.
+ */
+const OPTIONAL_CLASSES: readonly AssetClass[] = ['ETF', 'BDR', 'CRYPTO'];
 
 export interface PortfolioPositionInput {
   id: string;
@@ -189,7 +195,8 @@ export function buildPortfolio(input: {
       : titleRates({ name: p.name, indexer: p.indexer, rate: p.rate, maturityDate: p.maturityDate, valueCents: p.valuation.valueCents, costCents: p.valuation.costCents, movements: p.movements }, market, taxRates, asOf);
   const open = input.positions.filter((p) => p.closedAt === null);
 
-  const used = GROUPS.filter((g) => g.group !== 'OTHER' || input.positions.some((p) => p.assetClass === 'OTHER'));
+  const listed0 = (c: AssetClass) => !OPTIONAL_CLASSES.includes(c) || input.positions.some((p) => p.assetClass === c) || (plan !== null && (plan[c] ?? 0) > 0);
+  const used = GROUPS.filter((g) => g.group !== 'OTHER' || input.positions.some((p) => p.assetClass === 'OTHER')).map((g) => ({ ...g, classes: g.classes.filter(listed0) }));
   const classOrder = used.flatMap((g) => g.classes);
   const openOf = (c: AssetClass) => open.filter((p) => p.assetClass === c);
   const classValues = classOrder.map((c) => openOf(c).reduce((s, p) => s + p.valuation.valueCents, 0));
@@ -213,6 +220,8 @@ export function buildPortfolio(input: {
         plannedPct,
         status: versus.status,
         missingCents: versus.missingCents,
+        /** P43 L1: how much the class holds over its planned share (a plan of 0 makes it the whole value); 0 when not over. */
+        aboveCents: plannedPct === null || versus.status !== 'ABOVE' ? 0 : aboveCents(classValue, totalValue, plannedPct),
         positionsCount: mine.length,
         ...figuresOf(all.map(partOf), asOf),
         sharePct: classShares[classOrder.indexOf(assetClass)]!,
