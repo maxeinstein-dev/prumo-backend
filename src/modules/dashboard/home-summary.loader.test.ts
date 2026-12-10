@@ -41,7 +41,7 @@ beforeEach(() => {
   );
   vi.mocked(getBudgetSummary).mockResolvedValue({ budgets: [budget('CUSTOM:inv', 420, 200), budget('FOOD', 100, 70)] } as never);
   vi.mocked(loadNetWorth).mockResolvedValue(netWorth([{ month: '2026-12', investments: 1000, reserves: 50 }]) as never);
-  vi.mocked(loadGoalsHeld).mockResolvedValue({ cents: 0, count: 0 });
+  vi.mocked(loadGoalsHeld).mockResolvedValue({ cents: 0, count: 0, inInvestmentsCount: 0 });
   vi.mocked(loadMoneyInAccountsCents).mockResolvedValue(125000);
   vi.mocked(loadCardDebtSummary).mockResolvedValue({ totalCents: 135000, currentInvoiceCents: 45000, currentInvoiceAmountCents: 45000, previousOpenCents: 0, installmentInvoices: 3, lastMonth: '2027-02', cards: [] });
   vi.mocked(getReview).mockResolvedValue({ suggestions: [{ kind: 'DUPLICATE', key: 'd1', label: 'Mercado Exemplo', oneOffCents: 5730, transactionIds: ['t1'] }] } as never);
@@ -49,7 +49,7 @@ beforeEach(() => {
 
 describe('loadHomeSummary', () => {
   it('P36: the accumulated adds the goals and piggy banks to the investments; the money in the accounts and the card debt come from the one definition', async () => {
-    vi.mocked(loadGoalsHeld).mockResolvedValue({ cents: 80000, count: 1 });
+    vi.mocked(loadGoalsHeld).mockResolvedValue({ cents: 80000, count: 1, inInvestmentsCount: 0 });
     const s = await loadHomeSummary({ householdId: HH, month: '2026-12', today: '2026-12-10' });
     expect(s.savings.accumulatedCents).toBe(185000);
     expect(s.moneyInAccountsCents).toBe(125000);

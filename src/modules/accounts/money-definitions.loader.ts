@@ -3,7 +3,7 @@ import { AccountType } from '../../shared/enums/index.js';
 import type { InvoiceAllocation } from '../transactions/credit-card-invoice.service.js';
 import { getCardDebt } from '../transactions/credit-card-commitment.js';
 import { goalIdsWithOpenPositions } from '../investments/investments.goals.js';
-import { buildCardDebtSummary, goalsHeldCents, moneyInAccountsCents, type CardDebtSummary } from './money-definitions.js';
+import { buildCardDebtSummary, goalInInvestments, goalsHeldCents, moneyInAccountsCents, type CardDebtSummary } from './money-definitions.js';
 
 const cents = (d: { toNumber(): number }): number => Math.round(d.toNumber() * 100);
 
@@ -27,13 +27,17 @@ export async function loadCardDebtSummary(householdId: string, today: string): P
   return buildCardDebtSummary(debts);
 }
 
-/** What the savings goals and piggy banks hold (cents) and how many there are; see goalsHeldCents. */
-export async function loadGoalsHeld(householdId: string): Promise<{ cents: number; count: number }> {
+/**
+ * What the savings goals and piggy banks hold (cents), how many of them are in the value (`count`) and how many are left
+ * out because their money is already in Investimentos (`inInvestmentsCount`); see goalsHeldCents and goalInInvestments.
+ */
+export async function loadGoalsHeld(householdId: string): Promise<{ cents: number; count: number; inInvestmentsCount: number }> {
   const rows = await prisma.savingsGoal.findMany({ where: { householdId }, select: { id: true, accountId: true, currentAmount: true } });
   const withPositions = await goalIdsWithOpenPositions(rows.map((g) => g.id));
   // the investment accounts are the ones the investments of the accumulated already hold (net worth: every active one)
   const investmentAccounts = await prisma.account.findMany({ where: { householdId, isActive: true, type: AccountType.INVESTMENT }, select: { id: true } });
   const investmentIds = new Set(investmentAccounts.map((a) => a.id));
   const goals = rows.map((g) => ({ id: g.id, accountId: g.accountId, currentCents: cents(g.currentAmount) }));
-  return { cents: goalsHeldCents(goals, withPositions, investmentIds), count: rows.length };
+  const inInvestmentsCount = goals.filter((g) => goalInInvestments(g, withPositions, investmentIds)).length;
+  return { cents: goalsHeldCents(goals, withPositions, investmentIds), count: goals.length - inInvestmentsCount, inInvestmentsCount };
 }

@@ -34,7 +34,7 @@ const sample = {
   savings: { savedCents: 20000, goalCents: null, accumulatedCents: 105000, estimated: false },
   accumulated: {
     totalCents: 105000,
-    goals: { cents: 25000, count: 2 },
+    goals: { cents: 25000, count: 2, inInvestmentsCount: 1 },
     investments: { cents: 100000, estimated: true },
     otherAssets: { cents: 8000, estimated: true },
     debt: { cents: 130000, installmentInvoices: 3, lastMonth: '2027-04' },
@@ -73,6 +73,11 @@ describe('GET /dashboard/savings (P27 L5)', () => {
     expect(m.member).toHaveBeenCalledWith(expect.anything(), HH);
     expect(m.load).toHaveBeenCalledWith(expect.objectContaining({ householdId: HH, month: '2026-12' }));
     expect(res.json()).toEqual({ success: true, data: sample });
+  });
+
+  it('tells how many goals stayed out of the value because they are in investments (accumulated.goals.inInvestmentsCount)', async () => {
+    const res = await get(`?householdId=${HH}&month=2026-12`);
+    expect(res.json().data.accumulated.goals).toEqual({ cents: 25000, count: 2, inInvestmentsCount: 1 });
   });
 
   it('keeps the blocks that could not be read as null', async () => {

@@ -48,7 +48,7 @@ describe('loadCardDebtSummary', () => {
 });
 
 describe('loadGoalsHeld', () => {
-  it('a goal worth its investment positions holds nothing of its own, but still counts as a goal', async () => {
+  it('a goal worth its investment positions holds nothing of its own and is not counted: it is in inInvestmentsCount', async () => {
     db.savingsGoal.findMany.mockResolvedValue([
       { id: 'g1', currentAmount: dec(150.5) },
       { id: 'g2', currentAmount: dec(49.5) },
@@ -56,10 +56,10 @@ describe('loadGoalsHeld', () => {
     ]);
     db.investmentPosition.findMany.mockResolvedValue([{ savingsGoalId: 'g3' }]);
     db.account.findMany.mockResolvedValue([]);
-    expect(await loadGoalsHeld('hh-1')).toEqual({ cents: 20000, count: 3 });
+    expect(await loadGoalsHeld('hh-1')).toEqual({ cents: 20000, count: 2, inInvestmentsCount: 1 });
   });
 
-  it('a goal linked to an investment account is left out; one linked to a checking account stays', async () => {
+  it('a goal linked to an investment account is left out of the count too; one linked to a checking account stays', async () => {
     db.savingsGoal.findMany.mockResolvedValue([
       { id: 'g1', currentAmount: dec(100), accountId: 'broker' },
       { id: 'g2', currentAmount: dec(50), accountId: 'checking' },
@@ -67,13 +67,24 @@ describe('loadGoalsHeld', () => {
     ]);
     db.investmentPosition.findMany.mockResolvedValue([]);
     db.account.findMany.mockResolvedValue([{ id: 'broker' }]);
-    expect(await loadGoalsHeld('hh-1')).toEqual({ cents: 7500, count: 3 });
+    expect(await loadGoalsHeld('hh-1')).toEqual({ cents: 7500, count: 2, inInvestmentsCount: 1 });
     expect(db.account.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { householdId: 'hh-1', isActive: true, type: 'INVESTMENT' } }));
+  });
+
+  it('three goals: one on a checking account (counted), one on an investment account and one with an open position (both in inInvestmentsCount)', async () => {
+    db.savingsGoal.findMany.mockResolvedValue([
+      { id: 'g-corrente', currentAmount: dec(250), accountId: 'checking' },
+      { id: 'g-corretora', currentAmount: dec(400), accountId: 'broker' },
+      { id: 'g-posicao', currentAmount: dec(900), accountId: null },
+    ]);
+    db.investmentPosition.findMany.mockResolvedValue([{ savingsGoalId: 'g-posicao' }]);
+    db.account.findMany.mockResolvedValue([{ id: 'broker' }]);
+    expect(await loadGoalsHeld('hh-1')).toEqual({ cents: 25000, count: 1, inInvestmentsCount: 2 });
   });
 
   it('no goal', async () => {
     db.account.findMany.mockResolvedValue([]);
     db.savingsGoal.findMany.mockResolvedValue([]);
-    expect(await loadGoalsHeld('hh-1')).toEqual({ cents: 0, count: 0 });
+    expect(await loadGoalsHeld('hh-1')).toEqual({ cents: 0, count: 0, inInvestmentsCount: 0 });
   });
 });

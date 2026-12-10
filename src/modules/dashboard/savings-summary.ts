@@ -42,8 +42,11 @@ export interface ConfirmedDecision {
 export interface SavingsInput extends Pick<HomeInput, 'investmentsCategoryName' | 'budgets' | 'investmentsCents' | 'reservesCents' | 'goalsCents' | 'accumulatedEstimated'> {
   /** 'YYYY-MM' */
   month: string;
-  /** The savings goals and piggy banks of the household: what they hold now, and how many. */
-  goals: { cents: number; count: number };
+  /**
+   * The savings goals and piggy banks of the household: what they hold now, how many are in the value (`count`) and how
+   * many are left out because their money is already in Investimentos (`inInvestmentsCount`).
+   */
+  goals: { cents: number; count: number; inInvestmentsCount?: number };
   /** FGTS and the like: the net worth's assets that are neither investments nor reserves. */
   otherAssets: { cents: number; estimated: boolean };
   debt: DebtBlock | null;
@@ -61,7 +64,7 @@ export interface SavingsSummary {
   accumulated: {
     /** Same number as `savings.accumulatedCents` and as the Início. */
     totalCents: number;
-    goals: { cents: number; count: number };
+    goals: { cents: number; count: number; inInvestmentsCount?: number };
     investments: { cents: number; estimated: boolean };
     otherAssets: { cents: number; estimated: boolean };
     debt: DebtBlock | null;
