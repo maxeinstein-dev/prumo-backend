@@ -40,7 +40,7 @@ export interface QuickConfirmBody {
 const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: QUICK_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' });
 
 /** 'YYYY-MM-DD' of an instant in the household's zone; null when it does not parse. */
-function localDay(iso: string): string | null {
+export function localDay(iso: string): string | null {
   const instant = new Date(iso);
   return Number.isNaN(instant.getTime()) ? null : dayFormat.format(instant);
 }

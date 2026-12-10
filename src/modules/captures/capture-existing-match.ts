@@ -1,5 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
+import { localDay } from './capture-quick.js';
 
 /**
  * P38 L1: a capture that looks like a transaction already in the books. A pizza of 73,18 typed by hand, or reconciled
@@ -56,24 +57,48 @@ function dayDistance(a: string, b: string): number {
 
 const isoDay = (d: Date): string => d.toISOString().slice(0, 10);
 
-export async function findPossibleMatches(householdId: string, query: MatchQuery): Promise<PossibleMatch[]> {
+/**
+ * What makes a transaction the same purchase as a capture: the same amount (or its negative, for rows of an older
+ * shape), the same type, a day up to three away, and a plain entry. A part of a purchase in installments repeats its value
+ * in every part and a refund undoes another entry, so a notification is never the same thing as either (P38 L1 review);
+ * an occurrence of a recurrence stays, since the notification of a recurring charge is exactly the case. The one rule
+ * for the search and for the check of a link. `accountId` narrows the search; a link does not name one.
+ */
+export function sameEntryWhere(householdId: string, query: Omit<MatchQuery, 'accountId'> & { accountId?: string }): Prisma.TransactionWhereInput {
   const { from, to } = matchWindow(query.date);
-  const cents = Math.round(query.amount * 100);
-  const amount = new Prisma.Decimal(cents).div(100);
+  const amount = new Prisma.Decimal(Math.round(query.amount * 100)).div(100);
+  return {
+    householdId,
+    ...(query.accountId ? { accountId: query.accountId } : {}),
+    type: query.type,
+    OR: [{ amount }, { amount: amount.neg() }],
+    date: { gte: from, lte: to },
+    installmentId: null,
+    isRefund: false,
+  };
+}
+
+/** What a capture says about itself: the amount it read, its type and the local day it was posted (São Paulo). */
+export function captureFacts(parsed: unknown, postedAt: Date): { amount: number; type: 'INCOME' | 'EXPENSE'; date: string } | null {
+  const reading = (parsed && typeof parsed === 'object' ? parsed : {}) as { amountCents?: unknown; amount?: unknown; type?: unknown };
+  const cents = typeof reading.amountCents === 'number' ? reading.amountCents : typeof reading.amount === 'number' ? Math.round(reading.amount * 100) : null;
+  const date = localDay(postedAt.toISOString());
+  if (cents === null || !Number.isSafeInteger(cents) || cents <= 0 || !date) return null;
+  if (reading.type !== 'INCOME' && reading.type !== 'EXPENSE') return null;
+  return { amount: cents / 100, type: reading.type, date };
+}
+
+export async function findPossibleMatches(householdId: string, query: MatchQuery): Promise<PossibleMatch[]> {
+  // No `take`: the database promises no order, so a limit before the sort could drop the closest entry. The window (one
+  // account, one amount, one type, seven days) holds a handful of rows.
   const rows = await prisma.transaction.findMany({
     where: {
-      householdId,
-      accountId: query.accountId,
-      type: query.type,
-      // Rows of an older shape kept a signed amount: the same value either way
-      OR: [{ amount }, { amount: amount.neg() }],
-      date: { gte: from, lte: to },
+      ...sameEntryWhere(householdId, query),
       // Already a capture, or the payment a capture confirmed: cannot be linked to another notification
       capturedNotifications: { none: {} },
       capturePayments: { none: {} },
     },
     select: { id: true, description: true, date: true, amount: true, type: true, accountId: true, categoryName: true },
-    take: 50,
   });
   return rows
     .map((row) => ({

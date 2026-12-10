@@ -20,6 +20,7 @@ import { isXpKind } from './capture-xp.js';
 import { loadInvestmentHints, type InvestmentHint } from './captures.xp.js';
 import { TRANSFER_WINDOW_MS, isTransferIn, isTransferOut, ownTransferPairs } from './capture-transfer.js';
 import { effectiveAccountRules } from './capture-bank-accounts.js';
+import { captureFacts, sameEntryWhere } from './capture-existing-match.js';
 import { capturesThatMayPayBills } from './capture-payment.query.js';
 
 /**
@@ -646,9 +647,14 @@ export async function linkCaptureToTransaction(
   await prisma.$transaction(async (tx) => {
     // The lock makes the check below and the claim one step for every other request that wants this transaction
     await tx.$queryRaw`SELECT id FROM transactions WHERE id = ${transactionId}::uuid AND household_id = ${householdId}::uuid FOR UPDATE`;
-    const target = await tx.transaction.findFirst({ where: { id: transactionId, householdId }, select: { id: true, type: true } });
+    const target = await tx.transaction.findFirst({ where: { id: transactionId, householdId }, select: { id: true, type: true, installmentId: true, isRefund: true } });
     if (!target) throw new NotFoundError('Transaction');
     if (target.type !== 'INCOME' && target.type !== 'EXPENSE') throw new BadRequestError('Only an income or an expense can be linked to a capture');
+    if (target.installmentId || target.isRefund) throw new BadRequestError('A part of a purchase in installments or a refund cannot be linked to a capture');
+    // The server checks the pair itself, with the rule of the search (same amount and type, up to three days apart)
+    const facts = captureFacts(capture.parsed, capture.postedAt);
+    const same = facts ? await tx.transaction.count({ where: { ...sameEntryWhere(householdId, facts), id: transactionId } }) : 0;
+    if (same !== 1) throw new ConflictError('This transaction does not look like the capture: the amount, the type or the day differ');
     const taken =
       (await tx.capturedNotification.count({ where: { householdId, transactionId, id: { not: capture.id } } })) +
       (await tx.capturePayment.count({ where: { householdId, transactionId } }));
