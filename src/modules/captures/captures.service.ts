@@ -20,6 +20,7 @@ import { isXpKind } from './capture-xp.js';
 import { loadInvestmentHints, type InvestmentHint } from './captures.xp.js';
 import { TRANSFER_WINDOW_MS, isTransferIn, isTransferOut, ownTransferPairs } from './capture-transfer.js';
 import { effectiveAccountRules } from './capture-bank-accounts.js';
+import { captureFacts, sameEntryWhere } from './capture-existing-match.js';
 import { capturesThatMayPayBills } from './capture-payment.query.js';
 
 /**
@@ -617,6 +618,56 @@ async function resolveSourceRefConflict(householdId: string, captureId: string, 
   throw new ConflictError('The capture was changed by another request');
 }
 
+/**
+ * "Same one: link it" (P38 L1): the capture is the notification of a transaction that is already in the books (typed by
+ * hand, or reconciled from a bank file), so it is linked to it and NO second transaction is written. One database
+ * transaction: the transaction row is locked, so two captures racing for the same one cannot both link it (the second
+ * answers 409), and the capture is claimed PENDING -> CONFIRMED only if it is still pending. The transaction keeps its
+ * own `sourceRef` (an OFX reference must stay, or the next import would not recognise the row). Linking the same pair
+ * again is not an error. Only a plain INCOME or EXPENSE of the household can be linked, never one that already
+ * belongs to another capture (or is the payment a capture confirmed).
+ */
+export async function linkCaptureToTransaction(
+  scope: { householdId: string; userId: string },
+  captureId: string,
+  transactionId: string
+): Promise<ConfirmResult> {
+  const { householdId } = scope;
+  const capture = await loadCapture(householdId, captureId);
+  if (capture.status === 'CONFIRMED') {
+    if (!capture.transactionId) throw new CaptureTransactionRemovedError();
+    if (capture.transactionId === transactionId) return confirmedResult(householdId, capture.id, capture.transactionId, false);
+    throw new ConflictError('The capture was already confirmed as another transaction');
+  }
+  if (capture.status !== 'PENDING') throw new ConflictError(`A ${capture.status.toLowerCase()} capture cannot be linked`);
+  if (isXpKind((capture.parsed as { kind?: unknown } | null)?.kind)) {
+    throw new BadRequestError('An XP capture is confirmed as an investment movement, not linked to a transaction');
+  }
+
+  await prisma.$transaction(async (tx) => {
+    // The lock makes the check below and the claim one step for every other request that wants this transaction
+    await tx.$queryRaw`SELECT id FROM transactions WHERE id = ${transactionId}::uuid AND household_id = ${householdId}::uuid FOR UPDATE`;
+    const target = await tx.transaction.findFirst({ where: { id: transactionId, householdId }, select: { id: true, type: true, installmentId: true, isRefund: true } });
+    if (!target) throw new NotFoundError('Transaction');
+    if (target.type !== 'INCOME' && target.type !== 'EXPENSE') throw new BadRequestError('Only an income or an expense can be linked to a capture');
+    if (target.installmentId || target.isRefund) throw new BadRequestError('A part of a purchase in installments or a refund cannot be linked to a capture');
+    // The server checks the pair itself, with the rule of the search (same amount and type, up to three days apart)
+    const facts = captureFacts(capture.parsed, capture.postedAt);
+    const same = facts ? await tx.transaction.count({ where: { ...sameEntryWhere(householdId, facts), id: transactionId } }) : 0;
+    if (same !== 1) throw new ConflictError('This transaction does not look like the capture: the amount, the type or the day differ');
+    const taken =
+      (await tx.capturedNotification.count({ where: { householdId, transactionId, id: { not: capture.id } } })) +
+      (await tx.capturePayment.count({ where: { householdId, transactionId } }));
+    if (taken > 0) throw new ConflictError('This transaction already belongs to another capture');
+    const claimed = await tx.capturedNotification.updateMany({
+      where: { id: capture.id, householdId, status: 'PENDING' },
+      data: { status: 'CONFIRMED', transactionId },
+    });
+    if (claimed.count !== 1) throw new ConflictError('The capture is no longer pending');
+  });
+  return confirmedResult(householdId, capture.id, transactionId, false);
+}
+
 /** PENDING -> DISMISSED. Idempotent on DISMISSED; CONFIRMED and IGNORED answer 409. */
 export interface TransferPairResult {
   /** false when both captures were already confirmed with this transfer (nothing was created by this call). */
@@ -765,6 +816,25 @@ export async function replaceCardRules(householdId: string, rules: CardRuleInput
         data: rules.map((rule) => ({ householdId, package: rule.package, cardLast4: rule.cardLast4, accountId: rule.accountId })),
       });
     }
+  });
+  return listCardRules(householdId);
+}
+
+/**
+ * "Lembrar o final 4321 neste cartão" (P38 L1): saves ONE card-ending rule (an upsert on the unique household, app and
+ * card ending) without touching the others, so two screens saving at once do not erase each other the way a replace of
+ * the whole list would. Same lock and same 404 for an account outside the household as replaceCardRules.
+ */
+export async function rememberCardRule(householdId: string, rule: CardRuleInput) {
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT id FROM households WHERE id = ${householdId}::uuid FOR UPDATE`;
+    const found = await tx.account.count({ where: { id: rule.accountId, householdId, isActive: true } });
+    if (found !== 1) throw new NotFoundError('Account');
+    await tx.captureCardRule.upsert({
+      where: { householdId_package_cardLast4: { householdId, package: rule.package, cardLast4: rule.cardLast4 } },
+      create: { householdId, package: rule.package, cardLast4: rule.cardLast4, accountId: rule.accountId },
+      update: { accountId: rule.accountId },
+    });
   });
   return listCardRules(householdId);
 }

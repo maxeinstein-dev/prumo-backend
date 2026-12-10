@@ -226,3 +226,20 @@ export const replaceCardRulesSchema = z.object({
 });
 
 export type CardRuleInput = z.infer<typeof cardRuleSchema>;
+
+/**
+ * GET /captures/possible-matches (P38 L1): the transactions a capture may repeat, searched by what the screen is about to
+ * write (the account and the day the user chose, the amount, the type). `date` stays a 'YYYY-MM-DD' string: the search is
+ * calendar arithmetic, with no time zone in it.
+ */
+export const possibleMatchesQuerySchema = z.object({
+  ...householdQuery,
+  accountId: z.string().uuid(),
+  amount: z.coerce.number().positive('Amount must be positive').max(999999999999),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be in format YYYY-MM-DD').refine((d) => !Number.isNaN(Date.parse(`${d}T00:00:00Z`)), 'Invalid date'),
+  type: z.enum(['INCOME', 'EXPENSE']).default('EXPENSE'),
+});
+
+/** POST /captures/:id/link: "É o mesmo": the capture becomes (is linked to) a transaction that already exists. */
+export const linkCaptureSchema = z.object({ transactionId: z.string().uuid() }).strict();
+export type LinkCaptureInput = z.infer<typeof linkCaptureSchema>;
