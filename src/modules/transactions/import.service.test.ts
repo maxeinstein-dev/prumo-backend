@@ -11,6 +11,7 @@ import {
   getDayRange,
   parseImportBuffer,
 } from './import.service.js';
+import { buildXlsx } from '../../shared/xlsx/__fixtures__/build-xlsx.js';
 import type { ParsedRow } from './parsers/statement.common.js';
 import { createTransaction } from './transactions.service.js';
 
@@ -171,7 +172,7 @@ describe('confirmImport', () => {
 
     const result = await confirmImport('acc', 'hh', [row('Coffee'), row('Coffee'), row('Salary', 100, '2026-11-06', 'INCOME')], 'user-1');
 
-    expect(result).toEqual({ imported: 2, skipped: 1, ids: ['tx-1', 'tx-2'] });
+    expect(result).toEqual({ imported: 2, skipped: 1, ids: ['tx-1', 'tx-2'], balanceCheck: null });
     expect(create).toHaveBeenCalledTimes(2);
     expect(create.mock.calls[0]?.[0]).toMatchObject({ householdId: 'hh', accountId: 'acc', description: 'Coffee', type: 'EXPENSE', paid: true });
     expect(create.mock.calls[1]?.[0]).toMatchObject({ description: 'Salary', type: 'INCOME', categoryName: 'OTHER_INCOME' });
@@ -181,7 +182,7 @@ describe('confirmImport', () => {
   it('imports nothing and writes nothing when every row is a duplicate', async () => {
     findMany.mockResolvedValue([stored('Coffee')]);
 
-    expect(await confirmImport('acc', 'hh', [row('Coffee')])).toEqual({ imported: 0, skipped: 1, ids: [] });
+    expect(await confirmImport('acc', 'hh', [row('Coffee')])).toEqual({ imported: 0, skipped: 1, ids: [], balanceCheck: null });
     expect(create).not.toHaveBeenCalled();
   });
 
@@ -289,5 +290,69 @@ describe('assertNotCardInvoice (generic importer guard)', () => {
     expect(() => assertNotCardInvoice('CREDIT', 'extrato.ofx', Buffer.from(OFX_VALID, 'utf-8'))).not.toThrow();
     expect(() => assertNotCardInvoice('CHECKING', 'extrato.ofx', Buffer.from(OFX_VALID, 'utf-8'))).not.toThrow();
     expect(() => assertNotCardInvoice('CREDIT', 'fatura.csv', Buffer.from(CARD_INVOICE, 'utf-8'))).not.toThrow();
+  });
+});
+
+describe('rows repeated inside the file (P38 L3)', () => {
+  it('two identical lines of the file are both marked repeatedInFile; a line that appears once is not', async () => {
+    const parsed = { rows: [row('Ride app', 45.9), row('Bakery', 8), row('Ride app', 45.9)], skipped: [] };
+
+    const preview = await buildImportPreview('acc', 'hh', parsed);
+
+    expect(preview.rows.map((r) => r.repeatedInFile)).toEqual([true, false, true]);
+    expect(preview.repeatedInFileCount).toBe(2);
+  });
+
+  it('is a different thing from "already on the account": the account holds one, the file two, and both lines are marked repeated while only the first is a duplicate', async () => {
+    findMany.mockResolvedValue([stored('Ride app', 45.9)]);
+
+    const preview = await buildImportPreview('acc', 'hh', { rows: [row('Ride app', 45.9), row('Ride app', 45.9)], skipped: [] });
+
+    expect(preview.rows.map((r) => [r.duplicate, r.repeatedInFile])).toEqual([[true, true], [false, true]]);
+    expect(preview.duplicateCount).toBe(1);
+    expect(preview.repeatedInFileCount).toBe(1); // the copy that is already on the account is not something to confirm
+  });
+
+  it('same description and amount on another day, or the other direction, is not a repeat', async () => {
+    const preview = await buildImportPreview('acc', 'hh', {
+      rows: [row('Ride app', 45.9, '2026-11-05'), row('Ride app', 45.9, '2026-11-06'), row('Ride app', 45.9, '2026-11-05', 'INCOME')],
+      skipped: [],
+    });
+
+    expect(preview.rows.every((r) => r.repeatedInFile === false)).toBe(true);
+    expect(preview.repeatedInFileCount).toBe(0);
+  });
+
+  it('the preview carries the balance printed in the file and the mapping request, when the parser found them', async () => {
+    const balance = { amount: 100, asOf: '2026-11-30' };
+    expect((await buildImportPreview('acc', 'hh', { rows: [row('A')], skipped: [], balance })).fileBalance).toEqual(balance);
+    expect((await buildImportPreview('acc', 'hh', { rows: [row('A')], skipped: [] })).fileBalance).toBeNull();
+    const needsMapping = { headers: ['a', 'b'], suggested: { date: null, description: null, amount: null, debit: null } };
+    expect((await buildImportPreview('acc', 'hh', { rows: [], skipped: [], needsMapping })).needsMapping).toEqual(needsMapping);
+  });
+});
+
+describe('parseImportBuffer with the column mapping', () => {
+  it('does not answer "no readable transactions" when it is only waiting for the mapping', () => {
+    const parsed = parseImportBuffer('x.csv', Buffer.from('Valor;Histórico;Dia\n-45,90;Ride app;05/11/2026\n'));
+
+    expect(parsed.needsMapping?.headers).toEqual(['Valor', 'Histórico', 'Dia']);
+    expect(parsed.rows).toEqual([]);
+  });
+
+  it('passes the mapping to the CSV reader', () => {
+    const parsed = parseImportBuffer('x.csv', Buffer.from('Valor;Histórico;Dia\n-45,90;Ride app;05/11/2026\n'), { date: 2, description: 1, amount: 0 });
+
+    expect(parsed.rows).toHaveLength(1);
+  });
+});
+
+describe('XLSX in the statement import (P38 L3, "Fora")', () => {
+  // A small workbook made by the test: date, description, amount, with invented values.
+  const workbook = buildXlsx({ sheets: [{ name: 'Extrato', rows: [['Data', 'Descrição', 'Valor'], ['05/11/2026', 'Ride app', -45.9]] }] });
+
+  it('is not supported: the statement import takes only .ofx and .csv, and says so (400) instead of reading it', () => {
+    expect(() => parseImportBuffer('extrato.xlsx', workbook)).toThrow(expect.objectContaining({ statusCode: 400 }));
+    expect(() => parseImportBuffer('extrato.xlsx', workbook)).toThrow(/Only \.ofx and \.csv/);
   });
 });

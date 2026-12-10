@@ -64,20 +64,22 @@ beforeEach(() => {
     total: 0,
     duplicateCount: 0,
     newCount: 0,
+    repeatedInFileCount: 0,
+    fileBalance: null,
     skipped: [],
     skippedCount: 0,
   });
-  mockedConfirm.mockResolvedValue({ imported: 1, skipped: 0, ids: ['tx-1'] });
+  mockedConfirm.mockResolvedValue({ imported: 1, skipped: 0, ids: ['tx-1'], balanceCheck: null });
 });
 
-function upload(filename: string | null, content: string, accountId: string = ACCOUNT_ID) {
+function upload(filename: string | null, content: string, accountId: string = ACCOUNT_ID, extra: Record<string, string> = {}) {
   const boundary = '----vitestboundary';
   const file =
     filename === null
       ? ''
       : `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: application/octet-stream\r\n\r\n${content}\r\n`;
   const payload = Buffer.from(
-    `--${boundary}\r\nContent-Disposition: form-data; name="accountId"\r\n\r\n${accountId}\r\n${file}--${boundary}--\r\n`,
+    `--${boundary}\r\nContent-Disposition: form-data; name="accountId"\r\n\r\n${accountId}\r\n${Object.entries(extra).map(([name, value]) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`).join('')}${file}--${boundary}--\r\n`,
   );
   return app.inject({
     method: 'POST',
@@ -114,7 +116,7 @@ describe('POST /transactions/import/preview', () => {
       rows: [],
       total: 0,
       duplicateCount: 0,
-      newCount: 0,
+      newCount: 0, repeatedInFileCount: 0, fileBalance: null,
       skipped: [{ line: 3, reason: 'invalid-date' }, { line: 4, reason: 'ambiguous-amount' }],
       skippedCount: 2,
     });
@@ -171,11 +173,60 @@ describe('POST /transactions/import/preview', () => {
     expect(res.json()).toMatchObject({ success: false, error: { code: 'PAYLOAD_TOO_LARGE' } });
   });
 
-  it('answers 400 with the reason when the CSV header is unusable', async () => {
-    const res = await upload('x.csv', ['a;b;c;d', '1;2;3;4'].join(String.fromCharCode(10)));
+  it('an unknown CSV header is not an error: the preview asks for the column mapping ("Valor;Histórico;Dia")', async () => {
+    const res = await upload('x.csv', ['Valor;Histórico;Dia', '-45,90;Ride app;05/11/2026'].join(String.fromCharCode(10)));
+
+    expect(res.statusCode).toBe(200);
+    expect(mockedPreview).toHaveBeenCalledWith(ACCOUNT_ID, 'household-1', expect.objectContaining({
+      rows: [],
+      needsMapping: { headers: ['Valor', 'Histórico', 'Dia'], suggested: { date: 2, description: 1, amount: 0, debit: null } },
+    }));
+  });
+
+  it('reads the file with the "mapping" field (JSON with the three column positions)', async () => {
+    const res = await upload('x.csv', ['Valor;Histórico;Dia', '-45,90;Ride app;05/11/2026'].join(String.fromCharCode(10)), ACCOUNT_ID, {
+      mapping: JSON.stringify({ date: 2, description: 1, amount: 0 }),
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(mockedPreview).toHaveBeenCalledWith(ACCOUNT_ID, 'household-1', expect.objectContaining({
+      rows: [expect.objectContaining({ description: 'Ride app', amount: 45.9, type: 'EXPENSE' })],
+    }));
+  });
+
+  it('reads the optional "debit" position of the mapping (separate Crédito and Débito columns)', async () => {
+    const res = await upload('x.csv', ['Data;Histórico;Crédito;Débito', '05/11/2026;Ride app;;45,90'].join(String.fromCharCode(10)), ACCOUNT_ID, {
+      mapping: JSON.stringify({ date: 0, description: 1, amount: 2, debit: 3 }),
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(mockedPreview).toHaveBeenCalledWith(ACCOUNT_ID, 'household-1', expect.objectContaining({
+      rows: [expect.objectContaining({ description: 'Ride app', amount: 45.9, type: 'EXPENSE' })],
+    }));
+  });
+
+  it('answers 400 for a mapping that is not three different columns of the header', async () => {
+    const res = await upload('x.csv', ['Valor;Histórico;Dia', '-45,90;Ride app;05/11/2026'].join(String.fromCharCode(10)), ACCOUNT_ID, {
+      mapping: JSON.stringify({ date: 0, description: 0, amount: 1 }),
+    });
 
     expect(res.statusCode).toBe(400);
-    expect(res.json().error.message).toMatch(/header must name/);
+  });
+
+  it('returns the new preview fields through the response schema', async () => {
+    mockedPreview.mockResolvedValue({
+      rows: [{ index: 0, date: new Date('2026-11-05T00:00:00.000Z'), description: 'A', amount: 1, type: 'EXPENSE', duplicate: false, repeatedInFile: true }],
+      total: 1, duplicateCount: 0, newCount: 1, repeatedInFileCount: 1, skipped: [], skippedCount: 0,
+      fileBalance: { amount: 10, asOf: '2026-11-30' },
+      needsMapping: { headers: ['a', 'b'], suggested: { date: 2, description: 1, amount: 0, debit: null } },
+    } as never);
+
+    const body = (await upload('extrato.ofx', OFX)).json().data;
+
+    expect(body.rows[0].repeatedInFile).toBe(true);
+    expect(body.repeatedInFileCount).toBe(1);
+    expect(body.fileBalance).toEqual({ amount: 10, asOf: '2026-11-30' });
+    expect(body.needsMapping.headers).toEqual(['a', 'b']);
   });
 });
 
@@ -191,7 +242,7 @@ describe('POST /transactions/import/confirm', () => {
 
     expect(res.statusCode).toBe(201);
     expect(res.json()).toMatchObject({ success: true, data: { imported: 1, skipped: 0 } });
-    expect(mockedConfirm).toHaveBeenCalledWith(ACCOUNT_ID, 'household-1', expect.any(Array), 'user-1');
+    expect(mockedConfirm).toHaveBeenCalledWith(ACCOUNT_ID, 'household-1', expect.any(Array), 'user-1', undefined);
   });
 
   it('refuses an unknown type', async () => {
@@ -295,5 +346,27 @@ describe('POST /transactions/import/preview with a card invoice', () => {
     expect((await uploadAs('CREDIT', 'extrato.ofx', BANK_STATEMENT)).statusCode).toBe(200);
     expect((await uploadAs('CHECKING', 'extrato.ofx', BANK_STATEMENT)).statusCode).toBe(200);
     expect(mockedPreview).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('POST /transactions/import/confirm: balance of the file', () => {
+  const row = { date: '2026-11-05T00:00:00.000Z', description: 'Corner bakery', amount: 10, type: 'EXPENSE' };
+  const post = (body: unknown) => app.inject({ method: 'POST', url: '/transactions/import/confirm', payload: body as never });
+
+  it('passes the file balance on and returns the check', async () => {
+    const balanceCheck = { fileBalance: 75, asOf: '2026-11-30', appBalance: 70, difference: -5, matches: false };
+    mockedConfirm.mockResolvedValue({ imported: 1, skipped: 0, ids: ['tx-1'], balanceCheck });
+
+    const res = await post({ accountId: ACCOUNT_ID, rows: [row], fileBalance: { amount: 75, asOf: '2026-11-30' } });
+
+    expect(res.statusCode).toBe(201);
+    expect(res.json().data.balanceCheck).toEqual(balanceCheck);
+    expect(mockedConfirm).toHaveBeenCalledWith(ACCOUNT_ID, 'household-1', expect.any(Array), 'user-1', { amount: 75, asOf: '2026-11-30' });
+  });
+
+  it('refuses a file balance with a date that is not a day', async () => {
+    const res = await post({ accountId: ACCOUNT_ID, rows: [row], fileBalance: { amount: 75, asOf: 'yesterday' } });
+
+    expect(res.statusCode).toBe(400);
   });
 });

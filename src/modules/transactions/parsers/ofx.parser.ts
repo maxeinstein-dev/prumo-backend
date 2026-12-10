@@ -5,6 +5,7 @@ import {
   parseAmountText,
   toRow,
   type AmountResult,
+  type FileBalance,
   type ParseResult,
   type ParsedRow,
   type SkippedRow,
@@ -91,6 +92,25 @@ function parseOfxAmount(raw: string): AmountResult {
   return cents > 0 && cents <= MAX_CENTS ? { cents, negative: plain[1] === '-' } : { error: 'invalid-amount' };
 }
 
+const LEDGERBAL_REGEX = /<LEDGERBAL>([\s\S]*?)(?:<\/LEDGERBAL>|$|<AVAILBAL>|<\/STMTRS>)/;
+const BALAMT_REGEX = /<BALAMT>([^\r\n<]+)/;
+const DTASOF_REGEX = /<DTASOF>([^\r\n<]+)/;
+
+/** The ledger balance (`LEDGERBAL`: `BALAMT` on `DTASOF`) the file prints, with its sign; null when absent or unreadable. */
+export function parseOfxBalance(text: string): FileBalance | null {
+  const block = LEDGERBAL_REGEX.exec(text)?.[1];
+  if (!block) return null;
+  const rawAmount = extract(BALAMT_REGEX, block);
+  const asOf = parseOfxDay(extract(DTASOF_REGEX, block) ?? '');
+  if (rawAmount === null || asOf === null) return null;
+  // A balance of zero is a balance; the strict amount rules handle the decimal comma and refuse what is ambiguous.
+  const parsed = /^[+-]?0+(?:[.,]0+)?$/.test(rawAmount) ? { cents: 0, negative: false } : parseOfxAmount(rawAmount);
+  if ('error' in parsed) return null;
+  const amount = (parsed.negative ? -parsed.cents : parsed.cents) / 100;
+  if (!Number.isFinite(amount)) return null;
+  return { amount, asOf: asOf.toISOString().slice(0, 10) };
+}
+
 /**
  * The entries of a bank statement, with the ones that could not be read and why. Dates keep the day the bank printed
  * (00:00 UTC); the memo has its XML entities decoded.
@@ -117,6 +137,8 @@ export function parseOfxStatement(text: string): ParseResult {
     result.rows.push(toRow(date, (memo !== null ? decodeEntities(memo).trim() : '') || OFX_DEFAULT_DESCRIPTION, amount.cents, amount.negative));
   }
 
+  const balance = parseOfxBalance(text);
+  if (balance) result.balance = balance;
   return result;
 }
 

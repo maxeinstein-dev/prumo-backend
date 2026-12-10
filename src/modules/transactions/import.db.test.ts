@@ -146,4 +146,94 @@ describe.skipIf(!adminUrl)('statement import on a real database', () => {
 
     expect(lookups).toBe(1);
   });
+
+  describe('balance of the file against the balance of the account (P38 L3)', () => {
+    const setup = async (name: string) => {
+      const accountId = await newAccount(name);
+      const rows = [
+        { date: new Date('2026-11-05T00:00:00.000Z'), description: 'Pay', amount: 100, type: 'INCOME' as const },
+        { date: new Date('2026-11-06T00:00:00.000Z'), description: 'Shop', amount: 30, type: 'EXPENSE' as const },
+      ];
+      return { accountId, rows };
+    };
+
+    it('equal balances: the check says it matches, with both values', async () => {
+      const { accountId, rows } = await setup('bal-ok');
+
+      const result = await svc.confirmImport(accountId, householdId, rows, undefined, { amount: 70, asOf: '2026-11-06' });
+
+      expect(result.balanceCheck).toEqual({ fileBalance: 70, asOf: '2026-11-06', appBalance: 70, difference: 0, matches: true });
+    });
+
+    it('a different balance: the check carries the file value, the app value and the difference (app minus file)', async () => {
+      const { accountId, rows } = await setup('bal-diff');
+
+      const result = await svc.confirmImport(accountId, householdId, rows, undefined, { amount: 75, asOf: '2026-11-06' });
+
+      expect(result.balanceCheck).toEqual({ fileBalance: 75, asOf: '2026-11-06', appBalance: 70, difference: -5, matches: false });
+    });
+
+    it('compares on the date of the file, not today: entries after that date are taken out of the account balance', async () => {
+      const { accountId, rows } = await setup('bal-past');
+
+      const result = await svc.confirmImport(accountId, householdId, rows, undefined, { amount: 100, asOf: '2026-11-05' });
+
+      expect(result.balanceCheck).toMatchObject({ appBalance: 100, difference: 0, matches: true });
+    });
+
+    it('one cent apart is still a match; two cents are not', async () => {
+      const { accountId, rows } = await setup('bal-cent');
+      await svc.confirmImport(accountId, householdId, rows);
+
+      const near = await svc.confirmImport(accountId, householdId, rows, undefined, { amount: 70.01, asOf: '2026-11-06' });
+      const far = await svc.confirmImport(accountId, householdId, rows, undefined, { amount: 70.02, asOf: '2026-11-06' });
+
+      expect(near.balanceCheck).toMatchObject({ difference: -0.01, matches: true });
+      expect(far.balanceCheck).toMatchObject({ difference: -0.02, matches: false });
+    });
+
+    it('entries saved the way the screen saves them (local midnight, 03:00Z in São Paulo) or with a time of the day, on the day of the file, are not taken out', async () => {
+      const { accountId, rows } = await setup('bal-day');
+      await svc.confirmImport(accountId, householdId, rows);
+      // the balance moves by hand here: only the date matters to the check, and these rows are on the day of the file
+      const onDay = async (date: string, amount: number) => {
+        await prisma.transaction.create({ data: { householdId, accountId, type: 'EXPENSE', categoryName: 'OTHER_EXPENSES', amount, description: 'x', date: new Date(date), paid: true } });
+        await prisma.account.update({ where: { id: accountId }, data: { totalBalance: { decrement: amount }, balance: { decrement: amount } } });
+      };
+      await onDay('2026-11-06T03:00:00.000Z', 10);
+      await onDay('2026-11-06T15:30:00.000Z', 5);
+
+      const result = await svc.confirmImport(accountId, householdId, rows, undefined, { amount: 55, asOf: '2026-11-06' });
+
+      expect(result.balanceCheck).toMatchObject({ appBalance: 55, difference: 0, matches: true });
+    });
+
+    it('an entry of the day after the file is taken out, one of the same day is not', async () => {
+      const { accountId, rows } = await setup('bal-next');
+      await svc.confirmImport(accountId, householdId, rows);
+      await prisma.transaction.create({ data: { householdId, accountId, type: 'EXPENSE', categoryName: 'OTHER_EXPENSES', amount: 20, description: 'next day', date: new Date('2026-11-07T03:00:00.000Z'), paid: true } });
+      await prisma.account.update({ where: { id: accountId }, data: { totalBalance: { decrement: 20 }, balance: { decrement: 20 } } });
+
+      const result = await svc.confirmImport(accountId, householdId, rows, undefined, { amount: 70, asOf: '2026-11-06' });
+
+      expect(result.balanceCheck).toMatchObject({ appBalance: 70, matches: true });
+    });
+
+    it('a split expense does not move the account it is on (each member pays from their own), so it is not taken out either', async () => {
+      const { accountId, rows } = await setup('bal-split');
+      await svc.confirmImport(accountId, householdId, rows);
+      // the parent of a split: it is on the account but the balance never moved for it
+      await prisma.transaction.create({ data: { householdId, accountId, type: 'EXPENSE', categoryName: 'OTHER_EXPENSES', amount: 50, description: 'split parent', date: new Date('2026-11-20T03:00:00.000Z'), paid: true, isSplit: true } });
+
+      const result = await svc.confirmImport(accountId, householdId, rows, undefined, { amount: 70, asOf: '2026-11-06' });
+
+      expect(result.balanceCheck).toMatchObject({ appBalance: 70, difference: 0, matches: true });
+    });
+
+    it('a file without a balance gets no check', async () => {
+      const { accountId, rows } = await setup('bal-none');
+
+      expect((await svc.confirmImport(accountId, householdId, rows)).balanceCheck).toBeNull();
+    });
+  });
 });

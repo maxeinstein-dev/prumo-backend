@@ -3,6 +3,7 @@ import {
   buildUtcDate,
   parseAmountText,
   toRow,
+  type CsvMapping,
   type ParseResult,
   type ParsedRow,
   type SkipReason,
@@ -22,6 +23,11 @@ const HEADER_ALIASES: Record<Column, string[]> = {
   amount: ['amount', 'valor', 'value', 'montante'],
 };
 const COLUMNS = Object.keys(HEADER_ALIASES) as Column[];
+// Banks that print a credit column and a debit column instead of one signed amount.
+const CREDIT_ALIASES = ['credito', 'credit', 'entrada', 'entradas'];
+const DEBIT_ALIASES = ['debito', 'debit', 'saida', 'saidas'];
+/** A cell with no value in it: empty, a dash or zero. */
+const emptyCell = (cell: string) => /^[\s\-–R$.,0]*$/.test(cell);
 
 const normalizeHeader = (cell: string) =>
   cell
@@ -74,8 +80,11 @@ const looksNumeric = (cell: string) => /\d/.test(cell) && /^[\s\-+()R$\d.,]+$/.t
 /**
  * The rows of a bank statement CSV, with the lines that could not be read and why. The header, when there is one,
  * names the columns (any order, extra columns ignored); without it the file has exactly date, description and amount.
+ * A header that does not name the three columns is not guessed by position: the result has no rows and `needsMapping`,
+ * and the file is read again with `mapping` (the positions the user chose; the header line is skipped).
+ * @throws BadRequestError (400) for a mapping that is not three different columns of the header.
  */
-export function parseCsvStatement(text: string): ParseResult {
+export function parseCsvStatement(text: string, mapping?: CsvMapping): ParseResult {
   const result: ParseResult = { rows: [], skipped: [] };
   const lines = text.split(/\r?\n/);
   const first = lines.findIndex((line) => line.trim().length > 0);
@@ -86,23 +95,45 @@ export function parseCsvStatement(text: string): ParseResult {
 
   // The header is optional: a first line that holds a date or a number is already data.
   const hasHeader = parseCsvDate(firstCells[0] ?? '') === null && !firstCells.some(looksNumeric);
-  let columns: Record<Column, number> = { date: 0, description: 1, amount: 2 };
+  let columns: Record<Column, number> & { debit?: number } = { date: 0, description: 1, amount: 2 };
   let exactCells: number | null = 3;
 
   if (hasHeader) {
     const names = firstCells.map(normalizeHeader);
     const found = COLUMNS.map((column) => names.findIndex((name) => HEADER_ALIASES[column].includes(name)));
-    if (found.every((index) => index >= 0)) {
+    if (mapping) {
+      const chosen = [mapping.date, mapping.description, mapping.amount, ...(mapping.debit === undefined ? [] : [mapping.debit])];
+      if (chosen.some((at) => !Number.isInteger(at) || at < 0 || at >= firstCells.length) || new Set(chosen).size !== chosen.length) {
+        throw new BadRequestError('The column mapping must pick different columns of the header (date, description and amount, and optionally a debit column).');
+      }
+      columns = { ...mapping };
+      exactCells = null;
+    } else if (found.every((index) => index >= 0)) {
       columns = { date: found[0] as number, description: found[1] as number, amount: found[2] as number };
       exactCells = null; // columns chosen by name: extra columns after the amount are not part of the value
-    } else if (firstCells.length !== 3) {
-      throw new BadRequestError(
-        'The CSV header must name the date, description and amount columns (for example "Date;Description;Amount").',
-      );
+    } else {
+      const at = (index: number) => (index >= 0 ? index : null);
+      const creditAt = names.findIndex((name) => CREDIT_ALIASES.includes(name));
+      const debitAt = names.findIndex((name) => DEBIT_ALIASES.includes(name));
+      const suggested = { date: at(found[0] as number), description: at(found[1] as number), amount: at(found[2] as number), debit: null as number | null };
+      if (suggested.amount === null && creditAt >= 0 && debitAt >= 0) {
+        suggested.amount = creditAt;
+        suggested.debit = debitAt;
+      } else if (firstCells.length === 3) {
+        // Three columns and two of them recognised: the one left over is the one still missing.
+        const missing = (['date', 'description', 'amount'] as const).filter((key) => suggested[key] === null);
+        const taken = new Set([suggested.date, suggested.description, suggested.amount]);
+        const leftover = [0, 1, 2].filter((index) => !taken.has(index));
+        if (missing.length === 1 && leftover.length === 1) suggested[missing[0] as 'date'] = leftover[0] as number;
+      }
+      result.needsMapping = { headers: firstCells.map((cell) => cell.trim()), suggested };
+      return result;
     }
+  } else if (mapping) {
+    throw new BadRequestError('The column mapping only applies to a CSV with a header line.');
   }
 
-  const needed = Math.max(columns.date, columns.description, columns.amount) + 1;
+  const needed = Math.max(columns.date, columns.description, columns.amount, columns.debit ?? 0) + 1;
 
   for (let index = hasHeader ? first + 1 : first; index < lines.length; index++) {
     const line = (lines[index] as string).trim();
@@ -120,12 +151,26 @@ export function parseCsvStatement(text: string): ParseResult {
       skip('invalid-date');
       continue;
     }
-    const amount = parseAmountText(cells[columns.amount] as string);
+    let cell = cells[columns.amount] as string;
+    let negative: boolean | null = null; // null: the sign of the cell decides
+    if (columns.debit !== undefined) {
+      // Credit and debit columns: the value is in one of them, and the column says the direction.
+      const debitCell = cells[columns.debit] as string;
+      const hasCredit = !emptyCell(cell);
+      const hasDebit = !emptyCell(debitCell);
+      if (hasCredit === hasDebit) {
+        skip('invalid-amount');
+        continue;
+      }
+      negative = hasDebit;
+      if (hasDebit) cell = debitCell;
+    }
+    const amount = parseAmountText(cell);
     if ('error' in amount) {
       skip(amount.error);
       continue;
     }
-    result.rows.push(toRow(date, (cells[columns.description] ?? '').trim() || CSV_DEFAULT_DESCRIPTION, amount.cents, amount.negative));
+    result.rows.push(toRow(date, (cells[columns.description] ?? '').trim() || CSV_DEFAULT_DESCRIPTION, amount.cents, negative ?? amount.negative));
   }
 
   return result;
