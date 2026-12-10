@@ -39,6 +39,8 @@
  *     the forecast, the line the real charge); the occurrence then takes the line's amount and date and keeps its own description (the bank's name goes to the notes). One to one, closest
  *     date first, then closest amount, then stable order; a line or occurrence with several candidates is ambiguous
  *     (unselected). Runs last of the matching steps, so it only takes lines they left over;
+ *  6g. value differs: a card row and a left-over line of the same day, a similar description and another amount (more
+ *     than 5 cents) are a possible pair, never selected: the row takes the bank amount or the line is created apart;
  *  7. the rest of the OFX is new (grouped by FITID, selected in months without sheet rows, when the purchase date is
  *     before the earliest sheet month stored on the card, or when no sheet row of the month is left over); what is left of
  *     the month's sheet is reported, never deleted;
@@ -203,6 +205,11 @@ export interface ReconcileProposal {
   futureBaseRef: string | null;
   /** enrich-exact: the row or the line had other candidates (decided by N/M, exact amount, then words in common). */
   tieBroken: boolean;
+  /**
+   * enrich-near held as 'value-differs': the bank amount minus the amount the card holds, in cents (negative: the bank
+   * charged less). Null for every other proposal.
+   */
+  differenceCents: number | null;
 }
 
 export interface ReconciledLine {
@@ -531,7 +538,7 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
     kind: ProposalKind,
     states: LineState[],
     target: RowState | null,
-    extra: Partial<Pick<ReconcileProposal, 'defaultSelected' | 'ambiguous' | 'result' | 'futureNumbers' | 'futureBaseRef' | 'tieBroken' | 'reason' | 'counterpart'>> & {
+    extra: Partial<Pick<ReconcileProposal, 'defaultSelected' | 'ambiguous' | 'result' | 'futureNumbers' | 'futureBaseRef' | 'tieBroken' | 'reason' | 'counterpart' | 'differenceCents'>> & {
       absorbed?: RowState[];
     } = {},
   ): void => {
@@ -559,6 +566,7 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
       tieBroken: extra.tieBroken ?? false,
       reason: extra.reason ?? null,
       counterpart: extra.counterpart ?? null,
+      differenceCents: extra.differenceCents ?? null,
     });
   };
 
@@ -1114,6 +1122,60 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
           notesAppend: recurrenceNote(pair.state.line.memo, pair.occ.cents === pair.state.cents ? null : pair.occ.cents),
         },
       });
+    }
+  }
+
+  // 6g. Value differs: the same day, a similar description, another amount (P38). A row on the card (month sheet or typed by
+  // hand) the statement did not take above and a left-over line of the same type, dated the same day, sharing a word
+  // (incl. the 4-letter fuzzy prefix and generic shop words: the day, the type and being the only left-over keep it
+  // honest) and more than NEAR_MAX_CENTS apart. It is never a new purchase beside the old one: it comes as a possible
+  // pair, unselected, and the user decides: the row takes the bank amount (enrich-near) or the line is created apart
+  // (the confirm's `createInstead`). Closest amount first; several candidates either way mark it ambiguous.
+  const takenLegacyIds = new Set(lines.filter((s) => s.reconciledBy === 'legacy' && s.transactionId).map((s) => s.transactionId!));
+  if (paymentLegacy) takenLegacyIds.add(paymentLegacy.id);
+  const valueCandidates: RowState[] = [
+    ...sheet.filter((r) => !r.used && r.row.paid && !r.row.mergeBlocked && (r.installment?.prepaid ?? 0) === 0),
+    ...rowStates(
+      [...legacyByKey.values()]
+        .flat()
+        .filter((r) => !linked.has(r.id) && !takenLegacyIds.has(r.id) && r.paid),
+    ),
+  ];
+  if (valueCandidates.length > 0) {
+    const valuePairs: Array<{ row: RowState; state: LineState; gap: number }> = [];
+    for (const state of lines) {
+      if (state.status !== 'free' || (state.line.kind !== 'purchase' && state.line.kind !== 'refund')) continue;
+      for (const row of valueCandidates) {
+        if (row.used || row.row.type !== state.line.type || row.row.date !== state.line.date) continue;
+        const gap = Math.abs(state.cents - row.cents);
+        if (gap <= NEAR_MAX_CENTS) continue;
+        if (fuzzySharedCount(row.words, state.words) === 0) continue;
+        valuePairs.push({ row, state, gap });
+      }
+    }
+    const valueOfRow = new Map<RowState, number>();
+    const valueOfLine = new Map<LineState, number>();
+    for (const { row, state } of valuePairs) {
+      valueOfRow.set(row, (valueOfRow.get(row) ?? 0) + 1);
+      valueOfLine.set(state, (valueOfLine.get(state) ?? 0) + 1);
+    }
+    valuePairs.sort((a, b) => a.gap - b.gap || a.row.index - b.row.index || a.state.index - b.state.index);
+    for (const pair of valuePairs) {
+      if (pair.row.used || pair.state.status !== 'free') continue;
+      propose('enrich-near', [pair.state], pair.row, {
+        ambiguous: valueOfRow.get(pair.row)! > 1 || valueOfLine.get(pair.state)! > 1,
+        defaultSelected: false,
+        reason: 'value-differs',
+        differenceCents: pair.state.cents - pair.row.cents,
+        result: {
+          date: pair.state.line.date,
+          description: pair.state.line.memo,
+          notesAppend: clampText(`Antes: ${pair.row.row.description} ${formatCents(pair.row.cents)}`, MAX_NOTES_APPEND),
+        },
+      });
+    }
+    for (const [key, rows] of legacyByKey) {
+      legacyByKey.set(key, rows.filter((r) => !valueCandidates.some((c) => c.used && c.row.id === r.id)));
     }
   }
 
