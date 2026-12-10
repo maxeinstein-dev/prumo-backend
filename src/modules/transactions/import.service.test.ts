@@ -11,6 +11,7 @@ import {
   getDayRange,
   parseImportBuffer,
 } from './import.service.js';
+import { buildXlsx } from '../../shared/xlsx/__fixtures__/build-xlsx.js';
 import type { ParsedRow } from './parsers/statement.common.js';
 import { createTransaction } from './transactions.service.js';
 
@@ -342,5 +343,15 @@ describe('parseImportBuffer with the column mapping', () => {
     const parsed = parseImportBuffer('x.csv', Buffer.from('Valor;Histórico;Dia\n-45,90;Ride app;05/11/2026\n'), { date: 2, description: 1, amount: 0 });
 
     expect(parsed.rows).toHaveLength(1);
+  });
+});
+
+describe('XLSX in the statement import (P38 L3, "Fora")', () => {
+  // A small workbook made by the test: date, description, amount, with invented values.
+  const workbook = buildXlsx({ sheets: [{ name: 'Extrato', rows: [['Data', 'Descrição', 'Valor'], ['05/11/2026', 'Ride app', -45.9]] }] });
+
+  it('is not supported: the statement import takes only .ofx and .csv, and says so (400) instead of reading it', () => {
+    expect(() => parseImportBuffer('extrato.xlsx', workbook)).toThrow(BadRequestError);
+    expect(() => parseImportBuffer('extrato.xlsx', workbook)).toThrow(/Only \.ofx and \.csv/);
   });
 });
