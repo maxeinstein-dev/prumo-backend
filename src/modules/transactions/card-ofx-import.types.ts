@@ -68,7 +68,7 @@ export interface CardOfxProposal {
   absorbed: CardOfxTransactionRef[];
   /**
    * Why the proposal is not selected by default: 'ambiguous', 'no-shared-words', 'mixed-categories' (merges),
-   * 'neighbour-ambiguous' (the line or the row of the adjacent month has other candidates), 'pool-too-large' (groups), 'near-amount' (a few cents apart without a strong signal), 'value-differs' (enrich-near: same day, similar name, another amount: a possible pair, never ticked), 'third-party-paid' (create and advance-payment: a purchase and an advance "Pagamento recebido" of exactly the same amount, a third person's purchase paid in advance; both held back), 'near-ambiguous', 'neighbour-weak', 'neighbour-month-not-imported',
+   * 'neighbour-ambiguous' (the line or the row of the adjacent month has other candidates), 'pool-too-large' (groups), 'near-amount' (a few cents apart without a strong signal), 'value-differs' (enrich-near: same day, similar name, another amount: a possible pair, never ticked), 'installment-invoice-differs' (create: the installment NN/TT dated with its purchase day belongs to another invoice than this statement's), 'installment-series-differs' (create: a stored series with the same N/M and amount began on another purchase day; counterpart = its row), 'third-party-paid' (create and advance-payment: a purchase and an advance "Pagamento recebido" of exactly the same amount, a third person's purchase paid in advance; both held back), 'near-ambiguous', 'neighbour-weak', 'neighbour-month-not-imported',
    * 'sheet-residue' (new purchases while sheet rows of the month are left without a bank line), 'sheet-credit-near' (advance-payment: a left-over sheet credit within 5 cents may be the same payment), 'changed-in-statement' (create and advance-payment: the same purchase or payment is already recorded under another ref because the statement changed its amount, date or memo; counterpart = the recorded row), 'payment-ambiguous' (advance-payment: the previous invoice's payment could not be told apart from the advances), or null.
    */
   reason: string | null;
@@ -96,6 +96,8 @@ export interface CardOfxProposal {
   updateBlocked: null | { kind: 'split' | 'installment' | 'recurrence'; people: string[] };
   /** reason 'third-party-paid': the group id of the other half of the pair (purchase of a payment, payment of a purchase); else null. */
   partnerGroup: string | null;
+  /** reason 'installment-invoice-differs' (create): 'YYYY-MM' of the invoice the installment belongs to by its bank day (purchase day + NN - 1 invoices). */
+  expectedInvoice: string | null;
   origin: null | {
     source: 'file' | 'card';
     description: string;
