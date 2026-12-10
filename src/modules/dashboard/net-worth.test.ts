@@ -195,3 +195,26 @@ describe('buildNetWorth', () => {
     expect(nov.totalCents).toBe(by('2026-11').totalCents + 40_000);
   });
 });
+
+describe('P36 L3: an account counts from its `since` day', () => {
+  const account = (over: object = {}) => ({ id: 'a', name: 'Conta Teste', balanceCents: 500_000, effects: [], ...over });
+
+  it('adds nothing in the months that end before it', () => {
+    expect(balanceAt(500_000, [], '2026-10', TODAY, '2026-11-20')).toBe(0);
+    expect(balanceAt(500_000, [], '2026-11', TODAY, '2026-11-20')).toBe(500_000);
+  });
+
+  it('keeps the old behaviour when there is no start day', () => {
+    expect(balanceAt(500_000, [], '2026-09', TODAY)).toBe(500_000);
+  });
+
+  it('an investment account without values adds nothing before it, and a value before it still counts', () => {
+    expect(investmentAt({ ...account({ since: '2026-11-20' }), valuations: [] }, '2026-10', TODAY).cents).toBe(0);
+    expect(investmentAt({ ...account({ since: '2026-09-01' }), valuations: [{ date: '2026-09-30', cents: 480_000 }] }, '2026-10', TODAY).cents).toBe(480_000);
+  });
+
+  it('the series leaves the earlier months out of the total', () => {
+    const nw = buildNetWorth(empty({ investmentAccounts: [{ ...account({ since: '2026-11-12' }), valuations: [] }] }));
+    expect(nw.months.map((m) => m.totalCents)).toEqual([0, 0, 500_000]);
+  });
+});
