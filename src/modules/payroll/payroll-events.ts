@@ -166,10 +166,23 @@ export interface SalaryEvent {
   /** Days worked of the 30-day commercial month. */
   workedDays: number;
   vacationDays: number;
+  /** What reaches the account: the net of the payslip, benefits included (cash flow and cards read this one). */
   netCents: number;
+  /** Part of the net that is a benefit (a fixed earning outside every base, like a voucher); see `isFixedBenefit`. */
+  benefitCents: number;
+  /** The net salary without the benefits: `netCents - benefitCents`. */
+  liquidCents: number;
   /** True when a table used is a projection with an old table. */
   estimated: boolean;
   payroll: MonthlyPayroll;
+}
+
+/**
+ * A fixed monthly earning outside the INSS, IRRF and FGTS bases (a voucher, a meal allowance) is a benefit: it is paid
+ * with the salary but it is not the salary, so screens show it under "Benefícios" and not in the net salary.
+ */
+export function isFixedBenefit(item: PayrollItem): boolean {
+  return item.kind === 'earning' && !item.inInssBase && !item.inIrrfBase && !item.inFgtsBase;
 }
 
 /** Salary of one competence month; null when the employment has no salary in force then (or had not started). */
@@ -190,11 +203,13 @@ export function computeCompetence(data: EmploymentData, competence: string, tabl
   const workedDays = Math.max(0, base - vacationDays);
 
   const paymentDate = paymentDateOfCompetence(competence, data.payDay);
+  const fixedItems = fixedItemsAt(data.items, last);
+  const benefitCents = fixedItems.filter(isFixedBenefit).reduce((sum, i) => sum + i.amountCents, 0);
   const payroll = computeMonthlyPayroll({
     date: paymentDate,
     grossCents: gross.amountCents,
     dependents: data.dependents,
-    items: fixedItemsAt(data.items, last),
+    items: fixedItems,
     workedDays,
     method: data.method,
     tables,
@@ -206,6 +221,8 @@ export function computeCompetence(data: EmploymentData, competence: string, tabl
     workedDays,
     vacationDays,
     netCents: payroll.netCents,
+    benefitCents,
+    liquidCents: payroll.netCents - benefitCents,
     estimated: payroll.warnings.length > 0,
     payroll,
   };
@@ -247,6 +264,8 @@ function thirteenthOfYear(data: EmploymentData, year: number, tables?: PayrollTa
     dependents: data.dependents,
     first: data.thirteenth.first,
     second: data.thirteenth.second,
+    // A first installment dated before the admission was never paid by this employer: the second one carries it all
+    firstPaid: formatDay(year, data.thirteenth.first.month, data.thirteenth.first.day) >= data.admissionDate,
     method: data.method,
     tables,
   });
@@ -447,6 +466,21 @@ export function buildFgtsForecast(
   };
 }
 
+/**
+ * The ONE accumulated FGTS balance of a month, read from a forecast that covers it: the balance on `today` in the month
+ * in course (a deposit counts on the last day of its competence month, so one not made yet is not in it) and the
+ * estimated balance at the month end in any other month. Renda (employment detail), Patrimônio and Economias read it.
+ */
+export function fgtsBalanceOfMonth(forecast: FgtsForecast, month: string, today: string): number {
+  if (month === monthOf(today) && forecast.accumulatedTodayCents !== undefined) return forecast.accumulatedTodayCents;
+  return forecast.months.find((m) => m.month === month)?.accumulatedCents ?? 0;
+}
+
+/** `fgtsBalanceOfMonth` of one employment, for callers that have no forecast at hand. */
+export function fgtsAccumulatedCents(data: EmploymentData, month: string, today: string, tables?: PayrollTableSet): number {
+  return fgtsBalanceOfMonth(buildFgtsForecast(data, month, month, today, tables), month, today);
+}
+
 /** Salary, 13th, vacation, birthday withdrawal and FGTS events of the period. See the module comment for the rules. */
 export function buildPayrollEvents(data: EmploymentData, options: EventOptions): PayrollEvents {
   const { from, to, today, tables, includePast = false } = options;
@@ -467,10 +501,10 @@ export function buildPayrollEvents(data: EmploymentData, options: EventOptions):
     const t = thirteenthOfYear(data, year, tables);
     if (!t) continue;
     const estimated = t.warnings.length > 0;
-    if (inRange(t.first.date) && notPast(t.first.date) && alive(t.first.date)) {
+    if (t.first.amountCents > 0 && inRange(t.first.date) && notPast(t.first.date) && alive(t.first.date)) {
       thirteenth.push(mark({ year, installment: 1, date: t.first.date, netCents: t.first.amountCents, estimated, thirteenth: t }, t.first.date));
     }
-    if (inRange(t.second.date) && notPast(t.second.date) && alive(t.second.date)) {
+    if (t.second.date >= data.admissionDate && inRange(t.second.date) && notPast(t.second.date) && alive(t.second.date)) {
       thirteenth.push(mark({ year, installment: 2, date: t.second.date, netCents: t.second.netCents, estimated, thirteenth: t }, t.second.date));
     }
   }

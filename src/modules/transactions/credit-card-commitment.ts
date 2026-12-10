@@ -2,7 +2,7 @@ import { prisma } from '../../shared/db/prisma.js';
 import { dayString } from '../recurring-transactions/recurring-dates.js';
 import { forecastBatch } from '../recurring-transactions/recurring-forecast.js';
 import { formatDay } from '../payroll/payroll-dates.js';
-import { benefitPaidInMonth, extraPayrollEvents, salaryPaidInMonth } from '../payroll/payroll-events.js';
+import { monthIncomeLines } from '../payroll/payroll-month-income.js';
 import { requirePerson } from '../payroll/payroll.service.js';
 import { loadPayrollLinks } from '../payroll/payroll.links.js';
 import { fromCents, toCents, type InvoiceState } from './credit-card-invoice-forecast.js';
@@ -195,57 +195,60 @@ export function firstIncomeMonth(nextRunAt: Date, startDate: Date | null | undef
  * end date: the month in course counts the income that already came in, because it is the income of the month that is
  * compared with the invoice, not what is still to arrive. Other frequencies are left out: this is a reference line for
  * the card, not a cash-flow projection.
- * An employment linked to a salary recurrence replaces that recurrence's amount with the calculated net paid in the
- * month, and adds the 13th, vacation and FGTS birthday withdrawal of the month they fall in (nothing is filtered by
- * today: it is the income of the month). Without a linked employment the result is the one of the recurrences alone.
- * Benefits paid per business day: a benefit linked to a recurrence replaces that recurrence's amount with the calculated
- * value of the month it pays; one without a recurrence adds its own value in its payment month. A benefit that is not
- * available money (`isAvailableCash` false) is never income here.
+ * An employment linked to a salary recurrence takes the value of the month from `monthIncome` (payroll-month-income.ts),
+ * the same calculation the Renda overview and its calendar read: the net salary paid in the month, the benefits that
+ * come with it, the 13th, the vacation and the FGTS birthday withdrawal of the month they fall in (nothing is filtered
+ * by today: it is the income of the month). The salary and the fixed benefits follow the months of the recurrence; the
+ * 13th, vacation and withdrawal need it active. Nothing is counted before the bond started: a month the employment pays
+ * nothing in is not filled with the recurrence amount.
+ * Benefits paid per business day: a benefit linked to a recurrence follows the months of that recurrence; one without a
+ * recurrence adds its value in its payment month. A benefit that is not available money (`isAvailableCash` false) is
+ * never income here.
  * With `personId` only the income of that person's employments counts (their salary, extras and benefits): recurrences
  * no employment feeds cannot be attributed to a person and are left out.
  */
-export async function expectedIncomeByMonth(householdId: string, months: readonly string[], filter: { personId?: string } = {}): Promise<Map<string, number>> {
+export async function expectedIncomeByMonth(householdId: string, months: readonly string[], filter: { personId?: string; today?: string } = {}): Promise<Map<string, number>> {
   const result = new Map<string, number>(months.map((m) => [m, 0]));
+  const today = filter.today ?? dayString(saoPauloTodayDate());
   const payroll = await loadPayrollLinks(householdId, { personId: filter.personId });
   const rows = await prisma.recurringTransaction.findMany({ where: { householdId, isActive: true, frequency: 'MONTHLY' } });
+  const fedByPayroll = new Set<string>();
+  for (const link of payroll) {
+    if (link.recurringTransactionId) fedByPayroll.add(link.recurringTransactionId);
+    for (const b of link.data.benefits ?? []) if (b.recurringTransactionId) fedByPayroll.add(b.recurringTransactionId);
+  }
+  // The months each active income recurrence counts in
+  const windows = new Map<string, { first: string; last: string | null }>();
   if (rows.length > 0) {
     const batch = await forecastBatch(prisma, rows);
     for (const row of rows) {
       if (!batch.isIncome(row)) continue;
       const first = firstIncomeMonth(row.nextRunAt, row.startDate);
       const last = row.endDate ? dayString(row.endDate).slice(0, 7) : null;
-      const link = payroll.find((l) => l.recurringTransactionId === row.id);
-      const benefitOwner = link ? undefined : payroll.find((l) => (l.data.benefits ?? []).some((b) => b.recurringTransactionId === row.id));
-      const benefit = benefitOwner?.data.benefits?.find((b) => b.recurringTransactionId === row.id);
-      if (filter.personId && !link && !benefit) continue;
+      windows.set(row.id, { first, last });
+      // Recurrences an employment feeds are valued below, by the employment
+      if (fedByPayroll.has(row.id) || filter.personId) continue;
       for (const month of months) {
         if (month < first || (last && month > last)) continue;
-        const calc = link ? salaryPaidInMonth(link.data, month) : null;
-        const benefitCalc = benefit && benefitOwner ? benefitPaidInMonth(benefitOwner.data, benefit, month) : null;
-        result.set(month, (result.get(month) ?? 0) + (calc ? calc.netCents : benefitCalc ? benefitCalc.amountCents : toCents(batch.expected(row, month).amount)));
+        result.set(month, (result.get(month) ?? 0) + toCents(batch.expected(row, month).amount));
       }
     }
   }
-  // 13th, vacations and birthday withdrawals of the employments that feed an active salary recurrence
-  if (payroll.length > 0 && months.length > 0) {
-    const sorted = [...months].sort();
-    const from = `${sorted[0]}-01`;
-    const to = formatDay(Number(sorted[sorted.length - 1]!.slice(0, 4)), Number(sorted[sorted.length - 1]!.slice(5, 7)), 31);
-    for (const link of payroll) {
-      if (!link.recurrenceActive) continue;
-      for (const e of extraPayrollEvents(link.data, { from, to })) {
-        const month = e.date.slice(0, 7);
-        if (result.has(month)) result.set(month, (result.get(month) ?? 0) + e.netCents);
-      }
-    }
-  }
-  // Benefits paid per business day without a recurrence, in the month they are paid
+  const inWindow = (recurrenceId: string, month: string): boolean => {
+    const w = windows.get(recurrenceId);
+    return !!w && month >= w.first && (!w.last || month <= w.last);
+  };
   for (const link of payroll) {
-    for (const b of link.data.benefits ?? []) {
-      if (b.recurringTransactionId || !b.isAvailableCash) continue;
-      for (const month of months) {
-        const ev = benefitPaidInMonth(link.data, b, month);
-        if (ev) result.set(month, (result.get(month) ?? 0) + ev.amountCents);
+    for (const month of months) {
+      for (const line of monthIncomeLines(link.data, month, { today })) {
+        if (!line.availableCash) continue;
+        let counted: boolean;
+        if (line.kind === 'salary' || (line.kind === 'benefit' && line.itemId === null)) counted = !!link.recurringTransactionId && inWindow(link.recurringTransactionId, month);
+        else if (line.kind === 'benefit') {
+          const benefit = (link.data.benefits ?? []).find((b) => b.id === line.itemId);
+          counted = benefit?.recurringTransactionId ? inWindow(benefit.recurringTransactionId, month) : true;
+        } else counted = link.recurrenceActive;
+        if (counted) result.set(month, (result.get(month) ?? 0) + line.cents);
       }
     }
   }
