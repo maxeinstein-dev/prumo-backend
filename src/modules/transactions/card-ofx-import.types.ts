@@ -94,6 +94,8 @@ export interface CardOfxProposal {
    * occurrence). The pair stays (create another or leave), the confirm refuses to update it (400) and the preview warns with the reason.
    */
   updateBlocked: null | { kind: 'split' | 'installment' | 'recurrence'; people: string[] };
+  /** reason 'third-party-paid': the group id of the other half of the pair (purchase of a payment, payment of a purchase); else null. */
+  partnerGroup: string | null;
   origin: null | {
     source: 'file' | 'card';
     description: string;
@@ -230,6 +232,11 @@ export interface CardOfxConfirmRequest {
    * also be in `selectedGroups`; it is created like a `create` proposal (category map included).
    */
   createInstead?: string[];
+  /**
+   * The preview's `period.end` (the statement's closing date), echoed. The confirm derives the card's invoice window from it, the same
+   * one the preview used; without it the window comes from the invoice month (right for a card due after its closing day).
+   */
+  periodEnd?: string;
   /** For the create proposals. */
   categoryMap: MaxFinCategoryMapInput[];
   /**

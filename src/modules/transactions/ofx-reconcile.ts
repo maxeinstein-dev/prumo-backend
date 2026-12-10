@@ -249,6 +249,8 @@ export interface ReconcileProposal {
    * charged less). Null for every other proposal.
    */
   differenceCents: number | null;
+  /** third-party-paid: the group id of the other half of the pair (the purchase of a payment and the payment of a purchase). */
+  partnerGroup: string | null;
   /** create of a partial credit: the purchase it comes from when there is one clear candidate; null otherwise. */
   origin: RefundOrigin | null;
   /** value-differs: why "update the amount" is not offered for the target (the pair stays: create another or leave); else null. */
@@ -581,7 +583,7 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
     kind: ProposalKind,
     states: LineState[],
     target: RowState | null,
-    extra: Partial<Pick<ReconcileProposal, 'defaultSelected' | 'ambiguous' | 'result' | 'futureNumbers' | 'futureBaseRef' | 'tieBroken' | 'reason' | 'counterpart' | 'differenceCents' | 'origin' | 'updateBlocked'>> & {
+    extra: Partial<Pick<ReconcileProposal, 'defaultSelected' | 'ambiguous' | 'result' | 'futureNumbers' | 'futureBaseRef' | 'tieBroken' | 'reason' | 'counterpart' | 'differenceCents' | 'origin' | 'updateBlocked' | 'partnerGroup'>> & {
       absorbed?: RowState[];
     } = {},
   ): void => {
@@ -612,6 +614,7 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
       differenceCents: extra.differenceCents ?? null,
       origin: extra.origin ?? null,
       updateBlocked: extra.updateBlocked ?? null,
+      partnerGroup: extra.partnerGroup ?? null,
     });
   };
 
@@ -1264,7 +1267,7 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
         reason = 'changed-in-statement';
         heldCounterpart = changed.row;
       }
-      const refundOrigin = part.length === 1 && part[0]!.line.kind === 'refund' ? findRefundOrigin(part[0]!, lines, [...new Map([...input.sheetRows, ...input.legacy, ...(input.refundOriginRows ?? [])].map((r) => [r.id, r] as const)).values()], standingForLines(lines, proposals)) : null;
+      const refundOrigin = part.length === 1 && part[0]!.line.kind === 'refund' ? findRefundOrigin(part[0]!, lines, [...new Map([...input.sheetRows, ...input.legacy, ...(input.refundOriginRows ?? [])].map((r) => [r.id, r] as const)).values()], standingForLines(lines, proposals, [...new Map([...input.sheetRows, ...input.legacy, ...(input.refundOriginRows ?? [])].map((r) => [r.id, r] as const)).values()])) : null;
       propose('create', part, null, {
         origin: refundOrigin,
         defaultSelected: selected,
@@ -1327,6 +1330,8 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
     create.reason = 'third-party-paid';
     advance.defaultSelected = false;
     advance.reason = 'third-party-paid';
+    create.partnerGroup = advance.group;
+    advance.partnerGroup = create.group;
   }
 
   // 10. An installment line the bank dated on the ORIGINAL purchase day (months before the window), matched to a card row inside the
@@ -1335,8 +1340,9 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
   if (window) {
     for (const proposal of proposals) {
       const { target, result } = proposal;
-      if (!target || !result || proposal.kind === 'create' || proposal.kind === 'reversal' || proposal.kind === 'advance-payment' || proposal.kind === 'consume-future') continue;
-      const installmentLine = proposal.refs.some((ref) => lineByRef.get(ref)?.line.installment);
+      if (!target || !result || proposal.kind === 'create' || proposal.kind === 'reversal' || proposal.kind === 'advance-payment') continue;
+      // Only a purchase carries an installment into the invoice (createLines moves purchases only): a credit with NN/TT does not.
+      const installmentLine = proposal.refs.some((ref) => lineByRef.get(ref)?.line.kind === 'purchase' && lineByRef.get(ref)?.line.installment);
       if (installmentLine && result.date < window.start && target.date >= window.start && target.date < window.end) {
         result.date = target.date;
         result.notesAppend = clampText(`${result.notesAppend ? `${result.notesAppend}; ` : ''}Data no banco: ${proposal.refs.map((ref) => lineByRef.get(ref)!.line.date).sort()[0]}`, MAX_NOTES_APPEND);
@@ -1362,14 +1368,30 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
 }
 
 /** Ids of the card rows that already stand for a line of the file: tied by ref or legacy match, or the target of a proposal. */
-function standingForLines(lines: LineState[], proposals: ReconcileProposal[]): Set<string> {
+function standingForLines(lines: LineState[], proposals: ReconcileProposal[], rows: StoredCardRow[]): Standing {
   const ids = new Set<string>();
-  for (const state of lines) if (state.transactionId) ids.add(state.transactionId);
+  const rowOfLine = new Map<string, StoredCardRow>();
+  const byId = new Map(rows.map((r) => [r.id, r] as const));
+  for (const state of lines) {
+    if (!state.transactionId) continue;
+    ids.add(state.transactionId);
+    const row = byId.get(state.transactionId);
+    if (row) rowOfLine.set(state.line.ref, row);
+  }
   for (const proposal of proposals) {
-    if (proposal.target) ids.add(proposal.target.id);
+    if (proposal.target) {
+      ids.add(proposal.target.id);
+      for (const ref of proposal.refs) rowOfLine.set(ref, proposal.target);
+    }
     for (const row of proposal.absorbed) ids.add(row.id);
   }
-  return ids;
+  return { ids, rowOfLine };
+}
+
+interface Standing {
+  ids: Set<string>;
+  /** The card row that stands for each file line already tied to one (by ref, legacy match or a proposal's target). */
+  rowOfLine: Map<string, StoredCardRow>;
 }
 
 /** How far back before the file's first line a card purchase can be the origin of a partial credit. */
@@ -1389,18 +1411,18 @@ function namesTheSameStore(refundWords: ReadonlySet<string>, originWords: Readon
  * The purchase a partial credit comes from: a larger purchase of the same store, in the same file (not after the credit) or
  * on the card (month sheet or typed by hand). Exactly one candidate, else null (the credit stays loose, as before).
  */
-function findRefundOrigin(refund: LineState, lines: LineState[], rows: StoredCardRow[], standing: ReadonlySet<string>): RefundOrigin | null {
+function findRefundOrigin(refund: LineState, lines: LineState[], rows: StoredCardRow[], standing: Standing): RefundOrigin | null {
   const refundWords = wordsOf(refund.line.memo);
   const candidates: RefundOrigin[] = [];
   for (const state of lines) {
     if (state === refund || state.line.kind !== 'purchase' || state.cents <= refund.cents || state.line.date > refund.line.date) continue;
     if (!namesTheSameStore(refundWords, wordsOf(state.line.merchant))) continue;
-    candidates.push({ source: 'file', description: state.line.merchant, amount: state.line.amount, date: state.line.date, transactionId: null, ref: state.line.ref, categoryName: null });
+    candidates.push({ source: 'file', description: state.line.merchant, amount: state.line.amount, date: state.line.date, transactionId: null, ref: state.line.ref, categoryName: standing.rowOfLine.get(state.line.ref)?.categoryName ?? null });
   }
   for (const row of rows) {
     // A row that stands for a line of the file (tied by ref, legacy match or a proposal's target) is that line: counted once, as the
     // line. A row dated after the credit cannot be where it comes from.
-    if (row.type !== 'EXPENSE' || toCents(row.amount) <= refund.cents || standing.has(row.id) || row.date > refund.line.date) continue;
+    if (row.type !== 'EXPENSE' || toCents(row.amount) <= refund.cents || standing.ids.has(row.id) || row.date > refund.line.date) continue;
     if (!namesTheSameStore(refundWords, wordsOf(row.description))) continue;
     candidates.push({ source: 'card', description: row.description, amount: row.amount, date: row.date, transactionId: row.id, ref: null, categoryName: row.categoryName ?? null });
   }

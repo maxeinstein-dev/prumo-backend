@@ -369,6 +369,8 @@ interface CardContext {
   input: Parameters<typeof reconcileCardOfx>[0];
   /** Payments recorded for the previous invoice from a bank account (not the card itself), latest first. */
   recordedPayments: RecordedPayment[];
+  /** The card's invoice before the one this statement closes (the invoice the "Pagamento recebido" pays), as Cartões keys it. */
+  previousKey: MaxFinMonth;
   /** Net purchases of the previous invoice's real window (Cartões' rule), in cents; null when the card holds none. */
   previousInvoiceCents: number | null;
   /**
@@ -443,10 +445,15 @@ async function loadCardContext(
   lines: CardOfxStatementLine[],
   period?: { start: string; end: string },
   ledgerBalance?: number | null,
+  /** The statement's closing date (DTEND): the card's invoice window and its previous invoice come from it. */
+  closingDate?: string,
 ): Promise<CardContext> {
   const { householdId } = card;
   const key = monthKey(month);
-  const previous = addMonths(month, -1);
+  // The card's own invoice of this statement (Cartões' key, which is the month of the closing date) and the one before it. For a card
+  // due after its closing day that is the due month and the month before; for a card due before it (closing 28, due 5) it is not.
+  const invoice = invoiceOfStatement(month, card, closingDate);
+  const previous = addMonths(invoice.key, -1);
   const refs = lines.map((l) => l.ref);
 
   const sheetRows = storedRows(
@@ -702,7 +709,7 @@ async function loadCardContext(
       historyBefore,
       neighbourRows,
       refundOriginRows,
-      window: monthInvoiceWindow(month, card),
+      window: invoice.window,
       vanished,
       neighbourStatementMonths: new Set(
         neighbourRows
@@ -712,6 +719,7 @@ async function loadCardContext(
       ),
     },
     recordedPayments,
+    previousKey: previous,
     previousInvoiceCents,
     vanished,
     gone,
@@ -749,6 +757,7 @@ function paymentDto(
   usableSource: string | null,
   beforeSheet: boolean,
   invoiceCents: number | null,
+  previousKey: MaxFinMonth,
 ): CardOfxPayment | null {
   if (!result.payment) return null;
   const { line } = result.payment;
@@ -759,7 +768,7 @@ function paymentDto(
     ref: line.ref,
     amount: line.amount,
     date: line.date,
-    invoiceMonthKey: monthKey(addMonths(month, -1)),
+    invoiceMonthKey: monthKey(previousKey),
     recorded: latest
       ? {
           transactionId: latest.id,
@@ -954,6 +963,7 @@ function toProposalDto(p: ReconcileProposal): CardOfxProposal {
     difference: p.differenceCents === null ? null : p.differenceCents / 100,
     origin: p.origin,
     updateBlocked: p.updateBlocked,
+    partnerGroup: p.partnerGroup,
   };
 }
 
@@ -963,6 +973,21 @@ export function monthInvoiceWindow(month: MaxFinMonth, card: Pick<ResolvedCardAc
   if (!closingDay) return null;
   const w = creditCardInvoiceWindow(month.year, month.month, closingDay);
   return { start: w.start.toISOString().slice(0, 10), end: shiftUtcDay(w.end, 1).toISOString().slice(0, 10) };
+}
+
+/**
+ * The card's invoice of a statement: its window and its key (Cartões' key is the month of the closing date, the window's `end`).
+ * From the statement's closing date when known (the preview always knows it, the confirm gets it echoed); otherwise from the invoice
+ * month, which is the same thing for a card due after its closing day.
+ */
+export function invoiceOfStatement(
+  month: MaxFinMonth,
+  card: Pick<ResolvedCardAccount, 'dueDay' | 'closingDay'>,
+  closingDate?: string,
+): { window: { start: string; end: string } | null; key: MaxFinMonth } {
+  const window = (closingDate ? statementInvoiceWindow(closingDate, card) : null) ?? monthInvoiceWindow(month, card);
+  if (!window) return { window: null, key: month };
+  return { window, key: { year: Number(window.end.slice(0, 4)), month: Number(window.end.slice(5, 7)) } };
 }
 
 function shiftIsoDay(day: string, days: number): string {
@@ -1083,7 +1108,7 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
     );
   }
 
-  const context = await loadCardContext(account, month, statement.lines, period, statement.balance === null ? null : -statement.balance);
+  const context = await loadCardContext(account, month, statement.lines, period, statement.balance === null ? null : -statement.balance, period.end);
   const result = reconcileCardOfx(context.input);
   const lineByRef = new Map(statement.lines.map((l) => [l.ref, l]));
 
@@ -1101,7 +1126,7 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
   if (result.payment && context.paymentBeforeSheet) {
     const { line } = result.payment;
     warnings.push(
-      `O pagamento de ${formatBRL(line.amount)} em ${formatDay(line.date)} quita a fatura de ${monthKey(addMonths(month, -1))}, anterior à planilha: o Prumo não tem as compras dela, então o pagamento não será registrado.`,
+      `O pagamento de ${formatBRL(line.amount)} em ${formatDay(line.date)} quita a fatura de ${monthKey(context.previousKey)}, anterior à planilha: o Prumo não tem as compras dela, então o pagamento não será registrado.`,
     );
   }
   if (result.mergeBudgetExhausted) {
@@ -1225,12 +1250,12 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
   const usableSource = latestPayment ? await usableRecordedSource(latestPayment, account.householdId) : null;
   if (result.payment && latestPayment && !usableSource && paymentProposal(result.payment.line, context.recordedPayments) === 'adjust') {
     warnings.push(
-      `O pagamento registrado da fatura de ${monthKey(addMonths(month, -1))} saiu de uma conta que não está mais disponível: escolha a conta de origem para o ajuste.`,
+      `O pagamento registrado da fatura de ${monthKey(context.previousKey)} saiu de uma conta que não está mais disponível: escolha a conta de origem para o ajuste.`,
     );
   }
-  const collapse = result.payment && collapseWarning(context.recordedPayments, monthKey(addMonths(month, -1)));
+  const collapse = result.payment && collapseWarning(context.recordedPayments, monthKey(context.previousKey));
   if (collapse && paymentProposal(result.payment!.line, context.recordedPayments) === 'adjust') warnings.push(collapse);
-  const paymentDtoNow = paymentDto(result, context.recordedPayments, month, usableSource, context.paymentBeforeSheet, context.previousInvoiceCents);
+  const paymentDtoNow = paymentDto(result, context.recordedPayments, month, usableSource, context.paymentBeforeSheet, context.previousInvoiceCents, context.previousKey);
   if (paymentDtoNow?.exceedsInvoice) {
     warnings.push(
       `O pagamento de ${formatBRL(paymentDtoNow.amount)} em ${formatDay(paymentDtoNow.date)} é maior que a fatura de ${paymentDtoNow.invoiceMonthKey} no Prumo (${formatBRL(paymentDtoNow.invoiceAmount!)}): pode ser de outra fatura ou haver compras faltando. Ele vem desmarcado; confira antes de registrar.`,
@@ -1239,7 +1264,7 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
   if (context.recordedPayments.length > 1 && result.payment && paymentProposal(result.payment.line, context.recordedPayments) === 'adjust') {
     const sum = context.recordedPayments.reduce((total, p) => total + toCents(p.amount), 0) / 100;
     warnings.push(
-      `A fatura de ${monthKey(addMonths(month, -1))} tem ${context.recordedPayments.length} pagamentos registrados (soma ${formatBRL(sum)}); o ajuste os troca por um só, com o valor e a data do OFX.`,
+      `A fatura de ${monthKey(context.previousKey)} tem ${context.recordedPayments.length} pagamentos registrados (soma ${formatBRL(sum)}); o ajuste os troca por um só, com o valor e a data do OFX.`,
     );
   }
   if (result.monthHasSheet && (creates.length > 0 || result.sheetOnly.length > 0)) {
@@ -1300,7 +1325,7 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
     lines,
     proposals,
     sheetOnly: result.sheetOnly.map(toTransactionRef),
-    payment: paymentDto(result, context.recordedPayments, month, usableSource, context.paymentBeforeSheet, context.previousInvoiceCents),
+    payment: paymentDto(result, context.recordedPayments, month, usableSource, context.paymentBeforeSheet, context.previousInvoiceCents, context.previousKey),
     closing,
     categoryMap: await buildCardCategoryMap(account.householdId, createLines),
     totals: {
@@ -1858,7 +1883,10 @@ async function createFutureInstallments(ctx: CreateContext, proposal: ReconcileP
   const { number: last, total } = base.installment!;
   // P31: the dates come from the common rule, one month after each other from the date of the line the bank showed
   // (installment 1: the purchase day; installment 2 on: the closing day of its statement, the way the issuer dates them).
-  const dates = installmentDates(parseLocalDateString(base.date), total - last + 1);
+  // The plan continues from the day the installment N was RECORDED (an installment the bank dated before the window sits on the
+  // window's first day), with the card's closing day, so no installment lands in a past invoice or twice in one.
+  const recorded = last >= 1 && ctx.window && base.date < ctx.window.start ? ctx.window.start : base.date;
+  const dates = installmentDates(parseLocalDateString(recorded), total - last + 1, effectiveClosingDay(ctx.card));
   const created: string[] = [];
   for (const n of proposal.futureNumbers) {
     const offset = n - last;
@@ -2036,13 +2064,13 @@ export async function confirmCardOfxImport(params: ConfirmCardOfxParams): Promis
 
   // Everything the client sends is checked before the first write.
   const month = parseMonthKey(request.monthKey);
-  const invoiceMonth = addMonths(month, -1);
   const lines = validateConfirmLines(request.lines);
   const lineByRef = new Map(lines.map((l) => [l.ref, l]));
   const selected = new Set(parseSelectedGroups(request.selectedGroups, new Set(lineByRef.keys())));
 
   // Recompute on what is stored now; apply only the selected groups that still exist.
-  const context = await loadCardContext(account, month, lines, undefined, request.ledgerBalance ?? null);
+  const context = await loadCardContext(account, month, lines, undefined, request.ledgerBalance ?? null, request.periodEnd);
+  const invoiceMonth = context.previousKey;
   const result = reconcileCardOfx(context.input);
   const ticked = result.proposals.filter((p) => selected.has(p.group));
   // Possible pairs the user keeps apart: the line becomes a new purchase and the card's row is left as it is.
@@ -2119,7 +2147,7 @@ export async function confirmCardOfxImport(params: ConfirmCardOfxParams): Promis
     lineByRef,
     lineOrder: new Map(lines.map((l, i) => [l.ref, i])),
     originOf,
-    window: monthInvoiceWindow(month, account),
+    window: context.input.window ?? null,
   };
 
   let enriched = 0;

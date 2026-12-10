@@ -134,3 +134,18 @@ describe('reconcile: a partial credit ties to the purchase it comes from', () =>
     expect(creditOf(run([credit], { legacy: [row('l2', 'Padaria Delta', 80, '2026-12-02')] }), credit.ref).origin).toMatchObject({ transactionId: 'l2' });
   });
 });
+
+describe('reconcile: the category of a partial credit tied to a purchase line already on the card', () => {
+  it('uses the category of the card row that stands for that purchase line', () => {
+    const purchase = line('mu', 'Loja Mu', -149.9, '2026-12-03');
+    const credit = line('mu-c', 'Estorno de "Loja Mu"', 30, '2026-12-10');
+    const stored = row('t-mu', 'Loja Mu', 149.9, '2026-12-03', { sourceRef: purchase.ref, categoryName: 'GROCERIES' });
+
+    const reimport = run([purchase, credit], { knownRefs: new Map([[purchase.ref, 't-mu']]), refundOriginRows: [stored], linkedTransactionIds: new Set(['t-mu']) });
+    expect(creditOf(reimport, credit.ref).origin).toMatchObject({ source: 'file', ref: purchase.ref, categoryName: 'GROCERIES' });
+
+    const sheet = row('s-mu', 'Loja Mu', 149.9, '2026-12-01', { sourceRef: 'maxfin:2026-12:credit:1', categoryName: 'ONLINE_SHOPPING' });
+    const matched = run([line('mu2', 'Loja Mu', -149.9, '2026-12-01'), credit], { sheetRows: [sheet], refundOriginRows: [sheet] });
+    expect(creditOf(matched, credit.ref).origin).toMatchObject({ source: 'file', categoryName: 'ONLINE_SHOPPING' });
+  });
+});

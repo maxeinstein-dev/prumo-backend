@@ -305,3 +305,24 @@ describe('computeClosing: lines dated outside the window that are not really out
     expect(result.components.outsideWindow).toBe(100);
   });
 });
+
+describe('computeClosing: a consumed future installment dated by the bank on the original purchase day', () => {
+  it('keeps the stored future inside the window (the bank day goes to the notes) and the closing is explained', () => {
+    const future = row('Curso Alfa 4/10', 100, '2026-02-15', { sourceRef: 'ofx:abc:0a1b2c3d:f1', installmentId: 'ofx:abc', installmentNumber: 4, totalInstallments: 10 });
+    const lines = [line('abc', 'Curso Alfa - Parcela 4/10', -100, '2025-12-15')];
+
+    const input = { futures: [future], window: PERIOD };
+    const result = closing(lines, [], [future], false, input);
+
+    expect(result).toMatchObject({ ofxTotal: 100, recordedTotal: 100, delta: 0, explained: true });
+    expect(result.components.outsideWindow).toBe(0);
+  });
+
+  it('a credit with an NN/TT memo is not treated as an installment: only purchases move into the window', () => {
+    const lines = [line('abc', 'Estorno Curso Alfa - Parcela 3/10', 50, '2025-12-15')];
+
+    const result = closing(lines, [], [], false, { window: PERIOD });
+
+    expect(result.components.outsideWindow).toBe(-50);
+  });
+});

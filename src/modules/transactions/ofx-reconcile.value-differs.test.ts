@@ -186,3 +186,26 @@ describe('reconcile: a third person\'s purchase paid in advance (pairing rules)'
     expect(result.proposals.find((p) => p.refs.includes(purchase.ref))).toMatchObject({ kind: 'create', defaultSelected: true, reason: null });
   });
 });
+
+describe('reconcile: a consumed future with the bank day before the window, and the partner of a third-party pair', () => {
+  it('keeps the future inside the window: the result date is the stored one and the bank day is in the notes', () => {
+    const future = row('Curso Alfa 4/10', 100, '2026-11-15', { sourceRef: 'ofx:abc:0a1b2c3d:f1', installmentId: 'ofx:abc', installmentNumber: 4, totalInstallments: 10 });
+    const result = run([line('abc', 'Curso Alfa - Parcela 4/10', -100, '2026-08-15')], { futures: [future], window: { start: '2026-11-02', end: '2026-12-02' } });
+
+    const proposal = result.proposals[0]!;
+    expect(proposal.kind).toBe('consume-future');
+    expect(proposal.result).toMatchObject({ date: '2026-11-15' });
+    expect(proposal.result!.notesAppend).toContain('2026-08-15');
+  });
+
+  it('names the partner group on both halves of a third-party pair', () => {
+    const buy = line('a', 'Loja Gama', -50, '2026-12-09');
+    const pay = line('p', 'Pagamento recebido', 50, '2026-12-10');
+    const main = line('m', 'Pagamento recebido', 500, '2026-12-03');
+    const result = run([buy, pay, main], { paymentReference: 500 });
+    const create = result.proposals.find((p) => p.kind === 'create')!;
+    const advance = result.proposals.find((p) => p.kind === 'advance-payment')!;
+    expect(create.partnerGroup).toBe(advance.group);
+    expect(advance.partnerGroup).toBe(create.group);
+  });
+});

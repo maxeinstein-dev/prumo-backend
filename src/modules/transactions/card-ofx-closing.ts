@@ -60,7 +60,7 @@ export function computeClosing(input: ClosingInput): CardOfxClosing {
     const row = id ? storedById.get(id) : undefined;
     if (row) rowDateOf.set(line.ref, row.date);
   });
-  const installmentBefore = (l: ReconcileLine) => l.installment !== null && l.date < period.start;
+  const installmentBefore = (l: ReconcileLine) => l.kind === 'purchase' && l.installment !== null && l.date < period.start;
   const lineInside = (l: ReconcileLine) => inPeriod(l.date) || installmentBefore(l) || (rowDateOf.has(l.ref) && inPeriod(rowDateOf.get(l.ref)!));
   /** The day the line counts on in the card: an installment dated before the window is kept/created at the window's first day. */
   const effectiveDate = (l: ReconcileLine) => (installmentBefore(l) ? period.start : l.date);
