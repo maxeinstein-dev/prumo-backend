@@ -204,10 +204,18 @@ describe.skipIf(!adminUrl)('P37 L2: undo a settlement and edit a split purchase'
       expect(await originOf(w, (await linkTo(w, older)).id)).toBe('bank');
     });
 
-    it("an entry with no bank trace created within seconds of the link is 'settlement' (the limit of the rule: nothing else tells them apart)", async () => {
+    it("a hand-typed entry linked right away is 'bank': only the path that creates the entry with the settlement says 'settlement'", async () => {
       const w = await world();
       const typed = await income(w);
-      expect(await originOf(w, (await linkTo(w, typed)).id)).toBe('settlement');
+      expect(await originOf(w, (await linkTo(w, typed)).id)).toBe('bank');
+    });
+
+    it("an entry the settlement created, that later got a bank trace (a Pix capture pointing at it), is 'bank'", async () => {
+      const w = await world();
+      const s = await settlements.createSettlement(w.householdId, w.anaId, { householdId: w.householdId, direction: 'RECEIVED', amount: 50, date: '2026-12-08', createTransaction: { accountId: w.accountId } } as never);
+      const user = await prisma.user.create({ data: { email: 'user-l2c@example.com', firebaseUid: 'firebase-l2c', displayName: 'Usuario Teste' } as never });
+      await prisma.capturedNotification.create({ data: { householdId: w.householdId, userId: user.id, package: 'com.example.bank', text: 'Pix recebido', postedAt: new Date(), dedupKey: 'dedup-l2c', status: 'CONFIRMED', transactionId: s.transactionId } });
+      expect(await originOf(w, s.id)).toBe('bank');
     });
   });
 
@@ -246,6 +254,20 @@ describe.skipIf(!adminUrl)('P37 L2: undo a settlement and edit a split purchase'
       // 100 / 3 = 33.33 each; the odd cent is mine (33.34), not a person's
       expect(await sharesOf(purchase.id)).toEqual({ [w.anaId]: 33.33, [w.caioId]: 33.33 });
       expect(res.data.sharesRecalculated.myPart).toBe(33.34);
+    });
+
+    it('parts that cannot fit the new total (three of 0.01, total down to 0.02) refuse the edit with 400 and change nothing', async () => {
+      const w = await world();
+      const dora = await prisma.person.create({ data: { householdId: w.householdId, name: 'Dora Teste' } });
+      const purchase = await w.expense(0.04);
+      await split(w, purchase.id, 'equal', [{ personId: w.anaId }, { personId: w.caioId }, { personId: dora.id }]);
+      expect(await sharesOf(purchase.id)).toEqual({ [w.anaId]: 0.01, [w.caioId]: 0.01, [dora.id]: 0.01 });
+
+      const res = await app.inject({ method: 'PATCH', url: `/transactions/${purchase.id}`, payload: { amount: 0.02 } });
+
+      expect(res.statusCode).toBe(400);
+      expect((await prisma.transaction.findUniqueOrThrow({ where: { id: purchase.id } })).amount.toNumber()).toBe(0.04);
+      expect(await sharesOf(purchase.id)).toEqual({ [w.anaId]: 0.01, [w.caioId]: 0.01, [dora.id]: 0.01 });
     });
 
     it('exact split: the parts are not recalculated, and the answer says they no longer match the total', async () => {
