@@ -76,7 +76,7 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
 
   const accounts = await prisma.account.findMany({
     where: { householdId, isActive: true },
-    select: { id: true, name: true, type: true, balance: true },
+    select: { id: true, name: true, type: true, balance: true, createdAt: true },
     orderBy: { createdAt: 'asc' },
   });
   const cash = accounts.filter((a) => isCashAccountType(a.type));
@@ -135,11 +135,45 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
     return out;
   };
 
-  const cashAccounts: CashAccountInput[] = cash.map((a) => ({ id: a.id, name: a.name, balanceCents: cents(a.balance), effects: effectsOf(a.id) }));
+  // P36 L3: the day each balance account starts to count: the oldest of its creation, its first paid entry, its first
+  // informed value and its first position movement (history imported after the account was created keeps its months).
+  const startOf = new Map<string, string>();
+  const startAt = (id: string, date: string | null | undefined): void => {
+    if (date && (!startOf.has(id) || date < startOf.get(id)!)) startOf.set(id, date);
+  };
+  for (const a of [...cash, ...invest]) startAt(a.id, a.createdAt ? dayString(a.createdAt) : null);
+  if (balanceIds.length) {
+    // One row per account combination, the oldest first: a handful of rows, whatever the size of the history.
+    const firstRows = (await prisma.transaction.findMany({
+      where: {
+        householdId,
+        paid: true,
+        type: { in: [TransactionType.INCOME, TransactionType.EXPENSE, TransactionType.TRANSFER] },
+        OR: [{ accountId: { in: balanceIds } }, { fromAccountId: { in: balanceIds } }, { toAccountId: { in: balanceIds } }],
+      },
+      select: { date: true, accountId: true, fromAccountId: true, toAccountId: true },
+      orderBy: { date: 'asc' },
+      distinct: ['accountId', 'fromAccountId', 'toAccountId'],
+    })) as Array<{ date: Date; accountId: string | null; fromAccountId: string | null; toAccountId: string | null }>;
+    for (const r of firstRows ?? []) for (const id of [r.accountId, r.fromAccountId, r.toAccountId]) if (id) startAt(id, dayString(r.date));
+  }
+  for (const v of valuationRows) startAt(v.accountId, dayString(v.date));
+  if (invest.length) {
+    const firstMoves = (await prisma.investmentMovement.findMany({
+      where: { householdId, position: { accountId: { in: invest.map((a) => a.id) }, study: false } },
+      select: { date: true, position: { select: { accountId: true } } },
+      orderBy: { date: 'asc' },
+      distinct: ['positionId'],
+    })) as Array<{ date: Date; position: { accountId: string } }>;
+    for (const m of firstMoves ?? []) startAt(m.position.accountId, dayString(m.date));
+  }
+
+  const cashAccounts: CashAccountInput[] = cash.map((a) => ({ id: a.id, name: a.name, balanceCents: cents(a.balance), since: startOf.get(a.id), effects: effectsOf(a.id) }));
   const investmentAccounts: InvestmentAccountInput[] = invest.map((a) => ({
     id: a.id,
     name: a.name,
     balanceCents: cents(a.balance),
+    since: startOf.get(a.id),
     effects: effectsOf(a.id),
     valuations: valuationsOf(a.id),
   }));
