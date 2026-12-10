@@ -35,8 +35,8 @@ export const money = numeric('Expected a number')
 
 export const quantity = numeric('Expected a number')
   .refine((n) => n > 0, 'Must be greater than zero')
-  .refine((n) => n < 1e9, 'Out of range')
-  .refine((n) => decimalPlaces(n, 6), 'At most six decimal places');
+  .refine((n) => n < 9e7, 'Out of range') // x 1e8 units stays an exact integer
+  .refine((n) => decimalPlaces(n, 8), 'At most eight decimal places');
 
 const unitPrice = numeric('Expected a number')
   .refine((n) => n > 0, 'Must be greater than zero')
@@ -48,7 +48,7 @@ const rate = numeric('Expected a number')
   .refine((n) => n < 100000, 'Out of range')
   .refine((n) => decimalPlaces(n, 4), 'At most four decimal places');
 
-export const investmentKindSchema = z.enum(['STOCK_EXCHANGE', 'FIXED_INCOME']);
+export const investmentKindSchema = z.enum(['STOCK_EXCHANGE', 'FIXED_INCOME', 'CRYPTO']);
 export const assetClassSchema = z.enum(ASSET_CLASSES);
 export const indexerSchema = z.enum(['CDI', 'IPCA', 'SELIC', 'PREFIXED']);
 export const movementTypeSchema = z.enum(['OPENING', 'BUY', 'SELL', 'INCOME']);

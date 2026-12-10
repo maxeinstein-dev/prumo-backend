@@ -1,7 +1,7 @@
 import { BadRequestError } from '../../shared/errors/index.js';
 
 /**
- * Pure rules of an investment position. Money is integer cents; quantity is integer micro-units (6 decimals) inside the
+ * Pure rules of an investment position. Money is integer cents; quantity is integer units of 1e-8 (8 decimals) inside the
  * arithmetic, so nothing is summed as a float. Nothing here touches the database, a Transaction or an account balance.
  *
  * Stock exchange: quantity and weighted average price come from the movements in order (date, then creation).
@@ -12,7 +12,7 @@ import { BadRequestError } from '../../shared/errors/index.js';
  */
 
 export type MovementType = 'OPENING' | 'BUY' | 'SELL' | 'INCOME';
-export type PositionKind = 'STOCK_EXCHANGE' | 'FIXED_INCOME';
+export type PositionKind = 'STOCK_EXCHANGE' | 'FIXED_INCOME' | 'CRYPTO';
 
 export interface CalcMovement {
   id?: string;
@@ -34,9 +34,13 @@ export interface PositionFigures {
   incomeCents: number;
 }
 
+/** Money per unit has 6 decimals (micro-reais); the quantity has 8 (P43 L2: 0.00012345 BTC), held as integer units of 1e-8. */
 const MICRO = 1_000_000;
-export const toMicro = (q: number): number => Math.round(q * MICRO);
-const fromMicro = (m: number): number => m / MICRO;
+const QTY = 100_000_000;
+/** units of quantity x micro-reais / this = cents (1e8 x 1e6 / 100) */
+const QTY_PRICE_PER_CENT = 1_000_000_000_000n;
+export const toQtyUnits = (q: number): number => Math.round(q * QTY);
+const fromQtyUnits = (u: number): number => u / QTY;
 
 /** What a movement does to the cash held at the broker. OPENING is a position that already existed: no cash. */
 export function cashEffectCents(type: MovementType, amountCents: number): number {
@@ -73,7 +77,7 @@ export function sortMovements<T extends Pick<CalcMovement, 'date' | 'createdAt' 
 export const divRound = (a: bigint, b: bigint): bigint => (a * 2n + b) / (b * 2n);
 
 export function computePosition(kind: PositionKind, movements: CalcMovement[]): PositionFigures {
-  let qtyMicro = 0;
+  let qtyUnits = 0;
   let cost = 0;
   let income = 0;
 
@@ -87,25 +91,25 @@ export function computePosition(kind: PositionKind, movements: CalcMovement[]): 
       else cost += m.amountCents;
       continue;
     }
-    const q = toMicro(m.quantity ?? 0);
+    const q = toQtyUnits(m.quantity ?? 0);
     if (m.type === 'SELL') {
-      if (q > qtyMicro) {
+      if (q > qtyUnits) {
         throw new BadRequestError(
-          `Cannot sell more than the position holds on ${m.date} (holds ${fromMicro(qtyMicro)}, selling ${fromMicro(q)})`,
+          `Cannot sell more than the position holds on ${m.date} (holds ${fromQtyUnits(qtyUnits)}, selling ${fromQtyUnits(q)})`,
         );
       }
-      const left = qtyMicro - q;
-      cost = left === 0 ? 0 : Number(divRound(BigInt(cost) * BigInt(left), BigInt(qtyMicro)));
-      qtyMicro = left;
+      const left = qtyUnits - q;
+      cost = left === 0 ? 0 : Number(divRound(BigInt(cost) * BigInt(left), BigInt(qtyUnits)));
+      qtyUnits = left;
     } else {
-      qtyMicro += q;
+      qtyUnits += q;
       cost += m.amountCents;
     }
   }
 
   if (kind === 'FIXED_INCOME') return { quantity: null, costCents: cost, avgPrice: null, incomeCents: income };
-  const avgPrice = qtyMicro > 0 ? Number(divRound(BigInt(cost) * 10_000_000_000n, BigInt(qtyMicro))) / MICRO : null;
-  return { quantity: fromMicro(qtyMicro), costCents: cost, avgPrice, incomeCents: income };
+  const avgPrice = qtyUnits > 0 ? Number(divRound(BigInt(cost) * QTY_PRICE_PER_CENT, BigInt(qtyUnits))) / MICRO : null;
+  return { quantity: fromQtyUnits(qtyUnits), costCents: cost, avgPrice, incomeCents: income };
 }
 
 const pad = (n: number): string => String(n).padStart(2, '0');
@@ -137,12 +141,12 @@ export function deriveAmounts(input: { quantity: number; unitPrice?: number; amo
   amountCents: number;
   unitPrice: number;
 } {
-  const qMicro = BigInt(toMicro(input.quantity));
+  const qUnits = BigInt(toQtyUnits(input.quantity));
   if (input.amountCents !== undefined) {
-    const unitPrice = input.unitPrice ?? Number(divRound(BigInt(input.amountCents) * 10_000_000_000n, qMicro)) / MICRO;
+    const unitPrice = input.unitPrice ?? Number(divRound(BigInt(input.amountCents) * QTY_PRICE_PER_CENT, qUnits)) / MICRO;
     return { amountCents: input.amountCents, unitPrice };
   }
   if (input.unitPrice === undefined) throw new BadRequestError('Inform the amount or the unit price');
   const priceMicro = BigInt(Math.round(input.unitPrice * MICRO));
-  return { amountCents: Number(divRound(qMicro * priceMicro, 10_000_000_000n)), unitPrice: input.unitPrice };
+  return { amountCents: Number(divRound(qUnits * priceMicro, QTY_PRICE_PER_CENT)), unitPrice: input.unitPrice };
 }

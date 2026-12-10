@@ -1,6 +1,6 @@
 import { isBusinessDay } from '../recurring-transactions/br-calendar.js';
 import type { AssetClass } from './investments.asset-class.js';
-import { divRound, sortMovements, toMicro, type CalcMovement, type PositionKind } from './investments.calc.js';
+import { divRound, sortMovements, toQtyUnits, type CalcMovement, type PositionKind } from './investments.calc.js';
 
 /**
  * Estimated taxes of the portfolio (carteira L15, specs/investimentos-carteira-fase2.md section 6). Pure: no database, no
@@ -211,7 +211,7 @@ function salesOf(p: { assetClass: AssetClass; ticker: string | null; movements: 
   let cost = 0;
   for (const m of sortMovements([...p.movements].filter((x) => x.date <= asOf))) {
     if (m.type === 'INCOME') continue;
-    const q = toMicro(m.quantity ?? 0);
+    const q = toQtyUnits(m.quantity ?? 0);
     if (m.type === 'SELL') {
       if (q <= 0 || qty <= 0) continue;
       const sold = Math.min(q, qty);

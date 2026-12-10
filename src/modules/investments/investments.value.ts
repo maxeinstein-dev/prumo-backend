@@ -1,5 +1,5 @@
 import { Prisma } from '../../generated/prisma/client.js';
-import { computePosition, divRound, sortMovements, toMicro, type CalcMovement } from './investments.calc.js';
+import { computePosition, divRound, sortMovements, toQtyUnits, type CalcMovement } from './investments.calc.js';
 
 /**
  * Current value of a position (P21 L2). Pure: no database, no clock, no network. Money leaves here as integer cents,
@@ -80,7 +80,7 @@ export function valueStockPosition(input: { movements: CalcMovement[]; quotes: Q
       quote: quote ? { price: quote.close, date: quote.date } : null,
     };
   }
-  const valueCents = Number(divRound(BigInt(toMicro(quantity)) * BigInt(Math.round(quote.close * 1_000_000)), 10_000_000_000n));
+  const valueCents = Number(divRound(BigInt(toQtyUnits(quantity)) * BigInt(Math.round(quote.close * 1_000_000)), 1_000_000_000_000n));
   return { valueCents, costCents: figures.costCents, quantity, mark: 'MARKET', quote: { price: quote.close, date: quote.date } };
 }
 
