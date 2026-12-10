@@ -103,4 +103,34 @@ describe('reconcile: a partial credit ties to the purchase it comes from', () =>
 
     expect(result.proposals.find((p) => p.kind === 'create' && p.refs[0] === line('c', 'Estorno de "Loja Mu"', 30, '2026-12-10').ref)!.origin).toBeNull();
   });
+
+  it('counts the purchase once: a card row already tied to the purchase line of the file is not a second candidate', () => {
+    const purchase = line('mu', 'Loja Mu', -149.9, '2026-12-03');
+    const credit = line('mu-c', 'Estorno de "Loja Mu"', 30, '2026-12-10');
+    const stored = row('t-mu', 'Loja Mu', 149.9, '2026-12-03', { sourceRef: purchase.ref });
+
+    // Reimport: the purchase line is reconciled by its ref with the row that stands for it.
+    const reimport = run([purchase, credit], { knownRefs: new Map([[purchase.ref, 't-mu']]), refundOriginRows: [stored], linkedTransactionIds: new Set(['t-mu']) });
+
+    expect(creditOf(reimport, credit.ref).origin).toMatchObject({ source: 'file', ref: purchase.ref });
+  });
+
+  it('counts the purchase once when the line is matched to a sheet row by a proposal', () => {
+    const purchase = line('mu', 'Loja Mu', -149.9, '2026-12-01');
+    const credit = line('mu-c', 'Estorno de "Loja Mu"', 30, '2026-12-10');
+    const sheet = row('s-mu', 'Loja Mu', 149.9, '2026-12-01', { sourceRef: 'maxfin:2026-12:credit:1' });
+
+    const result = run([purchase, credit], { sheetRows: [sheet], refundOriginRows: [sheet] });
+
+    expect(result.proposals.find((p) => p.kind === 'enrich-exact')).toBeTruthy();
+    expect(creditOf(result, credit.ref).origin).toMatchObject({ source: 'file', ref: purchase.ref });
+  });
+
+  it('does not tie a credit to a card row dated after it (02/12 credit, 20/12 purchase)', () => {
+    const credit = line('c1', 'Estorno de "Padaria Delta"', 12, '2026-12-02');
+    const later = row('l1', 'Padaria Delta', 80, '2026-12-20');
+
+    expect(creditOf(run([credit], { legacy: [later] }), credit.ref).origin).toBeNull();
+    expect(creditOf(run([credit], { legacy: [row('l2', 'Padaria Delta', 80, '2026-12-02')] }), credit.ref).origin).toMatchObject({ transactionId: 'l2' });
+  });
 });

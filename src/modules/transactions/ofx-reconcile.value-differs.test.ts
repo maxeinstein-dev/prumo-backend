@@ -89,9 +89,9 @@ describe('reconcile: same day, similar description, another amount (possible pai
   });
 
   it('works when the bank charged more than the app holds (positive difference)', () => {
-    const result = run([line('m1', 'Padaria Delta', -61.5, '2026-12-05')], { legacy: [row('Padaria Delta', 50, '2026-12-05')] });
+    const result = run([line('m1', 'Padaria Delta', -54.5, '2026-12-05')], { legacy: [row('Padaria Delta', 50, '2026-12-05')] });
 
-    expect(result.proposals[0]).toMatchObject({ kind: 'enrich-near', reason: 'value-differs', differenceCents: 1150 });
+    expect(result.proposals[0]).toMatchObject({ kind: 'enrich-near', reason: 'value-differs', differenceCents: 450 });
   });
 
   it('does not pair another day, a description with nothing in common, or the other type', () => {
@@ -118,7 +118,7 @@ describe('reconcile: same day, similar description, another amount (possible pai
 
   it('flags it ambiguous when two rows could be the same purchase, and takes the closest amount', () => {
     const near = row('Mercado Beta', 390, '2026-12-02');
-    const far = row('Mercado Beta', 500, '2026-12-02');
+    const far = row('Mercado Beta', 410, '2026-12-02');
 
     const result = run([line('a', 'Mercado Beta', -385, '2026-12-02')], { legacy: [far, near] });
 
@@ -131,5 +131,58 @@ describe('reconcile: same day, similar description, another amount (possible pai
     const result = run([line('a', 'Mercado Beta', -385, '2026-12-02')], { legacy: [tied], linkedTransactionIds: new Set([tied.id]) });
 
     expect(result.proposals[0]!.kind).toBe('create');
+  });
+
+  it('does not pair amounts that are nowhere near each other (12,00 against 900,00), but pairs 385 with 420', () => {
+    const far = run([line('a', 'Mercado Beta', -12, '2026-12-02')], { legacy: [row('Mercado Beta', 900, '2026-12-02')] });
+    expect(far.proposals[0]!.kind).toBe('create');
+    const near = run([line('b', 'Mercado Beta', -385, '2026-12-02')], { legacy: [row('Mercado Beta', 420, '2026-12-02')] });
+    expect(near.proposals[0]).toMatchObject({ kind: 'enrich-near', reason: 'value-differs' });
+  });
+
+  it('keeps a split, installment or recurrence row as a possible pair but says why the amount cannot be updated', () => {
+    const cases: Array<[string, Partial<StoredCardRow>]> = [
+      ['split', { updateBlock: { kind: 'split', people: ['Fulana'] }, mergeBlocked: true }],
+      ['installment', { updateBlock: { kind: 'installment', people: [] }, installmentId: 'plan-1', installmentNumber: 2, totalInstallments: 5 }],
+      ['recurrence', { updateBlock: { kind: 'recurrence', people: [] }, mergeBlocked: true, recurringTransactionId: 'rec-1' }],
+    ];
+    for (const [kind, extra] of cases) {
+      const result = run([line('a', 'Mercado Beta', -385, '2026-12-02')], { legacy: [row('Mercado Beta', 420, '2026-12-02', extra)] });
+      expect(result.proposals[0], kind).toMatchObject({ kind: 'enrich-near', reason: 'value-differs', updateBlocked: { kind } });
+    }
+    const free = run([line('a', 'Mercado Beta', -385, '2026-12-02')], { legacy: [row('Mercado Beta', 420, '2026-12-02')] });
+    expect(free.proposals[0]!.updateBlocked).toBeNull();
+  });
+
+  it('never offers a recorded invoice payment (a marker row) as a pair', () => {
+    const marker = row('Mercado Beta', 420, '2026-12-02', { mergeBlocked: true });
+    expect(run([line('a', 'Mercado Beta', -385, '2026-12-02')], { legacy: [marker] }).proposals[0]!.kind).toBe('create');
+  });
+});
+
+describe('reconcile: a third person\'s purchase paid in advance (pairing rules)', () => {
+  it('pairs by the smallest distance in days, not by file order: of two purchases of 50, the one closest to the payment', () => {
+    const early = line('a', 'Loja Gama', -50, '2026-12-01');
+    const late = line('b', 'Loja Delta', -50, '2026-12-09');
+    const pay = line('p', 'Pagamento recebido', 50, '2026-12-10');
+    const main = line('m', 'Pagamento recebido', 500, '2026-12-03');
+
+    const result = run([early, late, pay, main], { paymentReference: 500 });
+
+    const byRef = (ref: string) => result.proposals.find((p) => p.refs.includes(ref))!;
+    expect(byRef(late.ref)).toMatchObject({ defaultSelected: false, reason: 'third-party-paid' });
+    expect(byRef(early.ref)).toMatchObject({ defaultSelected: true, reason: null });
+    expect(byRef(pay.ref)).toMatchObject({ defaultSelected: false, reason: 'third-party-paid' });
+  });
+
+  it('does not pair a payment that already has another reason (the main payment could not be told apart)', () => {
+    const a = line('a', 'Pagamento recebido', 50, '2026-12-03');
+    const b = line('b', 'Pagamento recebido', 50, '2026-12-10');
+    const purchase = line('c', 'Loja Gama', -50, '2026-12-09');
+
+    const result = run([a, b, purchase]);
+
+    expect(result.proposals.filter((p) => p.kind === 'advance-payment').every((p) => p.reason === 'payment-ambiguous')).toBe(true);
+    expect(result.proposals.find((p) => p.refs.includes(purchase.ref))).toMatchObject({ kind: 'create', defaultSelected: true, reason: null });
   });
 });

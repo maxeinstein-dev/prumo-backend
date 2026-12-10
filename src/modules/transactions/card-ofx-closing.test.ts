@@ -268,3 +268,40 @@ describe('computeClosing: lines dated outside the window are named apart', () =>
     expect(closed.components).toMatchObject({ outsideWindow: 210, uncreated: 0, residual: 0 });
   });
 });
+
+describe('computeClosing: lines dated outside the window that are not really outside it', () => {
+  it('an installment line the bank dated on the original purchase day, matched to a row inside the window, is not outside the window', () => {
+    const rows = [row('Curso Alfa 3/10', 100, '2026-02-01', { installmentId: 'plan-a', installmentNumber: 3, totalInstallments: 10 })];
+    const lines = [line('a', 'Curso Alfa - Parcela 3/10', -100, '2025-12-15')];
+
+    const result = closing(lines, rows, rows, false, { window: PERIOD });
+
+    expect(result).toMatchObject({ ofxTotal: 100, recordedTotal: 100, delta: 0, explained: true });
+    expect(result.components).toMatchObject({ outsideWindow: 0, residual: 0 });
+  });
+
+  it('an installment line with no match (a new purchase) dated before the window is not outside it either: it is a future-dated plan line', () => {
+    const lines = [line('a', 'Curso Alfa - Parcela 3/10', -100, '2025-12-15')];
+
+    const result = closing(lines, [], [], false, { window: PERIOD });
+
+    expect(result.components.outsideWindow).toBe(0);
+    expect(result.explained).toBe(true);
+  });
+
+  it('a line already reconciled by ref with a row that sits inside the window is not outside it', () => {
+    const stored = row('Mercado', 100, '2026-02-10', { sourceRef: null });
+    const lines = [line('a', 'Mercado Zeta', -100, '2026-01-20')];
+
+    const result = closing(lines, [], [stored], false, { knownRefs: new Map([[lines[0]!.ref, stored.id]]), linkedTransactionIds: new Set([stored.id]) });
+
+    expect(result).toMatchObject({ recordedTotal: 100, delta: 0, explained: true });
+    expect(result.components.outsideWindow).toBe(0);
+  });
+
+  it('a plain line dated before the window with no row and no installment is still named outside the window', () => {
+    const result = closing([line('a', 'Mercado Zeta', -100, '2026-01-20')], [], [], false, { window: PERIOD });
+
+    expect(result.components.outsideWindow).toBe(100);
+  });
+});
