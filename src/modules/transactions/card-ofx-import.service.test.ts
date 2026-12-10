@@ -296,6 +296,10 @@ describe('card OFX import: a month that has sheet rows', () => {
       invoiceMonthKey: '2026-09',
       recorded: { transactionId: recordedPayment.id, amount: 1499, date: '2026-09-09', sourceAccountId: BANK },
       proposal: 'adjust',
+      // P38 L2: September's window (02/08..01/09) holds only the 30,00 purchase in this fixture, so 1.500,00 exceeds it.
+      invoiceAmount: 30,
+      exceedsInvoice: true,
+      defaultApply: false,
     });
   });
 
@@ -318,6 +322,7 @@ describe('card OFX import: a month that has sheet rows', () => {
 
     expect(preview.warnings).toEqual([
       expect.stringContaining('sobram linhas da planilha'),
+      expect.stringContaining('é maior que a fatura de 2026-09'),
       expect.stringContaining('Sobram R$ 77,00 na planilha e R$ 40,00 no OFX'),
     ]);
   });

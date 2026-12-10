@@ -64,6 +64,9 @@ export function computeClosing(input: ClosingInput): CardOfxClosing {
 
   let uncreated = 0;
   let heldMatches = 0;
+  // Possible pairs (same day, similar name, another value) still waiting for the user: the held match adds up on paper
+  // but the difference is a decision, not an explanation.
+  let pendingPairs = 0;
   // Sheet credits tied to advance payment lines (already reconciled, or paired by a selected proposal).
   const advanceIds = new Set<string>();
   input.lines.forEach((line, i) => {
@@ -79,6 +82,7 @@ export function computeClosing(input: ClosingInput): CardOfxClosing {
         uncreated += lineNet;
       } else if (proposal.target) {
         const rows = [proposal.target, ...proposal.absorbed];
+        if (proposal.reason === 'value-differs') pendingPairs += 1;
         const standing = rows.filter((row) => inPeriod(row.date)).reduce((total, row) => total + signedCents(row.type, row.amount), 0);
         heldMatches += lineNet - standing;
       }
@@ -146,6 +150,8 @@ export function computeClosing(input: ClosingInput): CardOfxClosing {
       residual: to(residual),
     },
     sheetOnlyOutsidePeriod: to(sheetOnlyOutside),
-    explained: Math.abs(residual) <= CLOSING_TOLERANCE_CENTS,
+    pendingPairs,
+    // Explained only when the numbers add up AND no possible pair is left undecided.
+    explained: Math.abs(residual) <= CLOSING_TOLERANCE_CENTS && pendingPairs === 0,
   };
 }

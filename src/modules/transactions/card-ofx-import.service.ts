@@ -10,6 +10,7 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { effectiveClosingDay } from '../accounts/closing-day.js';
+import { creditCardInvoiceWindow } from './credit-card-invoice-window.js';
 import { BadRequestError, NotFoundError } from '../../shared/errors/app-error.js';
 import { AccountType, CategoryName, CategoryType, TransactionType, getCategoriesByType } from '../../shared/enums/index.js';
 import { isCustomCategoryName, toCustomCategoryId } from '../../shared/utils/categoryHelpers.js';
@@ -317,8 +318,10 @@ export interface RecordedPayment {
 
 interface CardContext {
   input: Parameters<typeof reconcileCardOfx>[0];
-  /** Payments recorded for the previous invoice, latest first. */
+  /** Payments recorded for the previous invoice from a bank account (not the card itself), latest first. */
   recordedPayments: RecordedPayment[];
+  /** Net purchases of the previous invoice's real window (Cartões' rule), in cents; null when the card holds none. */
+  previousInvoiceCents: number | null;
   /**
    * The previous invoice is older than the first sheet month of the card and has no recorded payment: Prumo holds
    * none of its purchases, so a payment for it would be recorded against nothing.
@@ -570,13 +573,29 @@ async function loadCardContext(
     }
   }
 
-  const recordedPayments: RecordedPayment[] = (
+  const taggedPayments: RecordedPayment[] = (
     await prisma.transaction.findMany({
       where: { householdId, ...invoicePaymentWhere(card.id, previous) },
       select: { id: true, amount: true, date: true, accountId: true, description: true },
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
     })
   ).map((p) => ({ id: p.id, amount: p.amount.toNumber(), date: p.date, accountId: p.accountId, description: p.description }));
+  // A payment tagged to the invoice but recorded on the card itself (a refund the bank netted out, say) is not money that
+  // left a bank account: the bank's "Pagamento recebido" never includes it, so it is neither compared with that line nor
+  // undone by an adjust, nor counted as "another account".
+  const recordedPayments = taggedPayments.filter((p) => p.accountId !== card.id);
+
+  // The previous invoice as Cartões computes it: the net purchases of its window (the card's closing day, or due day - 7),
+  // payments left out. Null when the card holds nothing of it (nothing to compare a payment with).
+  const previousWindow = creditCardInvoiceWindow(previous.year, previous.month, effectiveClosingDay(card));
+  const previousRows = await prisma.transaction.findMany({
+    where: { householdId, accountId: card.id, date: { gte: previousWindow.start, lte: previousWindow.end }, ...withoutPaymentMarkerWhere() },
+    select: { amount: true, type: true },
+  });
+  const previousInvoiceCents =
+    previousRows.length === 0
+      ? null
+      : Math.max(0, previousRows.reduce((total, r) => total + (r.type === 'EXPENSE' ? 1 : -1) * toCents(r.amount.toNumber()), 0));
 
   // Which "Pagamento recebido" pays the previous invoice: the one closest to its recorded payment, else to the
   // total of its sheet rows on this card (only needed when the invoice holds several payments).
@@ -622,6 +641,7 @@ async function loadCardContext(
       ),
     },
     recordedPayments,
+    previousInvoiceCents,
     vanished,
     gone,
     paymentBeforeSheet: recordedPayments.length === 0 && earliestSheetMonth !== null && monthKey(previous) < earliestSheetMonth,
@@ -648,16 +668,22 @@ export function collapseWarning(recorded: RecordedPayment[], invoiceMonthKey: st
   return `A fatura de ${invoiceMonthKey} tem pagamentos registrados de ${accounts.size} contas diferentes: o ajuste os troca por um só, pago de uma única conta.`;
 }
 
+/** The payment line is more than this many cents above the invoice it pays: probably another invoice's or a mistake. */
+const PAYMENT_EXCEEDS_CENTS = 5;
+
 function paymentDto(
   result: ReconcileResult,
   recorded: RecordedPayment[],
   month: MaxFinMonth,
   usableSource: string | null,
   beforeSheet: boolean,
+  invoiceCents: number | null,
 ): CardOfxPayment | null {
   if (!result.payment) return null;
   const { line } = result.payment;
   const latest = recorded[0];
+  const proposal = beforeSheet ? 'ok' : paymentProposal(line, recorded);
+  const exceedsInvoice = proposal !== 'ok' && invoiceCents !== null && toCents(line.amount) - invoiceCents > PAYMENT_EXCEEDS_CENTS;
   return {
     ref: line.ref,
     amount: line.amount,
@@ -671,7 +697,10 @@ function paymentDto(
           sourceAccountId: usableSource,
         }
       : null,
-    proposal: beforeSheet ? 'ok' : paymentProposal(line, recorded),
+    proposal,
+    invoiceAmount: invoiceCents === null ? null : invoiceCents / 100,
+    exceedsInvoice,
+    defaultApply: proposal !== 'ok' && !exceedsInvoice,
   };
 }
 
@@ -851,6 +880,7 @@ function toProposalDto(p: ReconcileProposal): CardOfxProposal {
     counterpart: p.counterpart ? toTransactionRef(p.counterpart) : null,
     result: p.result,
     futureInstallments: p.futureNumbers.length,
+    difference: p.differenceCents === null ? null : p.differenceCents / 100,
   };
 }
 
@@ -951,10 +981,23 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
       `${heldRecurrences.length} pareamento(s) com lançamento gerado por recorrência vieram desmarcados (mais de uma linha ou lançamento possível): confira antes de aplicar.`,
     );
   }
-  const heldLinks = result.proposals.filter((p) => (p.kind === 'enrich-neighbour' || p.kind === 'enrich-group' || p.kind === 'enrich-near') && !p.defaultSelected);
+  const heldLinks = result.proposals.filter((p) => (p.kind === 'enrich-neighbour' || p.kind === 'enrich-group' || p.kind === 'enrich-near') && !p.defaultSelected && p.reason !== 'value-differs');
   if (heldLinks.length > 0) {
     warnings.push(
       `${heldLinks.length} pareamento(s) por mês vizinho, grupo do mesmo estabelecimento ou valor próximo vieram desmarcados (ambíguos, sem palavra em comum ou com lista grande demais): confira antes de aplicar.`,
+    );
+  }
+  const valuePairs = result.proposals.filter((p) => p.reason === 'value-differs');
+  if (valuePairs.length > 0) {
+    const listed = valuePairs
+      .slice(0, 5)
+      .map((p) => {
+        const bank = lineByRef.get(p.refs[0]!)!;
+        return `${bank.memo} (${formatBRL(bank.amount)} no banco; ${formatBRL(p.target!.amount)} no Prumo, diferença ${formatBRL(Math.abs(bank.amount - p.target!.amount))})`;
+      })
+      .join('; ');
+    warnings.push(
+      `${valuePairs.length} possível par(es) com valor diferente (mesmo dia e nome parecido) vieram desmarcados: ${listed}. Para cada um, atualize o valor do Prumo para o do banco ou crie outra compra; nada é lançado sem a sua escolha.`,
     );
   }
   const adoptions = result.proposals.filter((p) => p.kind === 'enrich-near' && p.defaultSelected);
@@ -1042,7 +1085,13 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
   }
   const collapse = result.payment && collapseWarning(context.recordedPayments, monthKey(addMonths(month, -1)));
   if (collapse && paymentProposal(result.payment!.line, context.recordedPayments) === 'adjust') warnings.push(collapse);
-  if (context.recordedPayments.length > 1 && result.payment) {
+  const paymentDtoNow = paymentDto(result, context.recordedPayments, month, usableSource, context.paymentBeforeSheet, context.previousInvoiceCents);
+  if (paymentDtoNow?.exceedsInvoice) {
+    warnings.push(
+      `O pagamento de ${formatBRL(paymentDtoNow.amount)} em ${formatDay(paymentDtoNow.date)} é maior que a fatura de ${paymentDtoNow.invoiceMonthKey} no Prumo (${formatBRL(paymentDtoNow.invoiceAmount!)}): pode ser de outra fatura ou haver compras faltando. Ele vem desmarcado; confira antes de registrar.`,
+    );
+  }
+  if (context.recordedPayments.length > 1 && result.payment && paymentProposal(result.payment.line, context.recordedPayments) === 'adjust') {
     const sum = context.recordedPayments.reduce((total, p) => total + toCents(p.amount), 0) / 100;
     warnings.push(
       `A fatura de ${monthKey(addMonths(month, -1))} tem ${context.recordedPayments.length} pagamentos registrados (soma ${formatBRL(sum)}); o ajuste os troca por um só, com o valor e a data do OFX.`,
@@ -1090,7 +1139,7 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
     lines,
     proposals,
     sheetOnly: result.sheetOnly.map(toTransactionRef),
-    payment: paymentDto(result, context.recordedPayments, month, usableSource, context.paymentBeforeSheet),
+    payment: paymentDto(result, context.recordedPayments, month, usableSource, context.paymentBeforeSheet, context.previousInvoiceCents),
     closing,
     categoryMap: await buildCardCategoryMap(account.householdId, createLines),
     totals: {
@@ -1820,9 +1869,24 @@ export async function confirmCardOfxImport(params: ConfirmCardOfxParams): Promis
   // Recompute on what is stored now; apply only the selected groups that still exist.
   const context = await loadCardContext(account, month, lines, undefined, request.ledgerBalance ?? null);
   const result = reconcileCardOfx(context.input);
-  const toApply = result.proposals.filter((p) => selected.has(p.group));
+  const ticked = result.proposals.filter((p) => selected.has(p.group));
+  // Possible pairs the user keeps apart: the line becomes a new purchase and the card's row is left as it is.
+  const createInstead = parseSelectedGroups(request.createInstead ?? [], new Set(lineByRef.keys()));
+  const apart: ReconcileProposal[] = [];
+  let missingApart = 0;
+  for (const group of createInstead) {
+    if (selected.has(group)) throw new BadRequestError(`Group ${group.slice(0, 200)} is both selected and kept apart (createInstead)`);
+    const proposal = result.proposals.find((p) => p.group === group);
+    if (!proposal) {
+      missingApart += 1;
+      continue;
+    }
+    if (proposal.reason !== 'value-differs') throw new BadRequestError(`Group ${group.slice(0, 200)} is not a possible pair: createInstead applies to those only`);
+    apart.push({ ...proposal, kind: 'create', target: null, absorbed: [], result: null, reason: null, defaultSelected: true, ambiguous: false, differenceCents: null, futureNumbers: [], futureBaseRef: null });
+  }
+  const toApply = [...ticked, ...apart];
   const otherPeople = await resolveOtherPeople(request.otherPeople, selected, result.proposals, householdId);
-  let skipped = selected.size - toApply.length;
+  let skipped = selected.size - ticked.length + missingApart;
 
   const warnings: string[] = [];
   // With several "Pagamento recebido" lines the confirm must pick the same previous-invoice payment the user saw in the

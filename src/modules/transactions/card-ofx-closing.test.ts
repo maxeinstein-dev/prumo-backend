@@ -214,3 +214,32 @@ describe('computeClosing', () => {
     expect(result.explained).toBe(true);
   });
 });
+
+describe('computeClosing: a possible pair with another value is not an explanation', () => {
+  it('does not call the difference explained while a possible pair (same day, another value) is unresolved', () => {
+    const stored = row('Mercado Beta', 420, '2026-02-10', { sourceRef: null });
+    const lines = [line('a', 'Mercado Beta', -385, '2026-02-10')];
+
+    const result = closing(lines, [], [stored], false, { legacy: [stored] });
+
+    // The pair is unselected: the card keeps 420 and the bank charged 385. The numbers add up (a held match of -35) but
+    // the difference is a decision waiting for the user, not a settled explanation.
+    expect(result).toMatchObject({ ofxTotal: 385, recordedTotal: 420, delta: -35, pendingPairs: 1, explained: false });
+    expect(result.components).toMatchObject({ heldMatches: -35, residual: 0 });
+  });
+
+  it('closes when the pair is resolved by taking the bank value', () => {
+    const stored = row('Mercado Beta', 420, '2026-02-10', { sourceRef: null });
+    const lines = [line('a', 'Mercado Beta', -385, '2026-02-10')];
+    const input: ReconcileInput = {
+      lines, sheetRows: [], futures: [], legacy: [stored], knownRefs: new Map(), linkedTransactionIds: new Set(), planNumbers: new Map(), paymentReference: null,
+    };
+    const result = reconcileCardOfx(input);
+    // The user ticks it: the proposal is applied in the projection.
+    const selected = { ...result, proposals: result.proposals.map((p) => ({ ...p, defaultSelected: true })) };
+
+    const after = computeClosing({ period: PERIOD, endInclusive: false, ofxTotalCents: 38500, lines, result: selected, stored: [stored] });
+
+    expect(after).toMatchObject({ delta: 0, pendingPairs: 0, explained: true });
+  });
+});
