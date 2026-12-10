@@ -54,15 +54,16 @@ describe.skipIf(!adminUrl)('P37 L2: undo a settlement and edit a split purchase'
     return { householdId, accountId: account.id, anaId: ana.id, caioId: caio.id, expense };
   };
   const balanceOf = async (accountId: string) => (await prisma.account.findUniqueOrThrow({ where: { id: accountId } })).balance.toNumber();
-  const owes = async (householdId: string, personId: string) => (await people.listBalances(householdId)).find((p) => p.id === personId)!;
+  const owes = async (householdId: string, personId: string) => (await people.listBalances(householdId)).find((p) => p.person.id === personId)!;
   const patch = async (id: string, body: Record<string, unknown>) => {
     const res = await app.inject({ method: 'PATCH', url: `/transactions/${id}`, payload: body });
     return { status: res.statusCode, data: res.json().data as Record<string, any> };
   };
   const split = (w: { householdId: string }, id: string, strategy: 'percent' | 'exact' | 'equal', entries: Array<Record<string, unknown>>) =>
     shares.putTransactionShares(w.householdId, id, { direction: 'THEY_OWE_ME', strategy, entries } as never);
+  /** Amount per person (a createMany gives no order to rely on). */
   const sharesOf = async (id: string) =>
-    (await prisma.transactionShare.findMany({ where: { transactionId: id }, orderBy: { createdAt: 'asc' } })).map((s) => ({ personId: s.personId, amount: s.amount.toNumber() }));
+    Object.fromEntries((await prisma.transactionShare.findMany({ where: { transactionId: id } })).map((s) => [s.personId, s.amount.toNumber()]));
 
   beforeAll(async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -151,7 +152,7 @@ describe.skipIf(!adminUrl)('P37 L2: undo a settlement and edit a split purchase'
     it('a Pix capture of the deleted entry stays CONFIRMED with no entry (it does not come back as pending)', async () => {
       const w = await world();
       const { settlement } = await received(w);
-      const user = await prisma.user.create({ data: { email: 'user-l2@example.com', firebaseUid: 'firebase-l2', name: 'Usuario Teste' } as never });
+      const user = await prisma.user.create({ data: { email: 'user-l2@example.com', firebaseUid: 'firebase-l2', displayName: 'Usuario Teste' } as never });
       const capture = await prisma.capturedNotification.create({
         data: { householdId: w.householdId, userId: user.id, package: 'com.example.bank', text: 'Pix recebido', postedAt: new Date(), dedupKey: 'dedup-l2', status: 'CONFIRMED', transactionId: settlement.transactionId },
       });
@@ -170,7 +171,7 @@ describe.skipIf(!adminUrl)('P37 L2: undo a settlement and edit a split purchase'
       const res = await patch(purchase.id, { amount: 140 });
 
       expect(res.status).toBe(200);
-      expect(await sharesOf(purchase.id)).toEqual([{ personId: w.anaId, amount: 70 }]);
+      expect(await sharesOf(purchase.id)).toEqual({ [w.anaId]: 70 });
       expect(res.data.sharesRecalculated).toMatchObject({ myPart: 70, shares: [{ personId: w.anaId, amount: 70 }] });
       expect(res.data.sharesOutOfSync).toBeUndefined();
       expect((await owes(w.householdId, w.anaId)).balance).toBe(70);
@@ -183,7 +184,7 @@ describe.skipIf(!adminUrl)('P37 L2: undo a settlement and edit a split purchase'
 
       await patch(purchase.id, { amount: 100 });
 
-      expect(await sharesOf(purchase.id)).toEqual([{ personId: w.anaId, amount: 30 }, { personId: w.caioId, amount: 20 }]);
+      expect(await sharesOf(purchase.id)).toEqual({ [w.anaId]: 30, [w.caioId]: 20 });
     });
 
     it('equal split in thirds: the cents left over stay with me, the owner', async () => {
@@ -194,7 +195,7 @@ describe.skipIf(!adminUrl)('P37 L2: undo a settlement and edit a split purchase'
       const res = await patch(purchase.id, { amount: 100 });
 
       // 100 / 3 = 33.33 each; the odd cent is mine (33.34), not a person's
-      expect(await sharesOf(purchase.id)).toEqual([{ personId: w.anaId, amount: 33.33 }, { personId: w.caioId, amount: 33.33 }]);
+      expect(await sharesOf(purchase.id)).toEqual({ [w.anaId]: 33.33, [w.caioId]: 33.33 });
       expect(res.data.sharesRecalculated.myPart).toBe(33.34);
     });
 
@@ -206,7 +207,7 @@ describe.skipIf(!adminUrl)('P37 L2: undo a settlement and edit a split purchase'
       const res = await patch(purchase.id, { amount: 140 });
 
       expect(res.status).toBe(200);
-      expect(await sharesOf(purchase.id)).toEqual([{ personId: w.anaId, amount: 45 }]);
+      expect(await sharesOf(purchase.id)).toEqual({ [w.anaId]: 45 });
       expect(res.data.sharesRecalculated).toBeUndefined();
       expect(res.data.sharesOutOfSync).toMatchObject({ amount: 140, theirTotal: 45, myPart: 95 });
     });
@@ -243,7 +244,7 @@ describe.skipIf(!adminUrl)('P37 L2: undo a settlement and edit a split purchase'
       const res = await patch(purchase.id, { description: 'Outro nome' });
       expect(res.data.sharesRecalculated).toBeUndefined();
       expect(res.data.sharesOutOfSync).toBeUndefined();
-      expect(await sharesOf(purchase.id)).toEqual([{ personId: w.anaId, amount: 60 }]);
+      expect(await sharesOf(purchase.id)).toEqual({ [w.anaId]: 60 });
     });
   });
 });

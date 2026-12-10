@@ -136,6 +136,8 @@ export async function applyDefaultSharesInTx(
       amount: new Prisma.Decimal((part.amountCents / 100).toFixed(2)),
       direction: 'THEY_OWE_ME' as const,
       source: RECURRING_SHARE_SOURCE,
+      // A split by percent follows the occurrence when its amount is edited; fixed amounts do not (P37 L2)
+      strategy: rules.every((r) => r.percent != null) ? 'percent' : 'exact',
     })),
   });
   return parts.length;

@@ -161,9 +161,28 @@ export async function createSettlement(
   }
 }
 
-/** Deletes the settlement; the transaction it was linked to (or created) stays. */
-export async function deleteSettlement(householdId: string, settlementId: string): Promise<void> {
-  const settlement = await prisma.settlement.findFirst({ where: { id: settlementId, householdId }, select: { id: true } });
+export interface DeleteSettlementOptions {
+  /**
+   * Also delete the entry the settlement is linked to (the one it created or the Pix it was linked to), in the same
+   * database transaction: the account balance and the person go back to how they were before the settlement. Without
+   * it the entry stays on the account (the old behavior). A Pix capture of that entry stays CONFIRMED with no entry:
+   * it does not come back as pending.
+   */
+  deleteTransaction?: boolean;
+}
+
+/** Deletes the settlement; the transaction it was linked to (or created) stays unless `deleteTransaction` is set. */
+export async function deleteSettlement(householdId: string, settlementId: string, options: DeleteSettlementOptions = {}): Promise<void> {
+  const settlement = await prisma.settlement.findFirst({ where: { id: settlementId, householdId }, select: { id: true, transactionId: true } });
   if (!settlement) throw new NotFoundError('Settlement');
-  await prisma.settlement.delete({ where: { id: settlementId } });
+  if (!options.deleteTransaction || !settlement.transactionId) {
+    await prisma.settlement.delete({ where: { id: settlementId } });
+    return;
+  }
+  const transactionId = settlement.transactionId;
+  await prisma.$transaction(async (tx) => {
+    await tx.settlement.delete({ where: { id: settlementId } });
+    // The entry reverts its balance on the account; it is of this household because the settlement is
+    await deleteTransaction(transactionId, householdId, { tx });
+  });
 }

@@ -756,6 +756,9 @@ model TransactionShare {
   amount        Decimal        @db.Decimal(12, 2)
   direction     ShareDirection
   source        String         @default("manual") @db.VarChar(10) // manual | import
+  // How the split was typed (P37 L2): percent | equal | shares follow the purchase when its amount is edited; exact
+  // does not. Null (old rows, imports) is treated as exact: nothing is recalculated behind the user's back.
+  strategy      String?        @db.VarChar(10)
   note          String?        @db.VarChar(500)
   createdAt     DateTime       @default(now()) @map("created_at")
   updatedAt     DateTime       @updatedAt @map("updated_at")

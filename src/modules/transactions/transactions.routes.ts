@@ -30,7 +30,7 @@ import { getCreditCardCommitment } from './credit-card-commitment.js';
 import { creditCardCommitmentParamsSchema, creditCardCommitmentQuerySchema } from './credit-card-commitment.schema.js';
 import { updateTransactionSplitSchema } from './transaction-splits.schema.js';
 import * as transactionsService from './transactions.service.js';
-import { assertUpdateKeepsShares } from '../people/shares.service.js';
+import { assertUpdateKeepsShares, recalculateSharesOnAmountEdit, type SharesAfterEdit } from '../people/shares.service.js';
 import { followLastAmountInTx } from '../recurring-transactions/recurring-follow.js';
 import * as transactionSplitsService from './transaction-splits.service.js';
 
@@ -546,6 +546,8 @@ export async function transactionRoutes(app: FastifyInstance) {
       // An occurrence of a recurrence that follows the last amount: when this is its most recent one, the
       // recurrence takes the new amount in the same database transaction (and the response says so).
       let recurringUpdated: { id: string; amount: number } | null = null;
+      // A split purchase whose amount changed: the parts follow it (proportional splits) or are reported as out of sync
+      let sharesAfter: SharesAfterEdit = {};
       const transaction = await transactionsService.updateTransaction(
         transactionId,
         existingTransaction.householdId,
@@ -553,13 +555,18 @@ export async function transactionRoutes(app: FastifyInstance) {
         {
           inTransaction: async (tx) => {
             recurringUpdated = await followLastAmountInTx(tx, existingTransaction, input);
+            if (input.amount !== undefined) {
+              sharesAfter = await recalculateSharesOnAmountEdit(tx, existingTransaction.householdId, transactionId, Number(existingTransaction.amount), input.amount);
+            }
           },
         }
       );
 
       return reply.send({
         success: true,
-        data: recurringUpdated ? { ...transaction, recurringUpdated } : transaction,
+        data: recurringUpdated || sharesAfter.sharesRecalculated || sharesAfter.sharesOutOfSync
+          ? { ...transaction, ...(recurringUpdated ? { recurringUpdated } : {}), ...sharesAfter }
+          : transaction,
       });
     }
   );
