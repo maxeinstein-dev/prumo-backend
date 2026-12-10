@@ -5,7 +5,7 @@
  * (reached) and above it (exceeded), each sent once per budget and month.
  */
 
-import { DEFAULT_LOCALE, type AppLocale } from '../../shared/i18n/locale.js';
+import { DEFAULT_LOCALE, formatMoneyFor, formatPercentFor, type AppLocale } from '../../shared/i18n/locale.js';
 
 export type BudgetStatus = 'ok' | 'warning' | 'reached' | 'exceeded';
 export type BudgetAlertKind = 'warning' | 'reached' | 'exceeded';
@@ -26,6 +26,21 @@ export function budgetStatusOf(spent: number, limit: number): BudgetStatus {
   if (spentCents === limitCents) return 'reached';
   if (spentCents * 100 >= limitCents * 80) return 'warning';
   return 'ok';
+}
+
+/** How far a budget is: 0 below 75%, 1 from 75%, 2 at the exact limit, 3 above it. The levels the alerts stand for. */
+export function budgetAlertLevel(spent: number, limit: number): number {
+  const limitCents = toCents(limit);
+  if (limitCents <= 0) return 0;
+  const spentCents = toCents(spent);
+  if (spentCents > limitCents) return 3;
+  if (spentCents === limitCents) return 2;
+  return spentCents * 100 >= limitCents * 75 ? 1 : 0;
+}
+
+/** The level a sent alert stands for (see budgetAlertLevel), from its stored status. */
+export function alertKindLevel(kind: unknown): number {
+  return kind === 'exceeded' ? 3 : kind === 'reached' ? 2 : kind === 'warning' ? 1 : 0;
 }
 
 /** The status a sent alert stands for: the stored one, or for an older alert the status its percentage implies. */
@@ -72,39 +87,40 @@ export function budgetAlertCopy(
 ): { title: string; message: string } {
   const { name, spending, limit } = input;
   const en = locale === 'en-US';
+  const money = (value: number) => formatMoneyFor(value, locale);
   const ownNote = input.ownShare ? (en ? ' (your share)' : ' (sua parte)') : '';
   if (kind === 'exceeded') {
-    const over = (spending - limit).toFixed(2);
+    const over = money(Math.round((spending - limit) * 100) / 100);
     return en
       ? {
           title: `${name} budget exceeded!`,
-          message: `You went over the ${name} budget by ${over} this month. The limit was ${limit.toFixed(2)} and you spent ${spending.toFixed(2)}${ownNote}.`,
+          message: `You went over the ${name} budget by ${over} this month. The limit was ${money(limit)} and you spent ${money(spending)}${ownNote}.`,
         }
       : {
           title: `Orçamento ${name} excedido!`,
-          message: `Você excedeu o orçamento de ${name} em ${over} este mês. O limite era ${limit.toFixed(2)} e você gastou ${spending.toFixed(2)}${ownNote}.`,
+          message: `Você excedeu o orçamento de ${name} em ${over} este mês. O limite era ${money(limit)} e você gastou ${money(spending)}${ownNote}.`,
         };
   }
   if (kind === 'reached') {
     return en
       ? {
           title: `${name} budget reached`,
-          message: `You used the whole ${name} budget this month: ${limit.toFixed(2)}${ownNote}. Any further spending goes over the limit.`,
+          message: `You used the whole ${name} budget this month: ${money(limit)}${ownNote}. Any further spending goes over the limit.`,
         }
       : {
           title: `Orçamento ${name} atingido`,
-          message: `Você usou todo o limite do orçamento de ${name} este mês: ${limit.toFixed(2)}${ownNote}. Qualquer gasto a mais passa do limite.`,
+          message: `Você usou todo o limite do orçamento de ${name} este mês: ${money(limit)}${ownNote}. Qualquer gasto a mais passa do limite.`,
         };
   }
-  const percentage = (Math.round((limit > 0 ? (spending / limit) * 100 : 0) * 100) / 100).toFixed(2);
-  const left = (limit - spending).toFixed(2);
+  const percentage = formatPercentFor(Math.round((limit > 0 ? (spending / limit) * 100 : 0) * 100) / 100, locale);
+  const left = money(Math.round((limit - spending) * 100) / 100);
   return en
     ? {
         title: `${name} budget reached 75%`,
-        message: `You have spent ${percentage}% of the ${name} budget this month${ownNote}. ${left} left until the end of the month.`,
+        message: `You have spent ${percentage} of the ${name} budget this month${ownNote}. ${left} left until the end of the month.`,
       }
     : {
         title: `Orçamento ${name} atingiu 75%`,
-        message: `Você já gastou ${percentage}% do orçamento de ${name} este mês${ownNote}. Restam ${left} para o final do mês.`,
+        message: `Você já gastou ${percentage} do orçamento de ${name} este mês${ownNote}. Restam ${left} para o final do mês.`,
       };
 }
