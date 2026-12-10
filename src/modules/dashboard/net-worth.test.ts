@@ -121,6 +121,19 @@ describe('cardDebtAt: net purchases minus payments, up to the month end (today f
   });
 });
 
+describe('P36 L3: a card counts from its `since` day, like an account', () => {
+  it('a card with no entry, registered in December, owes nothing in the months before', () => {
+    const card = { id: 'c', name: 'C', balanceCents: 200_000, purchases: [], payments: [], since: '2026-12-02' };
+    expect(cardDebtAt(card, '2026-10', TODAY)).toBe(0);
+    expect(cardDebtAt(card, '2026-11', TODAY)).toBe(0);
+    expect(cardDebtAt(card, '2026-12', TODAY)).toBe(200_000);
+  });
+
+  it('without `since` the card keeps counting always (nothing known about when it started)', () => {
+    expect(cardDebtAt({ id: 'c', name: 'C', balanceCents: 200_000, purchases: [], payments: [] }, '2026-10', TODAY)).toBe(200_000);
+  });
+});
+
 describe('buildNetWorth', () => {
   const input = empty({
     cashAccounts: [
@@ -193,5 +206,28 @@ describe('buildNetWorth', () => {
     const nov = withReserves.months.find((m) => m.month === '2026-11')!;
     expect(nov.reservesCents).toBe(40_000);
     expect(nov.totalCents).toBe(by('2026-11').totalCents + 40_000);
+  });
+});
+
+describe('P36 L3: an account counts from its `since` day', () => {
+  const account = (over: object = {}) => ({ id: 'a', name: 'Conta Teste', balanceCents: 500_000, effects: [], ...over });
+
+  it('adds nothing in the months that end before it', () => {
+    expect(balanceAt(500_000, [], '2026-10', TODAY, '2026-11-20')).toBe(0);
+    expect(balanceAt(500_000, [], '2026-11', TODAY, '2026-11-20')).toBe(500_000);
+  });
+
+  it('keeps the old behaviour when there is no start day', () => {
+    expect(balanceAt(500_000, [], '2026-09', TODAY)).toBe(500_000);
+  });
+
+  it('an investment account without values adds nothing before it, and a value before it still counts', () => {
+    expect(investmentAt({ ...account({ since: '2026-11-20' }), valuations: [] }, '2026-10', TODAY).cents).toBe(0);
+    expect(investmentAt({ ...account({ since: '2026-09-01' }), valuations: [{ date: '2026-09-30', cents: 480_000 }] }, '2026-10', TODAY).cents).toBe(480_000);
+  });
+
+  it('the series leaves the earlier months out of the total', () => {
+    const nw = buildNetWorth(empty({ investmentAccounts: [{ ...account({ since: '2026-11-12' }), valuations: [] }] }));
+    expect(nw.months.map((m) => m.totalCents)).toEqual([0, 0, 500_000]);
   });
 });

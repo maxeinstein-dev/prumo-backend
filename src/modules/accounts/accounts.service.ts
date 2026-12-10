@@ -82,6 +82,7 @@ export async function createAccount(input: CreateAccountInput) {
       // A credit card without an explicit closing day stores the one derived from the due day (due - 7)
       ...(closingDayToStore && { closingDay: closingDayToStore }),
       ...(input.linkedAccountId && { linkedAccountId: input.linkedAccountId }),
+      ...(input.openingBalanceDate && { openingBalanceDate: new Date(`${input.openingBalanceDate}T00:00:00.000Z`) }),
     },
   });
 
@@ -534,6 +535,9 @@ export async function updateAccount(accountId: string, householdId: string, inpu
     ...(input.dueDay !== undefined && { dueDay: input.dueDay }),
     ...(input.closingDay !== undefined && { closingDay: input.closingDay }),
     ...(input.linkedAccountId !== undefined && { linkedAccountId: input.linkedAccountId }),
+    ...(input.openingBalanceDate !== undefined && {
+      openingBalanceDate: input.openingBalanceDate ? new Date(`${input.openingBalanceDate}T00:00:00.000Z`) : null,
+    }),
   };
 
   // If account type is not credit, remove credit-specific fields

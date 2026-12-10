@@ -7,6 +7,8 @@
  * - Cash accounts: the balance of each account today, walked back through the paid entries dated after the month end
  *   (`balanceAt`). The current month is the balance as it is today. A reserve kept inside an account is already in the
  *   account balance, so reserves are NOT an extra part unless they live outside the accounts (see `reservesByMonth`).
+ * - An account counts from `since` (its creation, or its first entry, value or purchase when the history was imported
+ *   before it); before that day it adds nothing, instead of carrying today's balance back through the months.
  * - Investments: the latest market value informed up to the month end plus the net contributions after that day; a
  *   month before any value falls back to what was put in (the account balance then) and is flagged as an estimate.
  * - FGTS: the estimated accumulated balance at the month end (informed balance + calculated deposits - withdrawals),
@@ -28,6 +30,11 @@ export interface CashAccountInput {
   id: string;
   name: string;
   balanceCents: number;
+  /**
+   * 'YYYY-MM-DD': the first day the account counts. The balance has no date of its own, so without this the walk back
+   * would carry it into months before the account existed. Earlier than that: nothing. Absent: counts always.
+   */
+  since?: string;
   /** Paid entries of the account, from the earliest month shown on. */
   effects: readonly Effect[];
 }
@@ -42,6 +49,11 @@ export interface CardInput {
   name: string;
   /** Debt stored on the card; only used when the card has no entry at all. */
   balanceCents: number;
+  /**
+   * 'YYYY-MM-DD': the first day the card counts (same rule as the accounts). Earlier than that it owes nothing: the
+   * stored debt has no date of its own. Absent: counts always.
+   */
+  since?: string;
   /** Net purchases: an expense raises the debt, a refund lowers it. */
   purchases: readonly Effect[];
   /** Invoice payments (positive cents). */
@@ -130,7 +142,8 @@ const sum = (list: readonly Effect[], keep: (e: Effect) => boolean): number => l
 const isCurrentOrLater = (month: string, today: string): boolean => month >= today.slice(0, 7);
 
 /** Balance at the end of `month`: today's balance minus what moved after that day. The current month is today's balance. */
-export function balanceAt(balanceCents: number, effects: readonly Effect[], month: string, today: string): number {
+export function balanceAt(balanceCents: number, effects: readonly Effect[], month: string, today: string, since?: string): number {
+  if (since && lastDayOfMonth(month) < since) return 0; // the account did not exist yet
   if (isCurrentOrLater(month, today)) return balanceCents;
   const end = lastDayOfMonth(month);
   return balanceCents - sum(effects, (e) => e.date > end);
@@ -144,12 +157,13 @@ export interface InvestmentValue {
 
 export function investmentAt(account: InvestmentAccountInput, month: string, today: string): InvestmentValue {
   const end = isCurrentOrLater(month, today) ? today : lastDayOfMonth(month);
+  if (account.since && lastDayOfMonth(month) < account.since) return { cents: 0, source: 'contributions', valuationDate: null };
   let latest: Effect | null = null;
   for (const v of account.valuations) {
     if (v.date <= end && (!latest || v.date > latest.date)) latest = v;
   }
   if (!latest) {
-    return { cents: balanceAt(account.balanceCents, account.effects, month, today), source: 'contributions', valuationDate: null };
+    return { cents: balanceAt(account.balanceCents, account.effects, month, today, account.since), source: 'contributions', valuationDate: null };
   }
   const after = sum(account.effects, (e) => e.date > latest!.date && e.date <= end);
   return { cents: latest.cents + after, source: 'valuation', valuationDate: latest.date };
@@ -157,6 +171,7 @@ export function investmentAt(account: InvestmentAccountInput, month: string, tod
 
 /** Debt of one card at the end of `month` (today for the current month). */
 export function cardDebtAt(card: CardInput, month: string, today: string): number {
+  if (card.since && lastDayOfMonth(month) < card.since) return 0; // the card did not exist yet
   if (card.purchases.length === 0 && card.payments.length === 0) return Math.max(0, card.balanceCents);
   const end = isCurrentOrLater(month, today) ? today : lastDayOfMonth(month);
   const debt = sum(card.purchases, (e) => e.date <= end) - sum(card.payments, (e) => e.date <= end);
@@ -219,7 +234,7 @@ export function toNetWorthResponse(netWorth: NetWorth): NetWorthResponse {
 export function buildNetWorth(input: NetWorthInput): NetWorth {
   const { months, today } = input;
   const result: NetWorthMonth[] = months.map((month) => {
-    const cashCents = input.cashAccounts.reduce((s, a) => s + balanceAt(a.balanceCents, a.effects, month, today), 0);
+    const cashCents = input.cashAccounts.reduce((s, a) => s + balanceAt(a.balanceCents, a.effects, month, today, a.since), 0);
     const investmentsCents = input.investmentAccounts.reduce((s, a) => s + investmentAt(a, month, today).cents, 0);
     const fgtsCents = input.fgts.reduce((s, f) => s + (f.byMonth.get(month) ?? 0), 0);
     const cardDebtCents = input.cards.reduce((s, c) => s + cardDebtAt(c, month, today), 0);
@@ -248,7 +263,7 @@ export function buildNetWorth(input: NetWorthInput): NetWorth {
   const composition: CompositionItem[] = [];
   if (last) {
     for (const a of input.cashAccounts) {
-      composition.push({ kind: 'cash', id: a.id, name: a.name, cents: balanceAt(a.balanceCents, a.effects, last, today), estimated: false });
+      composition.push({ kind: 'cash', id: a.id, name: a.name, cents: balanceAt(a.balanceCents, a.effects, last, today, a.since), estimated: false });
     }
     for (const a of input.investmentAccounts) {
       const v = investmentAt(a, last, today);
