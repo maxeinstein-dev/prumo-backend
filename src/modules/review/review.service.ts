@@ -12,6 +12,8 @@ import { runDetection } from '../recurring-transactions/recurring-detect.service
 import { dayString } from '../recurring-transactions/recurring-dates.js';
 import { isIncomeCategory } from '../recurring-transactions/recurring-forecast.js';
 import { isInvoicePayment } from '../transactions/invoice-payment-link.js';
+import { loadEssentialNames } from '../categories/categories.essential.service.js';
+import { DEFAULT_GROUPS, defaultAssignments } from '../category-groups/category-groups.defaults.js';
 import { BadRequestError, NotFoundError } from '../../shared/errors/app-error.js';
 import { lockCustomCategory } from '../../shared/utils/categoryLock.js';
 import { addMonths, effectiveMonthRangeWhere } from '../../shared/utils/competence.js';
@@ -40,7 +42,18 @@ export const DECIDABLE_KINDS: readonly string[] = ['FIXED', 'ANT'];
 
 export type ReviewDb = Pick<
   Prisma.TransactionClient,
-  'account' | 'transaction' | 'transactionShare' | 'recurringTransaction' | 'budget' | 'householdIncomeBase' | 'category' | 'reviewDismissal' | 'reviewDecision'
+  | 'account'
+  | 'transaction'
+  | 'transactionShare'
+  | 'recurringTransaction'
+  | 'budget'
+  | 'householdIncomeBase'
+  | 'category'
+  | 'reviewDismissal'
+  | 'reviewDecision'
+  | 'categoryEssential'
+  | 'categoryGroupAssignment'
+  | 'household'
 > & { $transaction: PrismaClient['$transaction'] };
 
 export interface FullReview extends Omit<ReviewResult, 'totals'> {
@@ -62,6 +75,25 @@ interface Collected {
   allRows: Array<ReviewRow & { recurringTransactionId: string | null }>;
   decisions: StoredDecision[];
   today: string;
+}
+
+/**
+ * The categories "where to cut" leaves out (P39 L2): the ones the household marked essential, plus every category of a
+ * housing group (Casa), marked or not. A household that never opened the groups has no group row yet: the default Casa
+ * group stands in, so the rent is not a cut for it either. Reads only (the groups are not seeded here).
+ */
+async function loadEssentialCategories(db: ReviewDb, householdId: string): Promise<Set<string>> {
+  const out = await loadEssentialNames(db, householdId);
+  const household = await db.household.findUnique({ where: { id: householdId }, select: { categoryGroupsSeededAt: true } });
+  if (household?.categoryGroupsSeededAt) {
+    const assignments = await db.categoryGroupAssignment.findMany({ where: { householdId, group: { isHousing: true } }, select: { categoryName: true } });
+    for (const a of assignments) out.add(a.categoryName);
+  } else {
+    const custom = await db.category.findMany({ where: { householdId, type: 'EXPENSE' }, select: { id: true, name: true, type: true } });
+    const housing = DEFAULT_GROUPS.find((g) => g.isHousing)?.name;
+    for (const [categoryName, groupName] of defaultAssignments(custom)) if (groupName === housing) out.add(categoryName);
+  }
+  return out;
 }
 
 /** Everything the rules need for `month`, read from the household. `hidden` is empty when `withHidden` is false. */
@@ -167,6 +199,8 @@ async function collect(db: ReviewDb, householdId: string, month: string, now: Da
       .map((b) => b.categoryName),
   );
 
+  const essentialCategories = await loadEssentialCategories(db, householdId);
+
   const hidden = new Set<string>();
   if (withHidden) {
     const dismissals = await db.reviewDismissal.findMany({ where: { householdId }, select: { kind: true, key: true } });
@@ -174,7 +208,7 @@ async function collect(db: ReviewDb, householdId: string, month: string, now: Da
     for (const d of decisions) hidden.add(hiddenId(d.kind, d.key));
   }
 
-  return { input: { month, today, rows, recurrences, candidates, ownShareCategories, hidden }, allRows, decisions, today };
+  return { input: { month, today, rows, recurrences, candidates, ownShareCategories, essentialCategories, hidden }, allRows, decisions, today };
 }
 
 export async function getReview(
@@ -243,6 +277,8 @@ export async function decide(
 
   const suggestion: Suggestion | undefined = buildReview(c.input).suggestions.find((s) => s.kind === kind && s.key === key);
   if (!suggestion) throw new NotFoundError('Review suggestion');
+  // An essential charge (housing, health...) is not cancelled: the screen only offers to renegotiate it
+  if (suggestion.essential) throw new BadRequestError('This is an essential category: it can be renegotiated, not marked as cancelled');
 
   const detail = suggestion.detail as { source?: string; recurrenceId?: string; totalCents?: number };
   const monthlyCents = kind === 'ANT' ? detail.totalCents ?? 0 : suggestion.monthlyCents ?? 0;

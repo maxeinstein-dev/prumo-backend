@@ -17,6 +17,7 @@ import { loadIncomeBasesFor } from '../budgets/income-base.loader.js';
  *  - transactions.category_name           (re-pointed)
  *  - recurring_transactions.category_name (re-pointed)
  *  - category_group_assignments.category_name (re-pointed when the target has no group, else removed)
+ *  - category_essentials.category_name    (the target takes the mark when the source had it; the source's row is removed)
  *  - budgets.category_name                (re-pointed; unique per household+category+month, so when the target
  *                                          already has a budget for the month the two limits are added and the
  *                                          source row is removed; two percentages of the income base add up as
@@ -185,6 +186,12 @@ async function run(tx: Db, householdId: string, input: MergeInput, write: boolea
       await tx.categoryGroupAssignment.deleteMany({ where: { householdId, categoryName: from } });
     } else {
       await tx.categoryGroupAssignment.updateMany({ where: { householdId, categoryName: from }, data: { categoryName: target.categoryName } });
+    }
+    // Essential mark: the merged spending stays out of "where to cut" when the source was marked (the target takes the mark)
+    const sourceEssential = await tx.categoryEssential.findFirst({ where: { householdId, categoryName: from }, select: { id: true } });
+    if (sourceEssential) {
+      await tx.categoryEssential.createMany({ data: [{ householdId, categoryName: target.categoryName }], skipDuplicates: true });
+      await tx.categoryEssential.deleteMany({ where: { householdId, categoryName: from } });
     }
     await tx.category.delete({ where: { id: source.id } });
   }

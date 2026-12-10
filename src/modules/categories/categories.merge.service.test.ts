@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Row = Record<string, any>;
-const db: { category: Row[]; transaction: Row[]; recurringTransaction: Row[]; budget: Row[]; categoryGroupAssignment: Row[]; householdIncomeBase: Row[]; locks: string[] } = {
-  category: [], transaction: [], recurringTransaction: [], budget: [], categoryGroupAssignment: [], householdIncomeBase: [], locks: [],
+const db: { category: Row[]; transaction: Row[]; recurringTransaction: Row[]; budget: Row[]; categoryGroupAssignment: Row[]; categoryEssential: Row[]; householdIncomeBase: Row[]; locks: string[] } = {
+  category: [], transaction: [], recurringTransaction: [], budget: [], categoryGroupAssignment: [], categoryEssential: [], householdIncomeBase: [], locks: [],
 };
 const data = () => JSON.stringify({ ...db, locks: [] });
 const match = (row: Row, where: Row): boolean =>
@@ -11,7 +11,11 @@ const match = (row: Row, where: Row): boolean =>
     if (v && typeof v === 'object' && 'not' in v) return row[k] !== v.not;
     return row[k] === v;
   });
-const table = (name: 'category' | 'transaction' | 'recurringTransaction' | 'budget' | 'categoryGroupAssignment' | 'householdIncomeBase') => ({
+const table = (name: 'category' | 'transaction' | 'recurringTransaction' | 'budget' | 'categoryGroupAssignment' | 'categoryEssential' | 'householdIncomeBase') => ({
+  createMany: async ({ data: rows }: { data: Row[] }) => {
+    for (const row of rows) if (!db[name].some((r) => match(r, row))) db[name].push({ ...row });
+    return { count: rows.length };
+  },
   findFirst: async ({ where }: { where: Row }) => db[name].find((r) => match(r, where)) ?? null,
   findUnique: async ({ where }: { where: Row }) => db[name].find((r) => match(r, where)) ?? null,
   findMany: async ({ where }: { where: Row }) => db[name].filter((r) => match(r, where)),
@@ -41,7 +45,7 @@ vi.mock('../payroll/payroll.links.js', () => ({ loadPayrollLinks: vi.fn(async ()
 vi.mock('../../shared/db/prisma.js', () => {
   const client: Row = {
     category: table('category'), transaction: table('transaction'), recurringTransaction: table('recurringTransaction'), budget: table('budget'),
-    categoryGroupAssignment: table('categoryGroupAssignment'), householdIncomeBase: table('householdIncomeBase'),
+    categoryGroupAssignment: table('categoryGroupAssignment'), categoryEssential: table('categoryEssential'), householdIncomeBase: table('householdIncomeBase'),
     $queryRaw: async (strings: TemplateStringsArray, id: string) => {
       if (!strings.join('?').includes('FOR UPDATE')) throw new Error('unexpected raw query');
       db.locks.push(id);
@@ -76,6 +80,7 @@ beforeEach(() => {
     { id: 't4', householdId: OTHER_HOUSEHOLD, categoryName: `CUSTOM:${SRC}` },
   ];
   db.categoryGroupAssignment = [];
+  db.categoryEssential = [];
   db.householdIncomeBase = [];
   db.recurringTransaction = [{ id: 'r1', householdId: HOUSEHOLD, categoryName: `CUSTOM:${SRC}` }];
   db.budget = [

@@ -100,6 +100,7 @@ model Household {
   employments           Employment[]
   monthClosings         MonthClosing[]
   categoryGroups        CategoryGroup[]
+  categoryEssentials    CategoryEssential[]
   categoryGroupAssignments CategoryGroupAssignment[]
   openFinanceLinks      OpenFinanceLink[]
   openFinanceSavings    OpenFinanceSavings[]
@@ -362,6 +363,21 @@ model CategoryGroupAssignment {
   @@unique([householdId, categoryName])
   @@index([groupId])
   @@map("category_group_assignments")
+}
+
+// Categories the household marks "essential" (P39 L2): not a place to cut, so "Onde cortar" leaves them out. A row means
+// marked. Keyed by the categoryName the transactions store (system enum value or CUSTOM:<uuid>), like the group
+// assignments, because system categories have no row in `categories`. Expense categories only.
+model CategoryEssential {
+  id           String   @id @default(uuid()) @db.Uuid
+  householdId  String   @map("household_id") @db.Uuid
+  categoryName String   @map("category_name") @db.VarChar(50)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+
+  @@unique([householdId, categoryName])
+  @@map("category_essentials")
 }
 
 model Transaction {

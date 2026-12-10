@@ -71,3 +71,9 @@ export type MergeCategoryBody = z.infer<typeof mergeCategoryBodySchema>;
 export const mergeCategoryQuerySchema = z.object({
   preview: z.enum(['true', 'false']).optional(),
 });
+
+/** Mark or unmark an expense category as essential (P39 L2). */
+export const essentialBodySchema = z.object({
+  householdId: z.string().uuid().optional(),
+  essential: z.boolean(),
+});

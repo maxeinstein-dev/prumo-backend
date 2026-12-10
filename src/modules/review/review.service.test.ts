@@ -41,6 +41,11 @@ function fakeDb(data: {
   customCategories?: Array<{ id: string; type: string }>;
   dismissals?: Array<{ kind: string; key: string }>;
   decisions?: Array<Record<string, unknown>>;
+  /** categoryNames the household marked essential. */
+  essential?: string[];
+  /** Has the household opened the spending groups (seeded)? Housing group members come from `housingGroup`. */
+  groupsSeeded?: boolean;
+  housingGroup?: string[];
 }) {
   const transactionFind = vi.fn(async () => data.transactions ?? []);
   const db = {
@@ -53,7 +58,13 @@ function fakeDb(data: {
       findMany: vi.fn(async () => data.budgets ?? []),
       upsert: vi.fn(async ({ create }: { create: Record<string, unknown> }) => ({ id: 'budget-new', ...create })),
     },
-    category: { findFirst: vi.fn(async ({ where }: { where: { id: string } }) => (data.customCategories ?? []).find((c) => c.id === where.id) ?? null) },
+    category: {
+      findFirst: vi.fn(async ({ where }: { where: { id: string } }) => (data.customCategories ?? []).find((c) => c.id === where.id) ?? null),
+      findMany: vi.fn(async () => (data.customCategories ?? []).map((c) => ({ name: 'Categoria', ...c }))),
+    },
+    categoryEssential: { findMany: vi.fn(async () => (data.essential ?? []).map((categoryName) => ({ categoryName }))) },
+    categoryGroupAssignment: { findMany: vi.fn(async () => (data.housingGroup ?? []).map((categoryName) => ({ categoryName }))) },
+    household: { findUnique: vi.fn(async () => ({ categoryGroupsSeededAt: data.groupsSeeded ? new Date() : null })) },
     reviewDismissal: {
       findMany: vi.fn(async () => data.dismissals ?? []),
       upsert: vi.fn(async () => ({})),
@@ -108,15 +119,15 @@ describe('getReview reads the household and feeds the rules', () => {
   });
 
   it('a category with an OWN_SHARE budget in force is measured by the own share', async () => {
-    const shared = (id: string, date: string) => tx({ id, date, amount: dec(-400), categoryName: 'HOUSING', _count: { shares: 1 } });
-    const rows = [shared('a', '2026-08-05'), shared('b', '2026-09-05'), shared('c', '2026-10-05'), tx({ id: 'd', date: '2026-11-05', amount: dec(-400), categoryName: 'HOUSING' })];
-    const shares = ['a', 'b', 'c'].map((id) => ({ transactionId: id, amount: dec(200), transaction: { amount: dec(-400), categoryName: 'HOUSING', isRefund: false } }));
-    const budget = { id: 'b1', householdId: HH, categoryName: 'HOUSING', type: 'EXPENSE', measure: 'OWN_SHARE', month: utc('2026-01-01'), endMonth: null, monthlyLimit: dec(500) };
+    const shared = (id: string, date: string) => tx({ id, date, amount: dec(-400), categoryName: 'GROCERIES', _count: { shares: 1 } });
+    const rows = [shared('a', '2026-08-05'), shared('b', '2026-09-05'), shared('c', '2026-10-05'), tx({ id: 'd', date: '2026-11-05', amount: dec(-400), categoryName: 'GROCERIES' })];
+    const shares = ['a', 'b', 'c'].map((id) => ({ transactionId: id, amount: dec(200), transaction: { amount: dec(-400), categoryName: 'GROCERIES', isRefund: false } }));
+    const budget = { id: 'b1', householdId: HH, categoryName: 'GROCERIES', type: 'EXPENSE', measure: 'OWN_SHARE', month: utc('2026-01-01'), endMonth: null, monthlyLimit: dec(500) };
 
     const whole = await getReview(fakeDb({ transactions: rows, shares }).db, { householdId: HH, month: '2026-11' }, NOW);
     expect(whole.suggestions.filter((s) => s.kind === 'INCREASE')).toEqual([]);
     const own = await getReview(fakeDb({ transactions: rows, shares, budgets: [budget] }).db, { householdId: HH, month: '2026-11' }, NOW);
-    expect(own.suggestions.find((s) => s.kind === 'INCREASE')).toMatchObject({ key: 'HOUSING@2026-11', monthlyCents: 20000 });
+    expect(own.suggestions.find((s) => s.kind === 'INCREASE')).toMatchObject({ key: 'GROCERIES@2026-11', monthlyCents: 20000 });
   });
 
   it('rows with people are not ant purchases', async () => {
@@ -393,5 +404,39 @@ describe('reduceCategory (L4): a budget with a starting point', () => {
     await expect(reduceCategory(db, { householdId: HH, categoryName: 'GENERAL', month: '2026-11', percent: 10 }, NOW)).rejects.toThrow(/expense/i);
     await expect(reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2027-01', percent: 10 }, NOW)).rejects.toThrow(/month/i);
     await expect(reduceCategory(db, { householdId: HH, categoryName: 'FOOD', month: '2025-10', percent: 10 }, NOW)).rejects.toThrow(/month/i);
+  });
+});
+
+describe('essential categories (P39 L2): what "where to cut" reads from the household', () => {
+  const rent = () => ({ id: 'r-rent', description: 'Aluguel', categoryName: 'HOUSING', amount: dec(1500), frequency: 'MONTHLY', endDate: null, account: { name: 'Banco A' } });
+
+  it('a category marked essential leaves the yearly saving', async () => {
+    const { db } = fakeDb({ recurrences: [rent(), streaming()], essential: ['HOUSING'] });
+    const review = await getReview(db, { householdId: HH, month: '2026-11' }, NOW);
+    expect(review.totals.yearlyCents).toBe(4000 * 12);
+    expect(review.suggestions.find((s) => s.label === 'Aluguel')).toMatchObject({ essential: true });
+  });
+
+  it('a category of the housing group leaves it too, even unmarked', async () => {
+    const { db } = fakeDb({ recurrences: [rent(), streaming()], groupsSeeded: true, housingGroup: ['HOUSING'] });
+    expect((await getReview(db, { householdId: HH, month: '2026-11' }, NOW)).totals.yearlyCents).toBe(4000 * 12);
+  });
+
+  it('a household that never opened the groups still has housing out (the default Casa group stands in)', async () => {
+    const { db, raw } = fakeDb({ recurrences: [rent(), streaming()] });
+    expect((await getReview(db, { householdId: HH, month: '2026-11' }, NOW)).totals.yearlyCents).toBe(4000 * 12);
+    expect(raw.categoryGroupAssignment.findMany).not.toHaveBeenCalled();
+  });
+
+  it('nothing is marked and the household has housing in no group: everything is cuttable', async () => {
+    const { db } = fakeDb({ recurrences: [{ ...rent(), categoryName: 'SHOPPING' }, streaming()], groupsSeeded: true });
+    expect((await getReview(db, { householdId: HH, month: '2026-11' }, NOW)).totals.yearlyCents).toBe((1500 * 100 + 4000) * 12);
+  });
+
+  it('"Cancelei" on an essential charge is refused: it can only be renegotiated', async () => {
+    const { db, raw } = fakeDb({ recurrences: [rent()], essential: ['HOUSING'] });
+    await expect(decide(db, { householdId: HH, kind: 'FIXED', key: 'aluguel', month: '2026-11', endRecurrence: true }, NOW)).rejects.toMatchObject({ statusCode: 400 });
+    expect(raw.reviewDecision.upsert).not.toHaveBeenCalled();
+    expect(raw.recurringTransaction.updateMany).not.toHaveBeenCalled();
   });
 });

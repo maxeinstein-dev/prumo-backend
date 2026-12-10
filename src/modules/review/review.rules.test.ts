@@ -467,3 +467,56 @@ describe('categoryBaseline / reductionLimitCents (L4, reduce a category through 
     expect(reductionLimitCents(90, 50)).toBe(100);
   });
 });
+
+describe('essential categories stay out of "where to cut" (P39 L2)', () => {
+  const rent: ReviewRecurrence = { id: 'rec-rent', description: 'Aluguel', categoryName: 'HOUSING', amountCents: 150000, frequency: 'MONTHLY', accountName: 'Banco A' };
+  const streaming: ReviewRecurrence = { id: 'rec-tv', description: 'Streaming Exemplo', categoryName: 'SUBSCRIPTIONS', amountCents: 3740, frequency: 'MONTHLY', accountName: 'Banco A' };
+
+  it('rent of 1500 and streaming of 39.90: the yearly saving is the streaming only', () => {
+    const review = buildReview(input({ recurrences: [rent, streaming], essentialCategories: new Set(['HOUSING']) }));
+    expect(review.totals.yearlyCents).toBe(3740 * 12);
+  });
+
+  it('the rent is still listed, as something to renegotiate: flagged essential, nothing to cancel', () => {
+    const review = buildReview(input({ recurrences: [rent, streaming], essentialCategories: new Set(['HOUSING']) }));
+    const byLabel = Object.fromEntries(review.suggestions.map((s) => [s.label, s]));
+    expect(byLabel['Aluguel']).toMatchObject({ kind: 'FIXED', essential: true });
+    expect(byLabel['Streaming Exemplo']).toMatchObject({ kind: 'FIXED', essential: false });
+  });
+
+  it('a category marked by hand counts the same way, by its CUSTOM:<id> name', () => {
+    const plan: ReviewRecurrence = { id: 'rec-plan', description: 'Plano Exemplo', categoryName: 'CUSTOM:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', amountCents: 20000, frequency: 'MONTHLY', accountName: 'Banco A' };
+    const marked = buildReview(input({ recurrences: [plan, streaming], essentialCategories: new Set(['CUSTOM:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa']) }));
+    expect(marked.totals.yearlyCents).toBe(3740 * 12);
+    const unmarked = buildReview(input({ recurrences: [plan, streaming] }));
+    expect(unmarked.totals.yearlyCents).toBe((20000 + 3740) * 12);
+  });
+
+  it('a detected monthly charge in an essential category is not counted either', () => {
+    const detected: ReviewCandidate = { key: 'condominio exemplo', description: 'Condominio Exemplo', categoryName: 'HOUSING', medianCents: 80000, accountName: 'Banco A', monthsSeen: 4, transactionIds: ['a'] };
+    const review = buildReview(input({ candidates: [detected], essentialCategories: new Set(['HOUSING']) }));
+    expect(review.totals.yearlyCents).toBe(0);
+    expect(review.suggestions).toHaveLength(1);
+    expect(review.suggestions[0]).toMatchObject({ essential: true });
+  });
+
+  it('a category above its average, or a habit of small purchases, in an essential category: no cut suggested', () => {
+    const rows = [
+      row({ date: '2026-08-10', categoryName: 'GROCERIES', amountCents: 20000 }),
+      row({ date: '2026-09-10', categoryName: 'GROCERIES', amountCents: 20000 }),
+      row({ date: '2026-10-10', categoryName: 'GROCERIES', amountCents: 20000 }),
+      row({ date: '2026-11-10', categoryName: 'GROCERIES', amountCents: 30000 }),
+      ...[1, 2, 3, 4].map((d) => row({ date: `2026-11-0${d}`, categoryName: 'GROCERIES', amountCents: 3000, description: 'Padaria Exemplo' })),
+    ];
+    expect(buildReview(input({ rows })).suggestions.length).toBeGreaterThan(0);
+    const review = buildReview(input({ rows, essentialCategories: new Set(['GROCERIES']) }));
+    expect(review.suggestions).toEqual([]);
+    expect(review.totals).toEqual({ yearlyCents: 0, oneOffCents: 0 });
+  });
+
+  it('without the set, nothing is essential and every suggestion is cuttable', () => {
+    const review = buildReview(input({ recurrences: [rent, streaming] }));
+    expect(review.suggestions.every((s) => s.essential === false)).toBe(true);
+    expect(review.totals.yearlyCents).toBe((150000 + 3740) * 12);
+  });
+});

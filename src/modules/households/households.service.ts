@@ -5,6 +5,7 @@ import { NotFoundError, ConflictError, BadRequestError } from '../../shared/erro
 import type { CreateHouseholdInput, UpdateHouseholdInput, InviteMemberInput } from './households.schema.js';
 import { CategoryName, CategoryType, getDefaultCategoriesByType, getCategoryColor } from '../../shared/enums/index.js';
 import { resolveLocale } from '../../shared/i18n/locale.js';
+import { seedDefaultEssentials } from '../categories/categories.essential.service.js';
 
 /**
  * Create a new household with the creator as OWNER
@@ -55,6 +56,7 @@ export async function createHousehold(userId: string, input: CreateHouseholdInpu
 
     // Categories are now ENUMs, no longer stored in database
     // No need to create categories
+    await seedDefaultEssentials(tx, household.id);
 
     return household;
   });
@@ -565,6 +567,7 @@ export async function createPersonalHousehold(userId: string, email: string) {
 
     // Categories are now ENUMs, no need to create them in the database
     // They are available by default via the CategoryName enum
+    await seedDefaultEssentials(tx, household.id);
 
     return household;
   });
