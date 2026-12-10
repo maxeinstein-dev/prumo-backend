@@ -1,4 +1,5 @@
 import { monthOrRangeWhere } from '../../shared/utils/competence.js';
+import { usualMeasure } from './budget-usual-measure.js';
 import { budgetSpendingWhere, measureOf, measuredAmount, ownSpentOf, sumSpending } from './budget-spending.js';
 import { pickEffectiveBudgets } from './budget-effective.js';
 import { resolveBudgetLimit, viewMonth, type IncomeBases } from './budget-income-share.js';
@@ -326,6 +327,8 @@ export async function getBudgetSummary(query: BudgetSummaryQuery) {
     totalLimit: budgetSummaries.reduce((sum: number, b: { monthlyLimit: number | null }) => sum + (b.monthlyLimit ?? 0), 0),
     totalSpending: budgetSummaries.reduce((sum: number, b: { spending: number }) => sum + b.spending, 0),
     totalOwnSpending: budgetSummaries.reduce((sum: number, b: { ownSpent: number }) => sum + b.ownSpent, 0),
+    // P39 L1: how a new ceiling of this month is measured (only for a month: a range has no "month shown")
+    ...(month ? { usualMeasure: usualMeasure(allBudgets, month) } : {}),
   };
 }
 

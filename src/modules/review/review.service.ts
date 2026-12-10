@@ -4,6 +4,7 @@
  */
 import type { Prisma, PrismaClient } from '../../generated/prisma/client.js';
 import { monthStartOf, pickEffectiveBudgets } from '../budgets/budget-effective.js';
+import { usualMeasure } from '../budgets/budget-usual-measure.js';
 import { effectiveLimitCents } from '../budgets/budget-income-share.js';
 import { loadIncomeBasesFor } from '../budgets/income-base.loader.js';
 import { loadTheirShares } from '../people/own-share.js';
@@ -329,7 +330,9 @@ export interface Reduction {
   higherThanCurrent: boolean;
   /** A budget of the category already set to start in a later month ('YYYY-MM'): it would take over from then on. */
   laterBudgetMonth: string | null;
-  /** null on a preview (dryRun). */
+  /** The category had no spending in the months before: there is no average to start from, nothing is written (P39 L1). */
+  noBaseline: boolean;
+  /** null on a preview (dryRun) and when there is no starting point. */
   budgetId: string | null;
 }
 
@@ -345,6 +348,8 @@ export interface Reduction {
  * preview (`dryRun`, nothing written) tells the screen so it can warn before asking. A budget of the category already
  * set for a LATER month would take over again from then on, so saving is refused and the preview says when.
  * The average is measured like the budget in force TODAY (the one being replaced), not like the reviewed month's.
+ * A category with no spending in those months has no average: the answer carries `noBaseline` (preview and save alike)
+ * and nothing is written.
  */
 export async function reduceCategory(
   db: ReviewDb,
@@ -373,15 +378,18 @@ export async function reduceCategory(
 
   const c = await collect(db, householdId, month, now, false);
   const baseline = categoryBaseline({ ...c.input, ownShareCategories: ownShareNow }, categoryName);
-  if (baseline.cents <= 0) throw new BadRequestError('The category had no spending in the months before: there is nothing to start from');
-  const limitCents = reductionLimitCents(baseline.cents, percent);
   const monthStart = monthStartOf(currentMonth);
+  // P39 L1: an average of zero is an answer, not an error: the screen explains it instead of "could not save". Nothing is written.
+  if (baseline.cents <= 0) {
+    return { categoryName, percent, baselineCents: 0, baselineMonths: [], limitCents: 0, startMonth: currentMonth, currentLimitCents: null, higherThanCurrent: false, laterBudgetMonth, noBaseline: true, budgetId: null };
+  }
+  const limitCents = reductionLimitCents(baseline.cents, percent);
   // The fixed amount wins (P27 L6): a reduction writes an amount and takes the percentage of the budget it replaces off
   const amounts = { monthlyLimit: limitCents / 100, referenceAmount: baseline.cents / 100, incomeSharePercent: null };
   // The ceiling in force today, from the one function every reader uses (a percentage resolves with this month's base)
   const currentLimitCents = inForce ? effectiveLimitCents(inForce, await loadIncomeBasesFor(db, householdId, [inForce]), currentMonth) : null;
   const higherThanCurrent = currentLimitCents !== null && limitCents > currentLimitCents;
-  const answer = { categoryName, percent, baselineCents: baseline.cents, baselineMonths: baseline.months, limitCents, startMonth: currentMonth, currentLimitCents, higherThanCurrent, laterBudgetMonth };
+  const answer = { categoryName, percent, baselineCents: baseline.cents, baselineMonths: baseline.months, limitCents, startMonth: currentMonth, currentLimitCents, higherThanCurrent, laterBudgetMonth, noBaseline: false };
   if (input.dryRun) return { ...answer, budgetId: null };
   if (laterBudgetMonth) {
     throw new BadRequestError(`A budget of this category already starts in ${laterBudgetMonth} and would take over from then on: change that one instead`);
@@ -395,7 +403,7 @@ export async function reduceCategory(
     await lockCustomCategory(tx, householdId, categoryName);
     const saved = await tx.budget.upsert({
       where: { householdId_categoryName_month: { householdId, categoryName, month: monthStart } },
-      create: { householdId, categoryName, month: monthStart, type: 'EXPENSE', measure: inForce?.measure ?? 'WHOLE', ...amounts },
+      create: { householdId, categoryName, month: monthStart, type: 'EXPENSE', measure: inForce?.measure ?? usualMeasure(budgets, currentMonth), ...amounts },
       update: { ...amounts, endMonth: null },
     });
     const key = `${categoryName}@${month}`;
