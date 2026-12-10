@@ -3,8 +3,8 @@
  * whole cents. The loader (savings-summary.loader.ts) reads the figures and hands them here.
  *
  * - Saved against the goal: the very block of the Início (buildSavingsBlock in home-summary.ts), so both screens agree.
- * - Accumulated: the big number is the Início's (investments plus reserves, as the net worth counts them); the lines
- *   below (goals, investments, other assets, debt) inform and do NOT add up to it (decision of 02/12/2026).
+ * - Accumulated (P36): the big number is the Início's (goals and piggy banks plus investments); the lines below (goals,
+ *   investments, other assets, debt) inform; goals + investments are the two parts of it, the other lines are not.
  * - Debt to settle: everything still to pay on the credit cards, the debt of today plus the parcels to come (see
  *   getCardDebt in credit-card-commitment.ts); positive here, the screen shows it as negative. It is not the card debt
  *   of the net worth, which counts only up to today.
@@ -13,12 +13,18 @@
  * - A block the loader could not read is null (debt, expected income, confirmed): the rest of the screen still shows.
  */
 import { buildSavingsBlock, type HomeInput, type HomeSummary } from './home-summary.js';
+import type { CardDebtSummary } from '../accounts/money-definitions.js';
 
 /** Confirmed decisions listed on the screen; the rest is only counted. */
 export const CONFIRMED_MAX_ITEMS = 3;
 
 export interface DebtBlock {
+  /** The card debt, parcels included (P36 "dívida do cartão"); same number as `totalCents`, the name the screen reads today. */
   cents: number;
+  /** P36: the same total under the name every route uses. */
+  totalCents?: number;
+  /** P36: what is left to pay of the invoice of the current month, part of the total. */
+  currentInvoiceCents?: number;
   /** Unpaid invoices that still hold a parcel ("Faltam N parcelas"). */
   installmentInvoices: number;
   lastMonth: string | null;
@@ -33,7 +39,7 @@ export interface ConfirmedDecision {
   decidedMonth: string;
 }
 
-export interface SavingsInput extends Pick<HomeInput, 'investmentsCategoryName' | 'budgets' | 'investmentsCents' | 'reservesCents' | 'accumulatedEstimated'> {
+export interface SavingsInput extends Pick<HomeInput, 'investmentsCategoryName' | 'budgets' | 'investmentsCents' | 'reservesCents' | 'goalsCents' | 'accumulatedEstimated'> {
   /** 'YYYY-MM' */
   month: string;
   /** The savings goals and piggy banks of the household: what they hold now, and how many. */
@@ -41,6 +47,10 @@ export interface SavingsInput extends Pick<HomeInput, 'investmentsCategoryName' 
   /** FGTS and the like: the net worth's assets that are neither investments nor reserves. */
   otherAssets: { cents: number; estimated: boolean };
   debt: DebtBlock | null;
+  /** P36: the household's card debt with each card, as every route reads it; null when its read failed. */
+  cardDebt?: CardDebtSummary | null;
+  /** P36: "dinheiro em conta" today. */
+  moneyInAccountsCents?: number;
   income: { receivedCents: number; expectedCents: number | null };
   confirmed: { realizedCents: number; decisions: readonly ConfirmedDecision[] } | null;
 }
@@ -56,6 +66,8 @@ export interface SavingsSummary {
     otherAssets: { cents: number; estimated: boolean };
     debt: DebtBlock | null;
   };
+  cardDebt: CardDebtSummary | null;
+  moneyInAccountsCents: number;
   income: { receivedCents: number; expectedCents: number | null };
   confirmed: {
     realizedCents: number;
@@ -80,6 +92,8 @@ export function buildSavingsSummary(input: SavingsInput): SavingsSummary {
       otherAssets: input.otherAssets,
       debt: input.debt,
     },
+    cardDebt: input.cardDebt ?? null,
+    moneyInAccountsCents: input.moneyInAccountsCents ?? 0,
     income: input.income,
     confirmed: input.confirmed
       ? {

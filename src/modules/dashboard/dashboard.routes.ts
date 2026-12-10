@@ -16,6 +16,8 @@ import { loadIncomeSplit } from './income-split.loader.js';
 import { loadPurchaseSimulation } from './purchase-simulation.loader.js';
 import * as dashboardService from './dashboard.service.js';
 import { requestLocale } from '../../shared/i18n/locale.js';
+import { loadCardDebtSummary, loadMoneyInAccountsCents } from '../accounts/money-definitions.loader.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
 export async function dashboardRoutes(app: FastifyInstance) {
   // All routes require authentication
@@ -384,7 +386,13 @@ export async function dashboardRoutes(app: FastifyInstance) {
     await requireHouseholdMember(request, householdId);
 
     const data = await loadNetWorth({ householdId, months: query.months });
-    return reply.send({ success: true, data });
+    // P36 L1: the money in the accounts and the card debt as every route reads them (the series above keeps its own
+    // history: the debt of each month is the one owed up to that date); the debt is null when its read fails
+    const [moneyInAccountsCents, cardDebt] = await Promise.all([
+      loadMoneyInAccountsCents(householdId),
+      loadCardDebtSummary(householdId, saoPauloToday()).catch(() => null),
+    ]);
+    return reply.send({ success: true, data: { ...data, moneyInAccountsCents, cardDebt } });
   });
 
   /**
@@ -474,6 +482,22 @@ export async function dashboardRoutes(app: FastifyInstance) {
       pacePercent: { type: ['integer', 'null'] },
     },
   };
+  const cardDebtSchema = {
+    type: 'object',
+    nullable: true,
+    properties: {
+      totalCents: { type: 'integer' },
+      currentInvoiceCents: { type: 'integer' },
+      currentInvoiceAmountCents: { type: 'integer' },
+      previousOpenCents: { type: 'integer' },
+      installmentInvoices: { type: 'integer' },
+      lastMonth: { type: ['string', 'null'] },
+      cards: {
+        type: 'array',
+        items: { type: 'object', properties: { accountId: { type: 'string' }, name: { type: 'string' }, totalCents: { type: 'integer' }, currentInvoiceCents: { type: 'integer' } } },
+      },
+    },
+  };
   app.get('/home', {
     schema: {
       description: 'The Início: saved this month against the Investimentos budget, accumulated, and what to look at',
@@ -510,6 +534,8 @@ export async function dashboardRoutes(app: FastifyInstance) {
                   type: 'object',
                   properties: { items: { type: 'array', items: watchItem }, categories: { type: 'array', items: watchCategory } },
                 },
+                moneyInAccountsCents: { type: 'integer' },
+                cardDebt: cardDebtSchema,
               },
             },
           },
@@ -578,10 +604,18 @@ export async function dashboardRoutes(app: FastifyInstance) {
                     otherAssets: valueLine,
                     debt: nullable({
                       type: 'object',
-                      properties: { cents: { type: 'integer' }, installmentInvoices: { type: 'integer' }, lastMonth: { type: ['string', 'null'] } },
+                      properties: {
+                        cents: { type: 'integer' },
+                        totalCents: { type: 'integer' },
+                        currentInvoiceCents: { type: 'integer' },
+                        installmentInvoices: { type: 'integer' },
+                        lastMonth: { type: ['string', 'null'] },
+                      },
                     }),
                   },
                 },
+                moneyInAccountsCents: { type: 'integer' },
+                cardDebt: cardDebtSchema,
                 income: {
                   type: 'object',
                   properties: { receivedCents: { type: 'integer' }, expectedCents: { type: ['integer', 'null'] } },

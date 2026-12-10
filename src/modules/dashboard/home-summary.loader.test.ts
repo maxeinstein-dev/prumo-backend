@@ -10,9 +10,11 @@ vi.mock('../../shared/db/prisma.js', () => ({ prisma: db }));
 vi.mock('../budgets/budgets.service.js', () => ({ getBudgetSummary: vi.fn() }));
 vi.mock('./net-worth.loader.js', () => ({ loadNetWorth: vi.fn() }));
 vi.mock('../review/review.service.js', () => ({ getReview: vi.fn() }));
+vi.mock('../accounts/money-definitions.loader.js', () => ({ loadCardDebtSummary: vi.fn(), loadGoalsHeld: vi.fn(), loadMoneyInAccountsCents: vi.fn() }));
 
 import { getBudgetSummary } from '../budgets/budgets.service.js';
 import { getReview } from '../review/review.service.js';
+import { loadCardDebtSummary, loadGoalsHeld, loadMoneyInAccountsCents } from '../accounts/money-definitions.loader.js';
 import { loadHomeSummary } from './home-summary.loader.js';
 import { loadNetWorth } from './net-worth.loader.js';
 
@@ -39,10 +41,29 @@ beforeEach(() => {
   );
   vi.mocked(getBudgetSummary).mockResolvedValue({ budgets: [budget('CUSTOM:inv', 420, 200), budget('FOOD', 100, 70)] } as never);
   vi.mocked(loadNetWorth).mockResolvedValue(netWorth([{ month: '2026-12', investments: 1000, reserves: 50 }]) as never);
+  vi.mocked(loadGoalsHeld).mockResolvedValue({ cents: 0, count: 0 });
+  vi.mocked(loadMoneyInAccountsCents).mockResolvedValue(125000);
+  vi.mocked(loadCardDebtSummary).mockResolvedValue({ totalCents: 135000, currentInvoiceCents: 45000, currentInvoiceAmountCents: 45000, previousOpenCents: 0, installmentInvoices: 3, lastMonth: '2027-02', cards: [] });
   vi.mocked(getReview).mockResolvedValue({ suggestions: [{ kind: 'DUPLICATE', key: 'd1', label: 'Mercado Exemplo', oneOffCents: 5730, transactionIds: ['t1'] }] } as never);
 });
 
 describe('loadHomeSummary', () => {
+  it('P36: the accumulated adds the goals and piggy banks to the investments; the money in the accounts and the card debt come from the one definition', async () => {
+    vi.mocked(loadGoalsHeld).mockResolvedValue({ cents: 80000, count: 1 });
+    const s = await loadHomeSummary({ householdId: HH, month: '2026-12', today: '2026-12-10' });
+    expect(s.savings.accumulatedCents).toBe(185000);
+    expect(s.moneyInAccountsCents).toBe(125000);
+    expect(s.cardDebt).toMatchObject({ totalCents: 135000, currentInvoiceCents: 45000 });
+    expect(loadCardDebtSummary).toHaveBeenCalledWith(HH, '2026-12-10');
+  });
+
+  it('P36: a card debt that cannot be read comes back null, the rest of the Início stays', async () => {
+    vi.mocked(loadCardDebtSummary).mockRejectedValue(new Error('invoice down'));
+    const s = await loadHomeSummary({ householdId: HH, month: '2026-12', today: '2026-12-10' });
+    expect(s.cardDebt).toBeNull();
+    expect(s.savings.savedCents).toBe(20000);
+  });
+
   it('reads the budgets, the net worth and the review of the month and answers in cents', async () => {
     const s = await loadHomeSummary({ householdId: HH, month: '2026-12', today: '2026-12-10' });
     expect(getBudgetSummary).toHaveBeenCalledWith({ householdId: HH, month: '2026-12' });

@@ -1,4 +1,5 @@
 import { prisma } from '../../shared/db/prisma.js';
+import { CASH_ACCOUNT_TYPES, moneyInAccountsCents } from '../accounts/money-definitions.js';
 import { BadRequestError, NotFoundError } from '../../shared/errors/index.js';
 import { addMonthKey } from '../transactions/credit-card-commitment.js';
 import { projectRecurrence, toCents, type ForecastRecurrence, type InvoiceState } from '../transactions/credit-card-invoice-forecast.js';
@@ -19,7 +20,7 @@ import { addDays, buildCashFlow, type CashFlowEventInput, type CashFlowProjectio
 import type { AppLocale } from '../../shared/i18n/locale.js';
 
 /** Account types the projection is about: where the household's money sits. Cards and investments are left out. */
-const CASH_TYPES = ['CHECKING', 'SAVINGS', 'CASH'] as const;
+const CASH_TYPES = CASH_ACCOUNT_TYPES;
 
 /** The part of `calculateCreditCardInvoice(...).data` the projection reads. */
 export interface InvoiceSnapshot {
@@ -160,7 +161,8 @@ export async function loadCashFlow(params: CashFlowParams): Promise<CashFlowProj
     throw new BadRequestError('The cash accounts use different currencies: ask for one account (accountId)');
   }
   const scopeIds = new Set(scope.map((a) => a.id));
-  const totalBalanceCents = scope.reduce((sum, a) => sum + toCents(a.balance.toNumber()), 0);
+  // P36: the money in these accounts, by the one definition (the accounts in scope are cash accounts)
+  const totalBalanceCents = moneyInAccountsCents(scope.map((a) => ({ type: a.type, balanceCents: toCents(a.balance.toNumber()) })));
 
   // Savings goals kept inside these accounts: the projection runs on the FREE balance (what the account holds minus what
   // the goals keep), and each goal's planned contribution not yet made this month leaves it on its day.
