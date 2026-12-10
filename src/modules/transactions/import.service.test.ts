@@ -351,7 +351,7 @@ describe('XLSX in the statement import (P38 L3, "Fora")', () => {
   const workbook = buildXlsx({ sheets: [{ name: 'Extrato', rows: [['Data', 'Descrição', 'Valor'], ['05/11/2026', 'Ride app', -45.9]] }] });
 
   it('is not supported: the statement import takes only .ofx and .csv, and says so (400) instead of reading it', () => {
-    expect(() => parseImportBuffer('extrato.xlsx', workbook)).toThrow(BadRequestError);
+    expect(() => parseImportBuffer('extrato.xlsx', workbook)).toThrow(expect.objectContaining({ statusCode: 400 }));
     expect(() => parseImportBuffer('extrato.xlsx', workbook)).toThrow(/Only \.ofx and \.csv/);
   });
 });
