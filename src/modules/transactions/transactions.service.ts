@@ -1340,6 +1340,8 @@ async function updateTransactionOnce(
 
   // Check budget thresholds and create notifications if needed (async, don't block)
   // Only check for expense transactions with a category that are paid
+  // The purchase left its old category, date or month, or got cheaper: the alerts of the old place follow
+  await refreshAlertsFor(householdId, [existingTransaction]);
   const finalCategoryName = newCategoryName;
   const finalTransactionType = getCategoriesByType(CategoryType.INCOME).includes(finalCategoryName as any)
     ? TransactionType.INCOME
@@ -1362,6 +1364,8 @@ async function updateTransactionOnce(
       console.error('[updateTransaction] Error checking budget thresholds:', error);
     }
   }
+  // And the alerts of the place it is now in, when the amount went down
+  await refreshAlertsFor(householdId, [{ type: finalTransactionType, categoryName: finalCategoryName, date: input.date ? new Date(input.date) : existingTransaction.date, competenceMonth: input.competenceMonth !== undefined ? input.competenceMonth : existingTransaction.competenceMonth }]);
 
   return convertedResult;
 }
@@ -1382,9 +1386,36 @@ export interface DeleteTransactionOptions {
   tx?: Prisma.TransactionClient;
 }
 
+/** The part of an expense row the budget alerts depend on: its category, date and planning month. */
+type AlertSpot = { type?: string | null; categoryName?: string | null; date: Date; competenceMonth?: string | null };
+
+/**
+ * After a purchase is deleted, edited or moved to another category, brings the budget alerts of the places it left (and
+ * the ones it reached) in line with the new spending. Never fails the operation: the alert is a courtesy.
+ */
+async function refreshAlertsFor(householdId: string, spots: AlertSpot[]): Promise<void> {
+  const seen = new Set<string>();
+  for (const spot of spots) {
+    if (spot.type !== TransactionType.EXPENSE || !spot.categoryName) continue;
+    const key = `${spot.categoryName}|${spot.competenceMonth ?? spot.date.toISOString().slice(0, 7)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    try {
+      const { refreshBudgetAlerts } = await import('../notifications/budget-notifications.service.js');
+      await refreshBudgetAlerts(householdId, spot.categoryName, spot.date, spot.competenceMonth ?? null);
+    } catch (error) {
+      console.error('[refreshAlertsFor] Error refreshing budget alerts:', error);
+    }
+  }
+}
+
 export async function deleteTransaction(transactionId: string, householdId: string, options: DeleteTransactionOptions = {}) {
   try {
-    return await deleteTransactionRow(transactionId, householdId, options);
+    // Inside the caller's database transaction the row is still there for a fresh read: the caller refreshes after it commits
+    const spot = options.tx ? null : await prisma.transaction.findFirst({ where: { id: transactionId, householdId }, select: { type: true, categoryName: true, date: true, competenceMonth: true } });
+    const result = await deleteTransactionRow(transactionId, householdId, options);
+    if (spot) await refreshAlertsFor(householdId, [spot]);
+    return result;
   } catch (error) {
     // The row was read, then deleted by someone else (a series delete, another tab) before this delete ran: Prisma's P2025
     // ("record to delete does not exist"). It is the same "not there" as the read finding nothing: 404, not a 500.
@@ -1557,20 +1588,24 @@ async function deleteTransactionRow(transactionId: string, householdId: string, 
  * Answers 404 when the household has no such series (or no installment from that number on).
  */
 export async function deleteInstallmentSeries(installmentId: string, householdId: string, options: { fromNumber?: number } = {}) {
-  return prisma.$transaction(
+  let spots: AlertSpot[] = [];
+  const result = await prisma.$transaction(
     async (tx: Prisma.TransactionClient) => {
       const rows = await tx.transaction.findMany({
         where: { householdId, installmentId, ...(options.fromNumber !== undefined ? { installmentNumber: { gte: options.fromNumber } } : {}) },
-        select: { id: true, accountId: true },
+        select: { id: true, accountId: true, type: true, categoryName: true, date: true, competenceMonth: true },
         orderBy: [{ installmentNumber: 'asc' }, { id: 'asc' }],
       });
       if (rows.length === 0) throw new NotFoundError('Installments');
       await lockAccountsInOrder(tx, rows.flatMap((r) => (r.accountId ? [r.accountId] : [])));
       for (const row of rows) await deleteTransaction(row.id, householdId, { tx });
+      spots = rows;
       return { installmentId, deletedIds: rows.map((r) => r.id) };
     },
     { maxWait: 10_000, timeout: 60_000 },
   );
+  await refreshAlertsFor(householdId, spots);
+  return result;
 }
 
 /**
@@ -1780,6 +1815,7 @@ export async function batchDeleteTransactions(input: BatchDeleteTransactionsInpu
     return { count: deleted.count };
   });
 
+  await refreshAlertsFor(householdId, transactions);
   return result;
 }
 

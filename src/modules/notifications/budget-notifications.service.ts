@@ -9,7 +9,7 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { GENERAL_BUDGET_CATEGORY } from '../../shared/enums/index.js';
 import { categoryLabel, resolveLocale, type AppLocale } from '../../shared/i18n/locale.js';
 import { isCustomCategoryName, toCustomCategoryId } from '../../shared/utils/categoryHelpers.js';
-import { budgetAlertCopy, budgetAlertKind } from '../budgets/budget-status.js';
+import { alertKindLevel, budgetAlertCopy, budgetAlertKind, budgetAlertLevel } from '../budgets/budget-status.js';
 import { effectiveLimitCents } from '../budgets/budget-income-share.js';
 import { loadIncomeBasesFor } from '../budgets/income-base.loader.js';
 
@@ -27,6 +27,74 @@ async function categoryDisplayNameOf(categoryName: string, locale: AppLocale): P
     return customCategory?.name || categoryName;
   }
   return categoryLabel(categoryName, locale);
+}
+
+/** The local-time instants that bound a month of notifications: `createdAt` is an instant, not a @db.Date. */
+function notificationMonthBounds(month: string): { start: Date; end: Date } {
+  return {
+    start: new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 1, 1),
+    end: new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0, 23, 59, 59, 999),
+  };
+}
+
+/** A budget touched by a category in a month, with its limit and what it measures now. */
+interface MeasuredBudget {
+  budget: BudgetRow;
+  limit: number;
+  spending: number;
+  fullSpending: number;
+  measure: ReturnType<typeof measureOf>;
+}
+
+/**
+ * The budgets a category touches in a month (its own and the General one) that have a valid limit, each with the amount
+ * its mode measures now: the same amount the budget summary shows.
+ */
+async function measureTouchedBudgets(householdId: string, categoryName: string, budgetMonth: string): Promise<MeasuredBudget[]> {
+  // A budget month is stored as the first day, a UTC-midnight date like every @db.Date value
+  const budgetMonthStart = new Date(Date.UTC(Number(budgetMonth.slice(0, 4)), Number(budgetMonth.slice(5, 7)) - 1, 1));
+
+  // The budget in force in the month (it repeats from its own month on): the newest one not after the month, unless it
+  // ended before it. Same rule as the summary (see budget-effective.ts).
+  const findBudget = async (name: string) => {
+    const newest = await prisma.budget.findFirst({
+      where: { householdId, categoryName: name, type: 'EXPENSE', month: { lte: budgetMonthStart } },
+      orderBy: { month: 'desc' },
+    });
+    return newest ? (pickEffectiveBudgets([newest], budgetMonth)[0] ?? null) : null;
+  };
+  const categoryBudget = await findBudget(categoryName);
+  const generalBudget = categoryName === GENERAL_BUDGET_CATEGORY ? null : await findBudget(GENERAL_BUDGET_CATEGORY);
+  const budgets = [categoryBudget, generalBudget].filter((b): b is NonNullable<typeof b> => b !== null) as BudgetRow[];
+  if (budgets.length === 0) return [];
+
+  const periodWhere = monthOrRangeWhere({ month: budgetMonth });
+
+  // What other people owe on the expenses of the month: only loaded when a budget is measured by the own share
+  const theirShares = budgets.some((b) => measureOf(b) === 'OWN_SHARE')
+    ? [...(await loadTheirShares(prisma, householdId, periodWhere as Prisma.TransactionWhereInput)).values()]
+    : [];
+
+  // The ceiling of the budget month (P27 L6), from the one function every reader uses
+  const incomeBases = await loadIncomeBasesFor(prisma, householdId, budgets);
+
+  const measured: MeasuredBudget[] = [];
+  for (const budget of budgets) {
+    const limitCents = effectiveLimitCents(budget, incomeBases, budgetMonth);
+    if (limitCents === null || limitCents <= 0) {
+      continue; // Invalid limit, or a percentage with no income base in force: nothing to compare with
+    }
+    // The spending of the budget in its month: the same definition the budget summary shows (see budget-spending.ts)
+    const transactions = await prisma.transaction.findMany({
+      where: budgetSpendingWhere({ householdId, categoryName: budget.categoryName, type: 'EXPENSE' }, periodWhere),
+      select: { amount: true, isRefund: true },
+    });
+    const fullSpending = sumSpending(transactions);
+    // What the limit is compared with: the own share for a budget measured separately, the full spending otherwise
+    const spending = measuredAmount(budget, fullSpending, ownSpentOf(budget, fullSpending, theirShares));
+    measured.push({ budget, limit: limitCents / 100, spending, fullSpending, measure: measureOf(budget) });
+  }
+  return measured;
 }
 
 /**
@@ -52,32 +120,10 @@ export async function checkBudgetThresholds(
 
   // The budget month is the planning month: the reference month when set, else the month of the date.
   const budgetMonth = competenceMonth ?? monthOfDate(transactionDate);
-  // A budget month is stored as the first day, a UTC-midnight date like every @db.Date value
-  const budgetMonthStart = new Date(Date.UTC(Number(budgetMonth.slice(0, 4)), Number(budgetMonth.slice(5, 7)) - 1, 1));
-
-  // The budget in force in the month (it repeats from its own month on): the newest one not after the month, unless it
-  // ended before it. Same rule as the summary (see budget-effective.ts).
-  const findBudget = async (name: string) => {
-    const newest = await prisma.budget.findFirst({
-      where: { householdId, categoryName: name, type: 'EXPENSE', month: { lte: budgetMonthStart } },
-      orderBy: { month: 'desc' },
-    });
-    return newest ? (pickEffectiveBudgets([newest], budgetMonth)[0] ?? null) : null;
-  };
-  const categoryBudget = await findBudget(categoryName);
-  const generalBudget = categoryName === GENERAL_BUDGET_CATEGORY ? null : await findBudget(GENERAL_BUDGET_CATEGORY);
-  const budgets = [categoryBudget, generalBudget].filter((b): b is NonNullable<typeof b> => b !== null) as BudgetRow[];
-
-  if (budgets.length === 0) {
+  const measured = await measureTouchedBudgets(householdId, categoryName, budgetMonth);
+  if (measured.length === 0) {
     return; // No budget touched by this expense
   }
-
-  const periodWhere = monthOrRangeWhere({ month: budgetMonth });
-
-  // What other people owe on the expenses of the month: only loaded when a budget is measured by the own share
-  const theirShares = budgets.some((b) => measureOf(b) === 'OWN_SHARE')
-    ? [...(await loadTheirShares(prisma, householdId, periodWhere as Prisma.TransactionWhereInput)).values()]
-    : [];
 
   // Get household members to notify (all members should receive budget alerts)
   const members = await prisma.householdMember.findMany({
@@ -92,8 +138,7 @@ export async function checkBudgetThresholds(
   // monthOfDate, which reads a date from a @db.Date column (UTC midnight) as its own day: a local getter read the
   // day before when the transaction is the first of a month.
   const dateMonth = monthOfDate(transactionDate);
-  const notificationsStart = new Date(Number(dateMonth.slice(0, 4)), Number(dateMonth.slice(5, 7)) - 1, 1);
-  const notificationsEnd = new Date(Number(dateMonth.slice(0, 4)), Number(dateMonth.slice(5, 7)), 0, 23, 59, 59, 999);
+  const { start: notificationsStart, end: notificationsEnd } = notificationMonthBounds(dateMonth);
   const existingNotifications = await prisma.notification.findMany({
     where: {
       type: NotificationType.BUDGET_ALERT,
@@ -108,31 +153,14 @@ export async function checkBudgetThresholds(
   });
 
   const notifications = [];
-  // The ceiling of the budget month (P27 L6), from the one function every reader uses
-  const incomeBases = await loadIncomeBasesFor(prisma, householdId, budgets);
 
-  for (const budget of budgets) {
-    const limitCents = effectiveLimitCents(budget, incomeBases, budgetMonth);
-    if (limitCents === null || limitCents <= 0) {
-      continue; // Invalid limit, or a percentage with no income base in force: nothing to compare with
-    }
-    const limit = limitCents / 100;
-
-    // The spending of the budget in its month: the same definition the budget summary shows (see budget-spending.ts)
-    const transactions = await prisma.transaction.findMany({
-      where: budgetSpendingWhere({ householdId, categoryName: budget.categoryName, type: 'EXPENSE' }, periodWhere),
-      select: { amount: true, isRefund: true },
-    });
-    const fullSpending = sumSpending(transactions);
-    const measure = measureOf(budget);
-    // What the limit is compared with: the own share for a budget measured separately, the full spending otherwise
-    const spending = measuredAmount(budget, fullSpending, ownSpentOf(budget, fullSpending, theirShares));
-
+  for (const { budget, limit, spending, fullSpending, measure } of measured) {
     // Alerts already sent for this specific budget this month: each kind (75%, reached, exceeded) goes out once
     const sentAlerts = existingNotifications
       .filter((n) => {
         const metadata = n.metadata as any;
-        return metadata && typeof metadata === 'object' && metadata.budgetId === budget.id;
+        // An alert resolved because the spending went back down no longer counts as sent: crossing the line again sends it
+        return metadata && typeof metadata === 'object' && metadata.budgetId === budget.id && metadata.resolved !== true;
       })
       .map((n) => ({ status: (n.metadata as any)?.status, percentage: (n.metadata as any)?.percentage }));
 
@@ -189,4 +217,75 @@ export async function checkBudgetThresholds(
   }
 
   return notifications;
+}
+
+/**
+ * Brings the budget alerts of a category and month in line with the spending as it is now. Called after a purchase is
+ * deleted, edited or moved to another category (with the category, date and reference month it had BEFORE the change,
+ * and again with the ones it has after): an alert whose level the budget no longer reaches is archived as resolved, an
+ * alert still at its level is rewritten when the amounts changed. A rise to a higher level is not handled here: the
+ * threshold check (checkBudgetThresholds) sends it.
+ */
+export async function refreshBudgetAlerts(householdId: string, categoryName: string, transactionDate: Date, competenceMonth?: string | null) {
+  const budgetMonth = competenceMonth ?? monthOfDate(transactionDate);
+  const measured = await measureTouchedBudgets(householdId, categoryName, budgetMonth);
+  if (measured.length === 0) return;
+
+  const members = await prisma.householdMember.findMany({
+    where: { householdId },
+    include: { user: { select: { id: true, locale: true } } },
+  });
+  const localeOf = new Map(members.flatMap((m) => (m.user ? [[m.user.id, resolveLocale(m.user.locale)] as const] : [])));
+  const dateMonth = monthOfDate(transactionDate);
+  const { start: monthStart, end: monthEnd } = notificationMonthBounds(dateMonth);
+  const existing = await prisma.notification.findMany({
+    where: {
+      type: NotificationType.BUDGET_ALERT,
+      userId: { in: members.map((m) => m.userId) },
+      status: { not: 'ARCHIVED' },
+      createdAt: { gte: monthStart, lte: monthEnd },
+    },
+  });
+
+  for (const { budget, limit, spending, fullSpending, measure } of measured) {
+    const level = budgetAlertLevel(spending, limit);
+    const percentage = Math.round((spending / limit) * 10000) / 100;
+    for (const notification of existing) {
+      const metadata = (notification.metadata ?? {}) as Record<string, unknown>;
+      if (metadata.budgetId !== budget.id || metadata.resolved === true || notification.status === 'ARCHIVED') continue;
+      const kindLevel = alertKindLevel(metadata.status);
+      if (kindLevel === 0) continue;
+      try {
+        if (level < kindLevel) {
+          await prisma.notification.update({
+            where: { id: notification.id },
+            data: { status: 'ARCHIVED', archivedAt: new Date(), metadata: { ...metadata, resolved: true, spending, fullSpending, percentage } as Prisma.InputJsonValue },
+          });
+          continue;
+        }
+        if (level > kindLevel) continue;
+        const locale = localeOf.get(notification.userId) ?? resolveLocale(null);
+        const name = await categoryDisplayNameOf(budget.categoryName, locale);
+        const copy = budgetAlertCopy(metadata.status as 'warning' | 'reached' | 'exceeded', { name, spending, limit, ownShare: measure === 'OWN_SHARE' }, locale);
+        if (copy.message === notification.message && copy.title === notification.title) continue;
+        await prisma.notification.update({
+          where: { id: notification.id },
+          data: {
+            title: copy.title,
+            message: copy.message,
+            metadata: {
+              ...metadata,
+              percentage,
+              spending,
+              fullSpending,
+              limit,
+              ...(metadata.status === 'exceeded' ? { overBudget: spending - limit } : {}),
+            } as Prisma.InputJsonValue,
+          },
+        });
+      } catch (error) {
+        console.error(`[refreshBudgetAlerts] Error updating notification ${notification.id}:`, error);
+      }
+    }
+  }
 }
