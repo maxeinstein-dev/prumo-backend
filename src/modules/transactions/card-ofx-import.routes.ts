@@ -72,6 +72,7 @@ export const cardOfxConfirmBodySchema = z.object({
   // A group id is kind|sorted refs|target and a proposal covers at most MAX_GROUP_REFS lines.
   selectedGroups: z.array(z.string().min(1).max(MAX_GROUP_ID_LENGTH)).max(MAX_CARD_OFX_LINES),
   /** Possible pairs (reason 'value-differs') kept apart: the line is created as a new purchase. */
+  monthSource: z.enum(['statement', 'override']).optional(),
   periodEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   createInstead: z.array(z.string().min(1).max(MAX_GROUP_ID_LENGTH)).max(MAX_CARD_OFX_LINES).optional(),
   categoryMap: z

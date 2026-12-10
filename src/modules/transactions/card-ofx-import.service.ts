@@ -649,13 +649,22 @@ async function loadCardContext(
     }
   }
 
-  const taggedPayments: RecordedPayment[] = (
-    await prisma.transaction.findMany({
-      where: { householdId, ...invoicePaymentWhere(card.id, previous) },
+  // The payment is looked up under Cartões' key of the invoice AND under the one the MaxFin import and the earlier OFX imports used (the
+  // sheet's due month, minus one): for a card due before its closing day they differ, and a payment recorded under the old key is
+  // already recorded, not missing.
+  const paymentKeys = [previous];
+  const legacyPrevious = addMonths(month, -1);
+  if (monthKey(legacyPrevious) !== monthKey(previous)) paymentKeys.push(legacyPrevious);
+  const taggedById = new Map<string, RecordedPayment>();
+  for (const paymentKey of paymentKeys) {
+    const found = await prisma.transaction.findMany({
+      where: { householdId, ...invoicePaymentWhere(card.id, paymentKey) },
       select: { id: true, amount: true, date: true, accountId: true, description: true },
       orderBy: [{ date: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
-    })
-  ).map((p) => ({ id: p.id, amount: p.amount.toNumber(), date: p.date, accountId: p.accountId, description: p.description }));
+    });
+    for (const p of found) taggedById.set(p.id, { id: p.id, amount: p.amount.toNumber(), date: p.date, accountId: p.accountId, description: p.description });
+  }
+  const taggedPayments: RecordedPayment[] = [...taggedById.values()].sort((a, b) => b.date.getTime() - a.date.getTime());
   // A payment tagged to the invoice but recorded on the card itself (a refund the bank netted out, say) is not money that
   // left a bank account: the bank's "Pagamento recebido" never includes it, so it is neither compared with that line nor
   // undone by an adjust, nor counted as "another account".
@@ -1108,7 +1117,8 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
     );
   }
 
-  const context = await loadCardContext(account, month, statement.lines, period, statement.balance === null ? null : -statement.balance, period.end);
+  // A month chosen by hand sets the window and the previous invoice by that month; only a month derived from the file follows its closing date.
+  const context = await loadCardContext(account, month, statement.lines, period, statement.balance === null ? null : -statement.balance, monthSource === 'statement' ? period.end : undefined);
   const result = reconcileCardOfx(context.input);
   const lineByRef = new Map(statement.lines.map((l) => [l.ref, l]));
 
@@ -1279,7 +1289,7 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
 
   // The closing compares with the invoice as Cartões counts it (the card's closing window), not with the statement's own
   // DTSTART..DTEND: a line the bank dated on the closing day (or any day the window leaves out) is named apart.
-  const invoiceWindow = statementInvoiceWindow(period.end, account);
+  const invoiceWindow = context.input.window ?? null;
   const closingPeriod = invoiceWindow ?? period;
   const closingEndInclusive = invoiceWindow ? false : statement.lines.some((l) => l.kind !== 'payment' && l.date === period.end);
   const storedInPeriod = storedRows(
@@ -1293,6 +1303,30 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
       select: CARD_ROW_SELECT,
     }),
   );
+  // An installment an earlier import recorded on the bank's day (before the invoice window, the old rule): the line is reconciled with a
+  // row that sits in a past invoice, so the difference of this closing comes from it. Named, so it is not a mystery.
+  const oldInstallments = statement.lines
+    .map((l, i) => ({ line: l, id: result.lines[i]?.status === 'reconciled' ? result.lines[i]!.transactionId : null }))
+    .filter((x): x is { line: CardOfxStatementLine; id: string } => x.id !== null && x.line.kind === 'purchase' && x.line.installment !== null);
+  if (oldInstallments.length > 0 && invoiceWindow) {
+    const rows = await prisma.transaction.findMany({
+      where: { householdId: account.householdId, accountId: account.id, id: { in: oldInstallments.map((x) => x.id) } },
+      select: { id: true, date: true },
+    });
+    const dayById = new Map(rows.map((r) => [r.id, storedDateString(r.date)]));
+    const stale = oldInstallments.filter((x) => {
+      const day = dayById.get(x.id);
+      return day !== undefined && day < invoiceWindow.start;
+    });
+    if (stale.length > 0) {
+      warnings.push(
+        stale
+          .slice(0, 5)
+          .map((x) => `a parcela ${x.line.installment!.number}/${x.line.installment!.total} (${x.line.merchant}) foi gravada em ${formatDay(dayById.get(x.id)!)} por uma importação anterior, numa fatura passada`)
+          .join('; ') + '; por isso ela não entra no total desta fatura. Mude a data do lançamento para dentro da fatura se quiser que conte aqui.',
+      );
+    }
+  }
   const closing = computeClosing({
     period: closingPeriod,
     endInclusive: closingEndInclusive,
@@ -2051,6 +2085,37 @@ async function assignToPerson(
   }
 }
 
+/**
+ * The statement's closing date the confirm builds the invoice window from, the one the preview used. A month chosen by hand (monthSource
+ * 'override') has none: the window follows the month. A `periodEnd` must lead to the `monthKey` by the preview's own rule (400 otherwise).
+ * An old client sends neither: the date is derived from the card's closing day when it has one; a card whose closing day is only
+ * derived from a due day that comes before it cannot be guaranteed to match the preview, so the confirm asks for `periodEnd` (400).
+ */
+export function confirmClosingDate(
+  request: Pick<CardOfxConfirmRequest, 'periodEnd' | 'monthSource'>,
+  month: MaxFinMonth,
+  card: Pick<ResolvedCardAccount, 'dueDay' | 'closingDay'>,
+): string | undefined {
+  if (request.monthSource === 'override') return undefined;
+  if (request.periodEnd) {
+    const derived = invoiceMonthFromStatement(request.periodEnd, card).month;
+    if (derived.year !== month.year || derived.month !== month.month) {
+      throw new BadRequestError(`periodEnd ${request.periodEnd} does not lead to the invoice month ${monthKey(month)} (the preview's rule gives ${monthKey(derived)}).`);
+    }
+    return request.periodEnd;
+  }
+  if (card.closingDay) {
+    const closingMonth = card.dueDay != null && card.dueDay > card.closingDay ? month : addMonths(month, -1);
+    const lastDay = new Date(Date.UTC(closingMonth.year, closingMonth.month, 0)).getUTCDate();
+    return `${String(closingMonth.year).padStart(4, '0')}-${String(closingMonth.month).padStart(2, '0')}-${String(Math.min(card.closingDay, lastDay)).padStart(2, '0')}`;
+  }
+  const effective = effectiveClosingDay(card);
+  if (effective && card.dueDay != null && card.dueDay <= effective) {
+    throw new BadRequestError('periodEnd is required for a card due before its closing day: send the preview\'s period.end.');
+  }
+  return undefined;
+}
+
 export interface ConfirmCardOfxParams {
   request: CardOfxConfirmRequest;
   /** Resolved (and authorized) by the route. */
@@ -2069,7 +2134,7 @@ export async function confirmCardOfxImport(params: ConfirmCardOfxParams): Promis
   const selected = new Set(parseSelectedGroups(request.selectedGroups, new Set(lineByRef.keys())));
 
   // Recompute on what is stored now; apply only the selected groups that still exist.
-  const context = await loadCardContext(account, month, lines, undefined, request.ledgerBalance ?? null, request.periodEnd);
+  const context = await loadCardContext(account, month, lines, undefined, request.ledgerBalance ?? null, confirmClosingDate(request, month, account));
   const invoiceMonth = context.previousKey;
   const result = reconcileCardOfx(context.input);
   const ticked = result.proposals.filter((p) => selected.has(p.group));

@@ -237,6 +237,8 @@ export interface CardOfxConfirmRequest {
    * one the preview used; without it the window comes from the invoice month (right for a card due after its closing day).
    */
   periodEnd?: string;
+  /** The preview's `monthSource`, echoed: with 'override' (a month chosen by hand) the window and the previous invoice follow the month, not the file's closing date. */
+  monthSource?: 'statement' | 'override';
   /** For the create proposals. */
   categoryMap: MaxFinCategoryMapInput[];
   /**

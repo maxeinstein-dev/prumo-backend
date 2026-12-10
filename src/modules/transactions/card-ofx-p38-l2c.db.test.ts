@@ -169,4 +169,36 @@ describe.skipIf(!adminUrl)('card OFX (L2 second review) on a real database', () 
     expect(cents((await prisma.transaction.findUniqueOrThrow({ where: { id: row.id } })).amount)).toBe(42000);
     void bankId;
   });
+
+  it('a payment recorded with the old key (the sheet\'s due month, as the MaxFin import writes it) is found: the preview does not propose creating another', async () => {
+    const card = (await prisma.account.create({
+      data: { householdId, name: 'Cartao vence dia 3', type: 'CREDIT', closingDay: null, dueDay: 3, creditLimit: 5000, totalLimit: 5000, availableLimit: 5000 },
+    }));
+    const resolved = { id: card.id, name: card.name, type: 'CREDIT' as never, householdId, dueDay: 3, closingDay: null };
+    // Statement closing 26/09, due 03/10: the invoice of the sheet month 2026-10; its "Pagamento recebido" pays the one before.
+    // MaxFin tags that payment with the SHEET month (due month): September. Cartões' own key for it is August.
+    const { invoicePaymentWrite } = await import('./invoice-payment-link.js');
+    await prisma.transaction.create({
+      data: {
+        householdId, accountId: bankId, type: 'EXPENSE', amount: 500, date: new Date('2026-09-01T00:00:00Z'), description: 'Pagamento de fatura - 09/2026 (importação)', paid: true,
+        ...invoicePaymentWrite(card.id, '2026-09'),
+      } as never,
+    });
+    const buffer = ofx(
+      [{ fitid: 'lp', date: '20260901', amount: '500.00', memo: 'Pagamento recebido' }, { fitid: 'lq', date: '20260910', amount: '-40.00', memo: 'Livraria Nova' }],
+      '20260826', '20260926',
+    );
+
+    const preview = await ofxService.buildCardOfxPreview({ account: resolved, buffer });
+
+    expect(preview.payment).toMatchObject({ proposal: 'ok', amount: 500 });
+    expect(preview.payment!.recorded).not.toBeNull();
+    expect(preview.payment!.defaultApply).toBe(false);
+    const result = await ofxService.confirmCardOfxImport({
+      request: requestFor(preview, { selectedGroups: [], payment: { apply: true, sourceAccountId: bankId }, periodEnd: preview.period.end }) as never,
+      account: resolved as never,
+    });
+    expect(result.payment).toBeNull();
+    expect(await prisma.transaction.count({ where: { householdId, description: { startsWith: 'Pagamento de fatura' } } })).toBe(1);
+  });
 });

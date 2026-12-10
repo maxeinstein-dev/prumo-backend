@@ -167,3 +167,77 @@ describe('card OFX import (L2 second review): the row lock of the amount update'
     expect(store.transactions.find((t) => t.id === row.id)!.amount).toBe(420);
   });
 });
+
+describe('card OFX import (L2 third review): month override, periodEnd coherence, clients without periodEnd', () => {
+  const stmt = (card: ResolvedCardAccount, over?: { year: number; month: number }) =>
+    buildCardOfxPreview({
+      account: card,
+      buffer: ofx([{ fitid: 'p', date: '20260901', amount: '500.00', memo: 'Pagamento recebido' }, { fitid: 'a', date: '20260910', amount: '-40.00', memo: 'Livraria Nova' }], '20260829', '20260928'),
+      ...(over ? { options: { monthOverride: over } } : {}),
+    });
+
+  it('a month chosen by hand moves the window and the previous invoice to that month, not to the file\'s closing', async () => {
+    const card = cardWith(28, 5);
+    seedTransaction({ householdId: HH, accountId: CARD, type: 'EXPENSE', amount: 300, date: '2026-10-05', description: 'Compra de outubro' });
+
+    const preview = await stmt(card, { year: 2026, month: 11 });
+
+    expect(preview.monthSource).toBe('override');
+    expect(preview.payment).toMatchObject({ invoiceMonthKey: '2026-10', invoiceAmount: 300 });
+    expect(preview.closing).toMatchObject({ periodStart: '2026-10-28', periodEnd: '2026-11-28' });
+  });
+
+  it('confirm with an override and no periodEnd pays the same invoice as the preview showed', async () => {
+    const card = cardWith(28, 5);
+    seedTransaction({ householdId: HH, accountId: CARD, type: 'EXPENSE', amount: 300, date: '2026-10-05', description: 'Compra de outubro' });
+    const preview = await stmt(card, { year: 2026, month: 11 });
+
+    await confirmCardOfxImport({ request: confirmRequest(preview, { periodEnd: undefined, monthSource: 'override', payment: { apply: true, sourceAccountId: BANK } }), account: card });
+
+    expect(fakeServices.payCreditCardInvoice).toHaveBeenCalledWith(expect.objectContaining({ month: '2026-10' }));
+  });
+
+  it('refuses a periodEnd that does not lead to the monthKey by the preview\'s own rule (400, nothing written)', async () => {
+    const card = cardWith(2, 9);
+    const preview = await buildCardOfxPreview({ account: card, buffer: ofx([{ fitid: 'a', date: '20260910', amount: '-40.00', memo: 'Livraria Nova' }], '20260902', '20261002') });
+    const before = store.transactions.length;
+
+    await expect(confirmCardOfxImport({ request: confirmRequest(preview, { periodEnd: '2026-12-02' }), account: card })).rejects.toMatchObject({ statusCode: 400 });
+    expect(store.transactions).toHaveLength(before);
+  });
+
+  it('an old client (no periodEnd, no monthSource): a card with a closing day gets the preview\'s window; one whose closing is only derived from a due day before it is refused', async () => {
+    const card = cardWith(28, 5);
+    seedTransaction({ householdId: HH, accountId: CARD, type: 'EXPENSE', amount: 729.9, date: '2026-08-10', description: 'Compra antiga' });
+    const preview = await stmt(card);
+    await confirmCardOfxImport({ request: confirmRequest(preview, { periodEnd: undefined, payment: { apply: true, sourceAccountId: BANK } }), account: card });
+    expect(fakeServices.payCreditCardInvoice).toHaveBeenCalledWith(expect.objectContaining({ month: '2026-08' }));
+
+    resetStore();
+    const derived = cardWith(null, 3);
+    const p2 = await buildCardOfxPreview({ account: derived, buffer: ofx([{ fitid: 'a', date: '20260910', amount: '-40.00', memo: 'Livraria Nova' }], '20260826', '20260926') });
+    await expect(confirmCardOfxImport({ request: confirmRequest(p2, { periodEnd: undefined }), account: derived })).rejects.toMatchObject({ statusCode: 400 });
+  });
+});
+
+describe('card OFX import (L2 third review): an installment recorded by an earlier import in a past invoice', () => {
+  it('names the series: "a parcela 3/10 foi gravada em 15/08/2026 por uma importação anterior"', async () => {
+    const card = cardWith(2, 9);
+    const buffer = ofx([{ fitid: 'ca', date: '20260815', amount: '-100.00', memo: 'Curso Alfa - Parcela 3/10' }], '20261002', '20261102');
+    const first = await buildCardOfxPreview({ account: card, buffer });
+    const ref = first.lines[0]!.ref;
+    // What the old rule left behind: the row on the bank's day (15/08), tied to the line by its ref.
+    seedTransaction({
+      householdId: HH, accountId: CARD, type: 'EXPENSE', amount: 100, date: '2026-08-15', description: 'Curso Alfa - Parcela 3/10', sourceRef: ref,
+      installmentId: 'ofx:ca', installmentNumber: 3, totalInstallments: 10,
+    });
+
+    const again = await buildCardOfxPreview({ account: card, buffer });
+
+    const text = again.warnings.join(' ');
+    expect(text).toMatch(/parcela 3\/10/);
+    expect(text).toContain('15/08/2026');
+    expect(text).toMatch(/importação anterior/);
+  });
+});
+
