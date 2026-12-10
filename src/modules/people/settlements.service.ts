@@ -18,9 +18,37 @@ interface SettlementRow {
   date: Date;
   transactionId: string | null;
   note: string | null;
+  createdAt: Date;
 }
 
-function toDto(row: SettlementRow): SettlementDto {
+/** What the entry of a settlement is read with, for `originOf`. */
+const ORIGIN_SELECT = {
+  id: true,
+  createdAt: true,
+  sourceRef: true,
+  _count: { select: { externalRefs: true, capturedNotifications: true, capturePayments: true } },
+} as const;
+
+/** An entry created by the settlement is written within moments of it; one that was linked later is older than that. */
+const CREATED_TOGETHER_MS = 10_000;
+
+/**
+ * Where the entry of a settlement came from, from what the database already keeps: a source reference (import, Open
+ * Finance), external refs, a Pix capture, or an entry older than the settlement all say 'bank'. What has none of that is
+ * the entry the settlement created itself. Whatever cannot be told apart safely is 'bank' (the screen then does not
+ * offer to delete it by default).
+ */
+export function originOf(
+  settlement: { createdAt: Date },
+  entry: { createdAt: Date; sourceRef: string | null; _count: { externalRefs: number; capturedNotifications: number; capturePayments: number } } | null,
+): 'settlement' | 'bank' | null {
+  if (!entry) return null;
+  const traces = entry._count.externalRefs + entry._count.capturedNotifications + entry._count.capturePayments;
+  if (entry.sourceRef || traces > 0) return 'bank';
+  return Math.abs(settlement.createdAt.getTime() - entry.createdAt.getTime()) <= CREATED_TOGETHER_MS ? 'settlement' : 'bank';
+}
+
+function toDto(row: SettlementRow, transactionOrigin: SettlementDto['transactionOrigin']): SettlementDto {
   return {
     id: row.id,
     personId: row.personId,
@@ -28,6 +56,7 @@ function toDto(row: SettlementRow): SettlementDto {
     amount: fromCents(storedToCents(row.amount)),
     date: storedDateString(row.date),
     transactionId: row.transactionId,
+    transactionOrigin,
     note: row.note,
   };
 }
@@ -49,7 +78,12 @@ export async function listSettlements(householdId: string, personId: string): Pr
     where: { householdId, personId },
     orderBy: [{ date: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
   });
-  return rows.map(toDto);
+  const entries = await prisma.transaction.findMany({
+    where: { householdId, id: { in: rows.flatMap((r) => (r.transactionId ? [r.transactionId] : [])) } },
+    select: ORIGIN_SELECT,
+  });
+  const byId = new Map(entries.map((e) => [e.id, e]));
+  return rows.map((row) => toDto(row, originOf(row, (row.transactionId && byId.get(row.transactionId)) || null)));
 }
 
 /** Category of the transaction a settlement creates: the one asked for if it fits the type, else the generic one. */
@@ -133,8 +167,9 @@ export async function createSettlement(
     createdTransactionId = created.id;
   }
 
+  let row;
   try {
-    const row = await conflictOnUnique(linkedMessage, 'The person was removed meanwhile; try again', () =>
+    row = await conflictOnUnique(linkedMessage, 'The person was removed meanwhile; try again', () =>
       prisma.settlement.create({
         data: {
           householdId,
@@ -147,7 +182,6 @@ export async function createSettlement(
         },
       }),
     );
-    return toDto(row);
   } catch (error) {
     if (createdTransactionId) {
       // The settlement was not saved: do not leave a stray transaction (and its effect on the account) behind.
@@ -159,6 +193,8 @@ export async function createSettlement(
     }
     throw error;
   }
+  const entry = row.transactionId ? await prisma.transaction.findFirst({ where: { id: row.transactionId, householdId }, select: ORIGIN_SELECT }) : null;
+  return toDto(row, originOf(row, entry));
 }
 
 export interface DeleteSettlementOptions {
