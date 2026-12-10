@@ -7,6 +7,7 @@ import { NotFoundError } from '../../shared/errors/app-error.js';
 import {
   createPersonSchema,
   createSettlementSchema,
+  deleteSettlementQuerySchema,
   householdHintQuerySchema,
   householdQuerySchema,
   idParamSchema,
@@ -193,11 +194,11 @@ export async function transactionSharesRoutes(app: FastifyInstance) {
 export async function settlementRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authMiddleware());
 
-  app.delete('/:id', { schema: docs('Delete a settlement; the transaction it is linked to is kept (EDITOR+)') }, async (request, reply) => {
+  app.delete('/:id', { schema: docs('Delete a settlement (204); the transaction it is linked to is kept, unless ?deleteTransaction=true deletes it too, in the same database transaction (EDITOR+)') }, async (request, reply) => {
     const { id } = idParamSchema.parse(request.params);
-    const { householdId: hint } = householdHintQuerySchema.parse(request.query);
+    const { householdId: hint, deleteTransaction } = deleteSettlementQuerySchema.parse(request.query);
     const { householdId } = await resolveHousehold(request, hint, () => findSettlementHousehold(id), 'editor', 'Settlement');
-    await deleteSettlement(householdId, id);
+    await deleteSettlement(householdId, id, { deleteTransaction: deleteTransaction === true });
     return reply.status(204).send();
   });
 }

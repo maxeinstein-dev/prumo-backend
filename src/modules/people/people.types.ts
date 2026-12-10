@@ -81,6 +81,11 @@ export interface SettlementDto {
   amount: number;
   date: string;
   transactionId: string | null;
+  /**
+   * Where the entry came from (P37 L2): 'settlement' = created by the settlement itself (typed on the person screen);
+   * 'bank' = it came from outside (import, Pix capture, Open Finance) or already existed and was linked later; null = no entry.
+   */
+  transactionOrigin: 'settlement' | 'bank' | null;
   note: string | null;
 }
 

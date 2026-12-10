@@ -33,7 +33,7 @@ vi.mock('../transactions/transactions.service.js', () => ({
   getTransaction: vi.fn(),
   updateTransaction: vi.fn(),
 }));
-vi.mock('../people/shares.service.js', () => ({ assertUpdateKeepsShares: vi.fn(async () => undefined) }));
+vi.mock('../people/shares.service.js', () => ({ assertUpdateKeepsShares: vi.fn(async () => undefined), recalculateSharesOnAmountEdit: vi.fn(async () => ({})) }));
 
 // Invented data only.
 const HH = 'hh-1';

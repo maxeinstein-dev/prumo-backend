@@ -393,7 +393,7 @@ describe('settlements', () => {
     const { bia } = await setup();
     const settlement = await createSettlement(HH, bia.id, { ...base, direction: 'RECEIVED', note: 'pix' });
 
-    expect(settlement).toEqual({ id: expect.any(String), personId: bia.id, direction: 'RECEIVED', amount: 80, date: '2026-10-05', transactionId: null, note: 'pix' });
+    expect(settlement).toEqual({ id: expect.any(String), personId: bia.id, direction: 'RECEIVED', amount: 80, date: '2026-10-05', transactionId: null, transactionOrigin: null, note: 'pix' });
     expect(fakeServices.createTransaction).not.toHaveBeenCalled();
     expect(rowsOf('transaction')).toHaveLength(0);
   });

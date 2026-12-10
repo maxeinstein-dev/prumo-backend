@@ -144,7 +144,7 @@ export async function putTransactionShares(
               entries: current.parts.map((p) => ({ personId: p.personId, percent: (p.amountCents / current.facts.amountCents) * 100, note: p.note ?? undefined })),
             }
           : { ...input, nextInstallments: undefined };
-      for (const next of later) await replaceSharesOf(tx, householdId, next.id, carried, userId);
+      for (const next of later) await replaceSharesOf(tx, householdId, next.id, carried, userId, input.strategy);
       return { transaction: current.facts, installmentsUpdated: later.length };
     }),
   );
@@ -163,6 +163,8 @@ async function replaceSharesOf(
   transactionId: string,
   input: PutSharesInput,
   userId?: string,
+  /** What to remember as the way the split was typed (default: the strategy of `input`). */
+  typedAs: PutSharesInput['strategy'] = input.strategy,
 ): Promise<{ facts: TransactionFacts; parts: SplitResult['parts'] }> {
   const locked = await tx.$queryRaw<Array<{ amount: { toString(): string }; type: string }>>`SELECT amount, type::text AS type FROM transactions WHERE id = ${transactionId}::uuid FOR UPDATE`;
   const row = locked[0];
@@ -183,6 +185,7 @@ async function replaceSharesOf(
         direction: input.direction,
         amount: decimalFromCents(part.amountCents),
         source: 'manual',
+        strategy: typedAs,
         note: part.note,
       })),
     });
@@ -236,6 +239,7 @@ export async function writeNewTransactionSharesInTx(
       direction: 'THEY_OWE_ME' as const,
       amount: decimalFromCents(part.amountCents),
       source: 'manual',
+      strategy: split.strategy,
       note: part.note,
     })),
   });
@@ -259,7 +263,7 @@ function formatReais(cents: number): string {
 export async function assertUpdateKeepsShares(
   householdId: string,
   transactionId: string,
-  current: { type: string },
+  current: { type: string; amount?: { toString(): string } | number },
   change: { amount?: number; type?: string },
 ): Promise<void> {
   const amountChanges = change.amount !== undefined;
@@ -283,7 +287,7 @@ export async function assertUpdateKeepsShares(
 
   const shares = await prisma.transactionShare.findMany({
     where: { householdId, transactionId },
-    select: { direction: true, amount: true },
+    select: { direction: true, amount: true, strategy: true },
   });
   if (shares.length === 0) return;
 
@@ -293,7 +297,18 @@ export async function assertUpdateKeepsShares(
   if (amountChanges) {
     const newCents = Math.round(change.amount! * 100);
     for (const direction of ['THEY_OWE_ME', 'I_OWE_THEM'] as const) {
-      const sum = shares.filter((s) => s.direction === direction).reduce((total, s) => total + storedToCents(s.amount), 0);
+      const ofDirection = shares.filter((s) => s.direction === direction);
+      // Parts that follow the amount (P37 L2) are recalculated with it: they always fit a positive amount.
+      if (newCents > 0 && isProportional(ofDirection)) {
+        const oldCents = current.amount === undefined ? 0 : Math.abs(Math.round(Number(current.amount.toString()) * 100));
+        const scaled = oldCents > 0 ? scaleParts(ofDirection.map((s) => storedToCents(s.amount)), oldCents, newCents) : null;
+        if (scaled === null || scaled.fits) continue;
+        const who = direction === 'THEY_OWE_ME' ? 'people owe you' : 'you owe people';
+        throw new BadRequestError(
+          `The new amount (${formatReais(newCents)}) is too small for the parts of this split (${ofDirection.length} parts that ${who}, at least 0.01 each). Remove the shares first.`,
+        );
+      }
+      const sum = ofDirection.reduce((total, s) => total + storedToCents(s.amount), 0);
       if (sum > newCents) {
         const who = direction === 'THEY_OWE_ME' ? 'people owe you' : 'you owe people';
         throw new BadRequestError(
@@ -302,4 +317,85 @@ export async function assertUpdateKeepsShares(
       }
     }
   }
+}
+
+/** Ways of typing a split whose parts are a fraction of the purchase: they follow it when its amount is edited. */
+const PROPORTIONAL_STRATEGIES: ReadonlySet<string | null> = new Set(['percent', 'equal', 'shares']);
+
+/** Every share of the list follows the amount. An empty list is not "proportional": there is nothing to follow. */
+function isProportional(rows: Array<{ strategy: string | null }>): boolean {
+  return rows.length > 0 && rows.every((row) => PROPORTIONAL_STRATEGIES.has(row.strategy));
+}
+
+/**
+ * Each part follows the amount: rounded down to the cent, at least one cent. `fits` is false when the parts then add up
+ * to more than the new total (many tiny parts, total shrinking), which no split can honor.
+ */
+function scaleParts(parts: number[], oldCents: number, newCents: number): { cents: number[]; fits: boolean } {
+  const cents = parts.map((part) => Math.max(1, Number((BigInt(part) * BigInt(newCents)) / BigInt(oldCents))));
+  return { cents, fits: cents.reduce((sum, c) => sum + c, 0) <= newCents };
+}
+
+/** What an amount edit did to the shares of the transaction, for the answer of the update route. */
+export interface SharesAfterEdit {
+  /** The parts followed the new amount (half, percent, shares, equal): who owes what now, and what stays with me. */
+  sharesRecalculated?: { amount: number; myPart: number; shares: Array<{ personId: string; amount: number }> };
+  /**
+   * The split was typed as exact amounts (or is old and has no recorded way): the parts were left as they are and no
+   * longer match the total. The client asks the user what to do (adjust the split with PUT /transactions/:id/shares).
+   */
+  sharesOutOfSync?: { amount: number; theirTotal: number; myPart: number };
+}
+
+/**
+ * Inside the database transaction of an amount edit, after the row was written: the shares of a proportional split
+ * are recalculated for the new amount, each part keeping its fraction (rounded down to the cent; the cents left over
+ * stay with me, the owner of the purchase). Exact (or unknown) splits are not touched, and the answer says so.
+ * A person who already settled is not touched either: settlements are independent of the parts, so the balance of
+ * the person simply follows the new part (it may even turn negative: they paid more than they now owe).
+ */
+export async function recalculateSharesOnAmountEdit(
+  tx: Db,
+  householdId: string,
+  transactionId: string,
+  oldAmount: number,
+  newAmount: number,
+): Promise<SharesAfterEdit> {
+  const oldCents = Math.abs(Math.round(oldAmount * 100));
+  const newCents = Math.abs(Math.round(newAmount * 100));
+  if (oldCents === newCents || newCents < 1 || oldCents < 1) return {};
+  const rows = await tx.transactionShare.findMany({ where: { householdId, transactionId }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+  if (rows.length === 0) return {};
+
+  const plan = new Map<string, number>();
+  let fitsAll = true;
+  for (const direction of ['THEY_OWE_ME', 'I_OWE_THEM'] as const) {
+    const ofDirection = rows.filter((r) => r.direction === direction);
+    if (!isProportional(ofDirection)) continue;
+    const scaled = scaleParts(ofDirection.map((r) => storedToCents(r.amount)), oldCents, newCents);
+    if (!scaled.fits) fitsAll = false;
+    ofDirection.forEach((r, i) => plan.set(r.id, scaled.cents[i]!));
+  }
+  if (!fitsAll) plan.clear();
+
+  for (const row of rows) {
+    const cents = plan.get(row.id);
+    if (cents !== undefined) await tx.transactionShare.update({ where: { id: row.id }, data: { amount: decimalFromCents(cents) } });
+  }
+  const finalCents = (row: (typeof rows)[number]) => plan.get(row.id) ?? storedToCents(row.amount);
+  const theirs = rows.filter((r) => r.direction === 'THEY_OWE_ME');
+  const theirTotal = theirs.reduce((sum, r) => sum + finalCents(r), 0);
+  const myPart = fromCents(newCents - theirTotal);
+
+  const untouched = rows.some((r) => !plan.has(r.id));
+  const result: SharesAfterEdit = {};
+  if (plan.size > 0 && theirs.length > 0 && theirs.every((r) => plan.has(r.id))) {
+    result.sharesRecalculated = {
+      amount: fromCents(newCents),
+      myPart,
+      shares: theirs.map((r) => ({ personId: r.personId, amount: fromCents(finalCents(r)) })),
+    };
+  }
+  if (untouched) result.sharesOutOfSync = { amount: fromCents(newCents), theirTotal: fromCents(theirTotal), myPart };
+  return result;
 }

@@ -87,6 +87,11 @@ export const putSharesSchema = z.object({
 });
 export type PutSharesInput = z.infer<typeof putSharesSchema>;
 
+/** Query of DELETE /settlements/:id: `deleteTransaction=true` also deletes the entry linked to the settlement. */
+export const deleteSettlementQuerySchema = householdHintQuerySchema.extend({
+  deleteTransaction: queryBoolean,
+});
+
 export const createSettlementSchema = z
   .object({
     householdId: uuid,

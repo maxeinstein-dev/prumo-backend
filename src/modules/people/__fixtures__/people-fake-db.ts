@@ -112,6 +112,8 @@ function project(row: Row, select?: Record<string, boolean>): Record<string, unk
   if (typeof row.date === 'string') full.date = new Date(`${row.date}T00:00:00.000Z`);
   if (typeof row.createdAt === 'number') full.createdAt = new Date(1_700_000_000_000 + row.createdAt);
   if (typeof row.updatedAt === 'number') full.updatedAt = new Date(1_700_000_000_000 + row.updatedAt);
+  // `_count` of relations the fake does not keep: none (P37 L2 reads it to tell where an entry came from)
+  if (select && (select as Record<string, unknown>)._count) full._count = { externalRefs: 0, capturedNotifications: 0, capturePayments: 0 };
   if (!select) return full;
   return Object.fromEntries(Object.keys(select).filter((k) => select[k]).map((k) => [k, full[k]]));
 }

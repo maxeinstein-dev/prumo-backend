@@ -225,7 +225,16 @@ describe('routes keyed by an id alone', () => {
     const res = await call('DELETE', `/settlements/${SETTLEMENT}?householdId=${HH}`);
     expect(res.statusCode).toBe(204);
     expect(m.settlementHousehold).not.toHaveBeenCalled();
-    expect(m.deleteSettlement).toHaveBeenCalledWith(HH, SETTLEMENT);
+    expect(m.deleteSettlement).toHaveBeenCalledWith(HH, SETTLEMENT, { deleteTransaction: false });
+  });
+
+  it('P37 L2: ?deleteTransaction=true asks to delete the linked entry too; anything else keeps it', async () => {
+    m.deleteSettlement.mockResolvedValue(undefined);
+    expect((await call('DELETE', `/settlements/${SETTLEMENT}?householdId=${HH}&deleteTransaction=true`)).statusCode).toBe(204);
+    expect(m.deleteSettlement).toHaveBeenLastCalledWith(HH, SETTLEMENT, { deleteTransaction: true });
+    expect((await call('DELETE', `/settlements/${SETTLEMENT}?householdId=${HH}&deleteTransaction=false`)).statusCode).toBe(204);
+    expect(m.deleteSettlement).toHaveBeenLastCalledWith(HH, SETTLEMENT, { deleteTransaction: false });
+    expect((await call('DELETE', `/settlements/${SETTLEMENT}?householdId=${HH}&deleteTransaction=maybe`)).statusCode).toBe(400);
   });
 
   it('settlements and transaction shares resolve their household the same way', async () => {
@@ -239,7 +248,7 @@ describe('routes keyed by an id alone', () => {
     expect((await call('GET', `/transactions/${TX}/shares`)).statusCode).toBe(200);
     expect((await call('PUT', `/transactions/${TX}/shares`, putBody)).statusCode).toBe(200);
     expect((await call('POST', `/transactions/${TX}/shares/preview`, putBody)).statusCode).toBe(200);
-    expect(m.deleteSettlement).toHaveBeenCalledWith(HH, SETTLEMENT);
+    expect(m.deleteSettlement).toHaveBeenCalledWith(HH, SETTLEMENT, { deleteTransaction: false });
     expect(m.getShares).toHaveBeenCalledWith(HH, TX);
     expect(m.putShares).toHaveBeenCalledWith(HH, TX, putBody, ME);
     expect(m.previewShares).toHaveBeenCalledWith(HH, TX, putBody, ME);

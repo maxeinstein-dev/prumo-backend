@@ -756,6 +756,9 @@ model TransactionShare {
   amount        Decimal        @db.Decimal(12, 2)
   direction     ShareDirection
   source        String         @default("manual") @db.VarChar(10) // manual | import
+  // How the split was typed (P37 L2): percent | equal | shares follow the purchase when its amount is edited; exact
+  // does not. Null (old rows, imports) is treated as exact: nothing is recalculated behind the user's back.
+  strategy      String?        @db.VarChar(10)
   note          String?        @db.VarChar(500)
   createdAt     DateTime       @default(now()) @map("created_at")
   updatedAt     DateTime       @updatedAt @map("updated_at")
@@ -827,6 +830,9 @@ model Settlement {
   amount        Decimal             @db.Decimal(12, 2)
   date          DateTime            @db.Date
   transactionId String?             @unique @map("transaction_id") @db.Uuid
+  // The entry was created together with the settlement (typed on the person screen), not imported or linked later.
+  // Old settlements are false: treated as coming from the bank, the safe side (P37 L2)
+  createdTransaction Boolean        @default(false) @map("created_transaction")
   note          String?             @db.VarChar(500)
   createdAt     DateTime            @default(now()) @map("created_at")
 

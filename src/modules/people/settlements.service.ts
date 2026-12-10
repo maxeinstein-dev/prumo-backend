@@ -18,9 +18,32 @@ interface SettlementRow {
   date: Date;
   transactionId: string | null;
   note: string | null;
+  createdTransaction: boolean;
 }
 
-function toDto(row: SettlementRow): SettlementDto {
+/** What the entry of a settlement is read with, for `originOf`. */
+const ORIGIN_SELECT = {
+  id: true,
+  sourceRef: true,
+  _count: { select: { externalRefs: true, capturedNotifications: true, capturePayments: true } },
+} as const;
+
+/**
+ * Where the entry of a settlement came from. 'settlement' only when the settlement recorded that it created the entry
+ * (`createdTransaction`) and the entry has no trace from outside (a source reference, external refs, a Pix capture) since.
+ * Any other entry (imported, captured, or an existing one linked later, however recently) is 'bank': the screen then does
+ * not offer to delete it by default. Old settlements have no record and so are 'bank' too.
+ */
+export function originOf(
+  settlement: { createdTransaction: boolean },
+  entry: { sourceRef: string | null; _count: { externalRefs: number; capturedNotifications: number; capturePayments: number } } | null,
+): 'settlement' | 'bank' | null {
+  if (!entry) return null;
+  const traces = entry._count.externalRefs + entry._count.capturedNotifications + entry._count.capturePayments;
+  return settlement.createdTransaction && !entry.sourceRef && traces === 0 ? 'settlement' : 'bank';
+}
+
+function toDto(row: SettlementRow, transactionOrigin: SettlementDto['transactionOrigin']): SettlementDto {
   return {
     id: row.id,
     personId: row.personId,
@@ -28,6 +51,7 @@ function toDto(row: SettlementRow): SettlementDto {
     amount: fromCents(storedToCents(row.amount)),
     date: storedDateString(row.date),
     transactionId: row.transactionId,
+    transactionOrigin,
     note: row.note,
   };
 }
@@ -49,7 +73,12 @@ export async function listSettlements(householdId: string, personId: string): Pr
     where: { householdId, personId },
     orderBy: [{ date: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
   });
-  return rows.map(toDto);
+  const entries = await prisma.transaction.findMany({
+    where: { householdId, id: { in: rows.flatMap((r) => (r.transactionId ? [r.transactionId] : [])) } },
+    select: ORIGIN_SELECT,
+  });
+  const byId = new Map(entries.map((e) => [e.id, e]));
+  return rows.map((row) => toDto(row, originOf(row, (row.transactionId && byId.get(row.transactionId)) || null)));
 }
 
 /** Category of the transaction a settlement creates: the one asked for if it fits the type, else the generic one. */
@@ -133,8 +162,9 @@ export async function createSettlement(
     createdTransactionId = created.id;
   }
 
+  let row;
   try {
-    const row = await conflictOnUnique(linkedMessage, 'The person was removed meanwhile; try again', () =>
+    row = await conflictOnUnique(linkedMessage, 'The person was removed meanwhile; try again', () =>
       prisma.settlement.create({
         data: {
           householdId,
@@ -143,11 +173,11 @@ export async function createSettlement(
           amount: decimalFromCents(amountCents),
           date,
           transactionId,
+          createdTransaction: createdTransactionId !== null,
           note: input.note ? input.note : null,
         },
       }),
     );
-    return toDto(row);
   } catch (error) {
     if (createdTransactionId) {
       // The settlement was not saved: do not leave a stray transaction (and its effect on the account) behind.
@@ -159,11 +189,32 @@ export async function createSettlement(
     }
     throw error;
   }
+  const entry = row.transactionId ? await prisma.transaction.findFirst({ where: { id: row.transactionId, householdId }, select: ORIGIN_SELECT }) : null;
+  return toDto(row, originOf(row, entry));
 }
 
-/** Deletes the settlement; the transaction it was linked to (or created) stays. */
-export async function deleteSettlement(householdId: string, settlementId: string): Promise<void> {
-  const settlement = await prisma.settlement.findFirst({ where: { id: settlementId, householdId }, select: { id: true } });
+export interface DeleteSettlementOptions {
+  /**
+   * Also delete the entry the settlement is linked to (the one it created or the Pix it was linked to), in the same
+   * database transaction: the account balance and the person go back to how they were before the settlement. Without
+   * it the entry stays on the account (the old behavior). A Pix capture of that entry stays CONFIRMED with no entry:
+   * it does not come back as pending.
+   */
+  deleteTransaction?: boolean;
+}
+
+/** Deletes the settlement; the transaction it was linked to (or created) stays unless `deleteTransaction` is set. */
+export async function deleteSettlement(householdId: string, settlementId: string, options: DeleteSettlementOptions = {}): Promise<void> {
+  const settlement = await prisma.settlement.findFirst({ where: { id: settlementId, householdId }, select: { id: true, transactionId: true } });
   if (!settlement) throw new NotFoundError('Settlement');
-  await prisma.settlement.delete({ where: { id: settlementId } });
+  if (!options.deleteTransaction || !settlement.transactionId) {
+    await prisma.settlement.delete({ where: { id: settlementId } });
+    return;
+  }
+  const transactionId = settlement.transactionId;
+  await prisma.$transaction(async (tx) => {
+    await tx.settlement.delete({ where: { id: settlementId } });
+    // The entry reverts its balance on the account; it is of this household because the settlement is
+    await deleteTransaction(transactionId, householdId, { tx });
+  });
 }
