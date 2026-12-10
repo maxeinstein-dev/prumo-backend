@@ -116,7 +116,7 @@ describe('POST /transactions/import/preview', () => {
       rows: [],
       total: 0,
       duplicateCount: 0,
-      newCount: 0,
+      newCount: 0, repeatedInFileCount: 0, fileBalance: null,
       skipped: [{ line: 3, reason: 'invalid-date' }, { line: 4, reason: 'ambiguous-amount' }],
       skippedCount: 2,
     });
