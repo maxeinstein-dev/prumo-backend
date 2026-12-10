@@ -28,9 +28,9 @@ describe.skipIf(!adminUrl)('P36 L3: the net worth of past months ignores account
   const day = (s: string) => new Date(`${s}T00:00:00.000Z`);
 
   const newHousehold = async () => (await prisma.household.create({ data: { name: 'Test household' } })).id;
-  const account = (householdId: string, name: string, type: string, balance: number, createdAt: string) =>
+  const account = (householdId: string, name: string, type: string, balance: number, createdAt: string, extra: Record<string, unknown> = {}) =>
     prisma.account.create({
-      data: { householdId, name, type: type as never, balance, totalBalance: balance, availableBalance: balance, createdAt: day(createdAt) },
+      data: { householdId, name, type: type as never, balance, totalBalance: balance, availableBalance: balance, createdAt: new Date(createdAt.length === 10 ? `${createdAt}T00:00:00.000Z` : createdAt), ...extra } as never,
     });
   const byMonth = async (householdId: string) => {
     const nw = await loadNetWorth({ householdId, months: 4, today: day('2026-12-10') });
@@ -105,5 +105,43 @@ describe.skipIf(!adminUrl)('P36 L3: the net worth of past months ignores account
     expect(m['2026-10']!.investments).toBe(0);
     expect(m['2026-11']!.investments).toBe(0);
     expect(m['2026-12']!.investments).toBeGreaterThan(0);
+  });
+
+  it('a card with a debt of 2000 and no purchase, registered in December, does not make October and November negative', async () => {
+    const hh = await newHousehold();
+    await account(hh, 'Conta Teste', 'CHECKING', 1000, '2026-12-02');
+    await account(hh, 'Cartao Teste', 'CREDIT', 2000, '2026-12-02', { closingDay: 5, dueDay: 12 });
+    const m = await byMonth(hh);
+    expect(m['2026-10']!.total).toBe(0);
+    expect(m['2026-11']!.total).toBe(0);
+    expect(m['2026-10']!.cardDebt).toBe(0);
+    expect(m['2026-12']!.cardDebt).toBe(2000);
+    expect(m['2026-12']!.total).toBe(-1000);
+  });
+
+  it('a savings account registered on 01/12 with 10000 and an opening balance date in 2024 shows in the past months', async () => {
+    const hh = await newHousehold();
+    await account(hh, 'Poupanca Teste', 'SAVINGS', 10000, '2026-12-01', { openingBalanceDate: day('2024-06-01') });
+    const m = await byMonth(hh);
+    expect(m['2026-09']!.cash).toBe(10000);
+    expect(m['2026-10']!.cash).toBe(10000);
+    expect(m['2026-12']!.cash).toBe(10000);
+  });
+
+  it('an opening balance date inside the window starts the account on that day', async () => {
+    const hh = await newHousehold();
+    await account(hh, 'Poupanca Teste', 'SAVINGS', 10000, '2026-12-01', { openingBalanceDate: day('2026-10-15') });
+    const m = await byMonth(hh);
+    expect(m['2026-09']!.cash).toBe(0);
+    expect(m['2026-10']!.cash).toBe(10000);
+  });
+
+  it('an account created at night in Sao Paulo counts from that Sao Paulo day, not from the UTC day', async () => {
+    const hh = await newHousehold();
+    // 2026-12-01T02:00Z is 30 Nov 23:00 in Sao Paulo: the account already existed at the end of November
+    await account(hh, 'Conta Noite Teste', 'CHECKING', 800, '2026-12-01T02:00:00.000Z');
+    const m = await byMonth(hh);
+    expect(m['2026-10']!.cash).toBe(0);
+    expect(m['2026-11']!.cash).toBe(800);
   });
 });

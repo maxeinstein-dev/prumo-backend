@@ -121,6 +121,19 @@ describe('cardDebtAt: net purchases minus payments, up to the month end (today f
   });
 });
 
+describe('P36 L3: a card counts from its `since` day, like an account', () => {
+  it('a card with no entry, registered in December, owes nothing in the months before', () => {
+    const card = { id: 'c', name: 'C', balanceCents: 200_000, purchases: [], payments: [], since: '2026-12-02' };
+    expect(cardDebtAt(card, '2026-10', TODAY)).toBe(0);
+    expect(cardDebtAt(card, '2026-11', TODAY)).toBe(0);
+    expect(cardDebtAt(card, '2026-12', TODAY)).toBe(200_000);
+  });
+
+  it('without `since` the card keeps counting always (nothing known about when it started)', () => {
+    expect(cardDebtAt({ id: 'c', name: 'C', balanceCents: 200_000, purchases: [], payments: [] }, '2026-10', TODAY)).toBe(200_000);
+  });
+});
+
 describe('buildNetWorth', () => {
   const input = empty({
     cashAccounts: [
