@@ -807,6 +807,26 @@ export async function getTransactionWithHousehold(
   };
 }
 
+/** Rows of the statement of an account: its own lines, plus the transfers it is the origin or the destination of. */
+function accountStatementWhere(accountId: string): Prisma.TransactionWhereInput {
+  return { OR: [{ accountId }, { type: TransactionType.TRANSFER, OR: [{ fromAccountId: accountId }, { toAccountId: accountId }] }] };
+}
+
+/**
+ * What a transfer does to an account: negative when it is the origin, positive when it is the destination. The
+ * older shape (one row per side, with accountId and a signed amount) keeps its own sign.
+ */
+function transferEffectOnAccount(
+  t: { amount: Prisma.Decimal; accountId: string | null; fromAccountId: string | null; toAccountId: string | null },
+  accountId: string
+): number {
+  const amount = t.amount.toNumber();
+  if (t.accountId) return t.accountId === accountId ? amount : 0;
+  if (t.fromAccountId === accountId) return -amount;
+  if (t.toAccountId === accountId) return amount;
+  return 0;
+}
+
 /**
  * List transactions with filters and cursor-based pagination
  */
@@ -828,18 +848,23 @@ export async function listTransactions(query: ListTransactionsQuery) {
   } = query;
 
   // A month means the planning month (reference month when set, else the month of the date); a range stays by date.
-  const periodWhere = monthOrRangeWhere({ month, monthFrom, monthTo, startDate, endDate });
+  const { AND: periodAndRaw, ...periodRest } = monthOrRangeWhere({ month, monthFrom, monthTo, startDate, endDate }) as { AND?: Prisma.TransactionWhereInput[] };
+  const periodAnd = periodAndRaw ?? [];
 
   // Build where clause
   const where: Prisma.TransactionWhereInput = {
     householdId,
-    ...(accountId && { accountId }),
+    // A transfer is stored once, with fromAccountId/toAccountId and no accountId: the statement of an account
+    // includes it as the origin or as the destination (P36 L2). In an AND of its own so it never replaces the OR of
+    // the search or the AND of the month filter.
+    ...(accountId && { AND: [accountStatementWhere(accountId), ...periodAnd] }),
     ...(categoryName && { categoryName }),
     // Support TransactionType filter (TRANSFER, ALLOCATION, INCOME, EXPENSE)
     ...(type && {
       type: type as TransactionType,
     }),
-    ...periodWhere,
+    ...(!accountId && periodAnd.length > 0 && { AND: periodAnd }),
+    ...periodRest,
     ...(paid !== undefined && { paid }),
     ...(search && {
       OR: [
@@ -904,6 +929,8 @@ export async function listTransactions(query: ListTransactionsQuery) {
   const convertedTransactions = transactions.map(t => ({
     ...t,
     amount: t.amount.toNumber(),
+    // Under an account filter a transfer row says what it did to that account (negative out, positive in)
+    ...(accountId && t.type === TransactionType.TRANSFER ? { accountAmount: transferEffectOnAccount(t, accountId) } : {}),
     splits: t.splits?.map(split => ({
       ...split,
       amount: split.amount.toNumber(),
