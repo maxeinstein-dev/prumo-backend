@@ -433,3 +433,24 @@ describe('card OFX import (P38 L2): the preview compares with the real window of
     expect(preview.warnings.join(' ')).not.toMatch(/fora da janela/);
   });
 });
+
+describe('card OFX import (P38 L2): the window comes from the card\'s closing day, not from the statement\'s dates', () => {
+  it('a card that closes on the 5th counts 05/09..04/10 even though the statement says 02/09..02/10', async () => {
+    resetStore();
+    const card = seedAccount({ id: CARD, householdId: HH, name: 'Cartao Teste', type: 'CREDIT', dueDay: 12, closingDay: 5 });
+    seedAccount({ id: BANK, householdId: HH, name: 'Conta Teste', type: 'CHECKING' });
+    const resolved: ResolvedCardAccount = { id: card.id, name: card.name, type: 'CREDIT' as ResolvedCardAccount['type'], householdId: HH, dueDay: 12, closingDay: 5 };
+    const preview = await buildCardOfxPreview({
+      account: resolved,
+      buffer: ofx([
+        { fitid: 'e1', date: '20260903', amount: '-30.00', memo: 'Livraria Nova' },
+        { fitid: 'e2', date: '20260910', amount: '-100.00', memo: 'Padaria Delta' },
+      ]),
+    });
+
+    // 03/09 is before the card's window (starts 05/09): it counts in the previous invoice, named apart.
+    expect(preview.closing).toMatchObject({ periodStart: '2026-09-05', periodEnd: '2026-10-05' });
+    expect(preview.closing.components.outsideWindow).toBe(30);
+    expect(preview.warnings.join(' ')).toMatch(/30,00.*fora da janela/);
+  });
+});
