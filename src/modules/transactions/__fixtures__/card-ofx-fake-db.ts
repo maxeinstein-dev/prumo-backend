@@ -507,8 +507,8 @@ export function seedPerson(data: Partial<FakePerson> & { householdId: string; na
   return person;
 }
 
-export function seedShare(transactionId: string): void {
-  store.shares.push({ transactionId });
+export function seedShare(transactionId: string, personId?: string): void {
+  store.shares.push({ transactionId, ...(personId ? { personId } : {}) });
 }
 
 export function seedRef(data: Omit<FakeExternalRef, 'id'>): void {

@@ -92,7 +92,14 @@ export function parseImportBuffer(filename: string, buffer: Buffer): ParseResult
 export function assertNotCardInvoice(_accountType: string, filename: string, buffer: Buffer): void {
   if (!filename.toLowerCase().endsWith('.ofx')) return;
   // The tag is ASCII: any single-byte reading finds it, whatever the file's encoding.
-  if (!isCardStatementOfx(buffer.toString('latin1'))) return;
+  const text = buffer.toString('latin1');
+  if (!isCardStatementOfx(text)) return;
+  if (/<BANKMSGSRSV1>/i.test(text)) {
+    throw new BadRequestError(
+      'This OFX holds both a bank statement (BANKMSGSRSV1) and a credit card statement (CCSTMTRS), so nothing was read from it: ' +
+        'the card invoice goes through the invoice import (POST /transactions/import/card-ofx/preview), and the bank statement needs its own file.',
+    );
+  }
   throw new BadRequestError(
     'This OFX is a credit card invoice (CCSTMTRS), not a bank statement: import it on the card\'s invoice screen ' +
       '(POST /transactions/import/card-ofx/preview), which reconciles it with the transactions already on the card ' +

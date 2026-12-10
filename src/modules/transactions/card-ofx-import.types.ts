@@ -89,6 +89,11 @@ export interface CardOfxProposal {
    * exactly one clear candidate (a larger purchase of the same store in the file, or a row on the card); null otherwise. The
    * confirm records the credit in that purchase's category with a note, instead of as a loose credit.
    */
+  /**
+   * reason 'value-differs': why "update the amount" is not offered for the target row (split with people, installment or recurrence
+   * occurrence). The pair stays (create another or leave), the confirm refuses to update it (400) and the preview warns with the reason.
+   */
+  updateBlocked: null | { kind: 'split' | 'installment' | 'recurrence'; people: string[] };
   origin: null | {
     source: 'file' | 'card';
     description: string;

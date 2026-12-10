@@ -280,7 +280,55 @@ function toStoredRow(t: CardRowRecord): StoredCardRow | null {
     categoryName: t.categoryName ?? null,
     // Shares and settlements are added by markMergeBlocked.
     mergeBlocked: !!t.isSplit || !!t.recurringTransactionId || !!t.attachmentUrl || !!t.invoicePaymentAccountId,
+    updateBlock: t.isSplit
+      ? { kind: 'split', people: [] }
+      : t.recurringTransactionId
+        ? { kind: 'recurrence', people: [] }
+        : t.installmentId || t.totalInstallments
+          ? { kind: 'installment', people: [] }
+          : null,
   };
+}
+
+/** Rows split with people (shares) or holding a settlement: their amount is not for an import to change. Adds the names for the warning. */
+export async function markUpdateBlocked(rows: StoredCardRow[]): Promise<void> {
+  if (rows.length === 0) return;
+  const ids = rows.map((r) => r.id);
+  const [shares, settlements] = await Promise.all([
+    prisma.transactionShare.findMany({ where: { transactionId: { in: ids } }, select: { transactionId: true, personId: true } }),
+    prisma.settlement.findMany({ where: { transactionId: { in: ids } }, select: { transactionId: true } }),
+  ]);
+  const personIds = Array.from(new Set(shares.map((r) => (r as { personId?: string }).personId).filter((id): id is string => !!id)));
+  const people = personIds.length > 0 ? await prisma.person.findMany({ where: { id: { in: personIds } }, select: { id: true, name: true } }) : [];
+  const nameOf = new Map(people.map((p) => [p.id, p.name]));
+  const namesByRow = new Map<string, string[]>();
+  for (const share of shares as Array<{ transactionId: string; personId?: string }>) {
+    const list = namesByRow.get(share.transactionId) ?? [];
+    const name = share.personId ? nameOf.get(share.personId) : undefined;
+    if (name && !list.includes(name)) list.push(name);
+    namesByRow.set(share.transactionId, list);
+  }
+  const settled = new Set(settlements.map((r) => r.transactionId).filter((id): id is string => !!id));
+  for (const row of rows) {
+    if (namesByRow.has(row.id) || settled.has(row.id)) {
+      row.mergeBlocked = true;
+      row.updateBlock = { kind: 'split', people: namesByRow.get(row.id) ?? [] };
+    } else if (row.updateBlock?.kind === 'split') {
+      row.updateBlock = { kind: 'split', people: [] };
+    }
+  }
+}
+
+/** Why "update the amount" is not offered, as the end of a sentence: "é dividido com Fulana; ajuste pelo Extrato". */
+export function updateBlockText(block: { kind: 'split' | 'installment' | 'recurrence'; people: string[] }): string {
+  switch (block.kind) {
+    case 'split':
+      return block.people.length > 0 ? `é dividido com ${block.people.join(', ')}; ajuste pelo Extrato` : 'é dividido; ajuste pelo Extrato';
+    case 'installment':
+      return 'é parcela; ajuste pelo Extrato';
+    default:
+      return 'vem de recorrência; ajuste pelo Extrato';
+  }
 }
 
 /** Rows with shares of other people or a settlement are never merged (deleting one would lose that link). */
@@ -410,6 +458,7 @@ async function loadCardContext(
     .filter((row) => !isFutureDraftRef(row.sourceRef))
     .sort((a, b) => sheetLine(a.sourceRef) - sheetLine(b.sourceRef));
   await markMergeBlocked(sheetRows);
+  await markUpdateBlocked(sheetRows);
 
   // Sheet rows of the adjacent invoice months (+-1): candidates of the neighbour step (the sheet may have typed a
   // purchase in the wrong month).
@@ -464,6 +513,7 @@ async function loadCardContext(
       orderBy: [{ date: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
     }),
   );
+  await markUpdateBlocked(legacy);
 
   // Purchases already on the card before the file's lines: where a partial credit ("Estorno de ...") may come from.
   const hasRefund = lines.some((l) => l.kind === 'refund' && !l.installment);
@@ -652,6 +702,7 @@ async function loadCardContext(
       historyBefore,
       neighbourRows,
       refundOriginRows,
+      window: monthInvoiceWindow(month, card),
       vanished,
       neighbourStatementMonths: new Set(
         neighbourRows
@@ -902,7 +953,16 @@ function toProposalDto(p: ReconcileProposal): CardOfxProposal {
     futureInstallments: p.futureNumbers.length,
     difference: p.differenceCents === null ? null : p.differenceCents / 100,
     origin: p.origin,
+    updateBlocked: p.updateBlocked,
   };
+}
+
+/** The card's window of the invoice `month` (Cartões' rule), as `start` and `end` (the closing day, exclusive); null without a closing or due day. */
+export function monthInvoiceWindow(month: MaxFinMonth, card: Pick<ResolvedCardAccount, 'dueDay' | 'closingDay'>): { start: string; end: string } | null {
+  const closingDay = effectiveClosingDay(card);
+  if (!closingDay) return null;
+  const w = creditCardInvoiceWindow(month.year, month.month, closingDay);
+  return { start: w.start.toISOString().slice(0, 10), end: shiftUtcDay(w.end, 1).toISOString().slice(0, 10) };
 }
 
 function shiftIsoDay(day: string, days: number): string {
@@ -1034,7 +1094,9 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
   }));
   const proposals = result.proposals.map(toProposalDto);
   const creates = result.proposals.filter((p) => p.kind === 'create');
-  const createLines = creates.flatMap((p) => p.refs.map((ref) => lineByRef.get(ref)!));
+  // The line of a possible pair can be created apart ("create another"): its merchant gets a category choice too.
+  const apartCandidates = result.proposals.filter((p) => p.reason === 'value-differs');
+  const createLines = [...creates, ...apartCandidates].flatMap((p) => p.refs.map((ref) => lineByRef.get(ref)!));
 
   if (result.payment && context.paymentBeforeSheet) {
     const { line } = result.payment;
@@ -1059,16 +1121,22 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
   }
   const valuePairs = result.proposals.filter((p) => p.reason === 'value-differs');
   if (valuePairs.length > 0) {
-    const listed = valuePairs
-      .slice(0, 5)
-      .map((p) => {
-        const bank = lineByRef.get(p.refs[0]!)!;
-        return `${bank.memo} (${formatBRL(bank.amount)} no banco; ${formatBRL(p.target!.amount)} no Prumo, diferença ${formatBRL(Math.abs(bank.amount - p.target!.amount))})`;
-      })
-      .join('; ');
-    warnings.push(
-      `${valuePairs.length} possível par(es) com valor diferente (mesmo dia e nome parecido) vieram desmarcados: ${listed}. Para cada um, atualize o valor do Prumo para o do banco ou crie outra compra; nada é lançado sem a sua escolha.`,
-    );
+    const describe = (p: (typeof valuePairs)[number]) => {
+      const bank = lineByRef.get(p.refs[0]!)!;
+      return `${bank.memo} (${formatBRL(bank.amount)} no banco; ${formatBRL(p.target!.amount)} no Prumo, diferença ${formatBRL(Math.abs(bank.amount - p.target!.amount))})`;
+    };
+    const free = valuePairs.filter((p) => !p.updateBlocked);
+    const blocked = valuePairs.filter((p) => p.updateBlocked);
+    if (free.length > 0) {
+      warnings.push(
+        `${free.length} possível par(es) com valor diferente (mesmo dia e nome parecido) vieram desmarcados: ${free.slice(0, 5).map(describe).join('; ')}. Para cada um, atualize o valor do Prumo para o do banco ou crie outra compra; nada é lançado sem a sua escolha.`,
+      );
+    }
+    if (blocked.length > 0) {
+      warnings.push(
+        `${blocked.length} possível par(es) com valor diferente não podem ter o valor atualizado por aqui: ${blocked.slice(0, 5).map((p) => `${describe(p)}: ${updateBlockText(p.updateBlocked!)}`).join('; ')}. Crie outra compra ou deixe como está.`,
+      );
+    }
   }
   const adoptions = result.proposals.filter((p) => p.kind === 'enrich-near' && p.defaultSelected);
   if (adoptions.length > 0) {
@@ -1588,6 +1656,8 @@ async function applyNear(householdId: string, cardId: string, proposal: Reconcil
           });
           if (same !== 1) throw new MergeConflict();
           if ((await tx.transactionExternalRef.count({ where: { transactionId: target.id } })) > 0) throw new MergeConflict();
+          // A share or a settlement that appeared since the preview: refuse (rollback), checked under the row lock.
+          await lockRowsOrThrowIfLinked(tx, [target.id]);
           await tx.transactionExternalRef.createMany({
             data: proposal.refs.map((ref) => ({ householdId, transactionId: target.id, ref })),
           });
@@ -1596,7 +1666,7 @@ async function applyNear(householdId: string, cardId: string, proposal: Reconcil
     );
     return true;
   } catch (error) {
-    if (error instanceof MergeConflict || isAlreadyTakenOrGone(error) || isNotFound(error) || (error as { statusCode?: number })?.statusCode === 409) return false;
+    if (error instanceof MergeConflict || error instanceof LinkedRowError || isAlreadyTakenOrGone(error) || isNotFound(error) || (error as { statusCode?: number })?.statusCode === 409) return false;
     throw error;
   }
 }
@@ -1694,6 +1764,8 @@ interface CreateContext {
   lineOrder: ReadonlyMap<string, number>;
   /** Partial credit ref -> the purchase it comes from (create proposals of a refund with one clear candidate). */
   originOf: ReadonlyMap<string, NonNullable<ReconcileProposal['origin']>>;
+  /** The card's invoice window of the statement month (Cartões' rule); null without a closing or due day. */
+  window: { start: string; end: string } | null;
 }
 
 /**
@@ -1707,6 +1779,9 @@ async function createLines(ctx: CreateContext, refs: string[], fixedCategory?: s
   for (const ref of ordered) {
     const line = ctx.lineByRef.get(ref)!;
     const installment = line.kind === 'purchase' ? line.installment : null;
+    // An installment the bank dated on the original purchase day (before the invoice window) is recorded on the window's first day, so
+    // it stays in the invoice its statement closes (the same day the closing counts it on).
+    const recordedDay = installment && ctx.window && line.date < ctx.window.start ? ctx.window.start : line.date;
     // A partial credit ties to its purchase: its category (the credit offsets that spending) and a note saying where it came from.
     const origin = fixedCategory === undefined ? ctx.originOf.get(ref) : undefined;
     const originLine = origin?.ref ? ctx.lineByRef.get(origin.ref) : undefined;
@@ -1722,7 +1797,7 @@ async function createLines(ctx: CreateContext, refs: string[], fixedCategory?: s
           amount: line.amount,
           description: line.memo.slice(0, MAX_DESCRIPTION),
           ...(origin ? { notes: clampText(`Crédito parcial de ${origin.description} (${formatBRL(origin.amount)} em ${formatDay(origin.date)})`, MAX_NOTES) } : {}),
-          date: parseLocalDateString(line.date),
+          date: parseLocalDateString(recordedDay),
           paid: true,
           isSplit: false,
           sourceRef: line.ref,
@@ -1984,6 +2059,11 @@ export async function confirmCardOfxImport(params: ConfirmCardOfxParams): Promis
     if (proposal.reason !== 'value-differs') throw new BadRequestError(`Group ${group.slice(0, 200)} is not a possible pair: createInstead applies to those only`);
     apart.push({ ...proposal, kind: 'create', target: null, absorbed: [], result: null, reason: null, defaultSelected: true, ambiguous: false, differenceCents: null, futureNumbers: [], futureBaseRef: null });
   }
+  // A possible pair whose row cannot take another amount (split, installment, recurrence) is never "updated": 400, nothing written.
+  const refused = ticked.find((p) => p.reason === 'value-differs' && p.updateBlocked);
+  if (refused) {
+    throw new BadRequestError(`The amount of "${refused.target!.description}" cannot be updated from the statement (${updateBlockText(refused.updateBlocked!)}): create another purchase or leave it as is.`);
+  }
   const toApply = [...ticked, ...apart];
   const otherPeople = await resolveOtherPeople(request.otherPeople, selected, result.proposals, householdId);
   let skipped = selected.size - ticked.length + missingApart;
@@ -2039,6 +2119,7 @@ export async function confirmCardOfxImport(params: ConfirmCardOfxParams): Promis
     lineByRef,
     lineOrder: new Map(lines.map((l, i) => [l.ref, i])),
     originOf,
+    window: monthInvoiceWindow(month, account),
   };
 
   let enriched = 0;
