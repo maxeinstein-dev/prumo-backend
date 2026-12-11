@@ -70,6 +70,16 @@ describe('GET /dashboard/home (P27 L2)', () => {
     expect(res.json()).toEqual({ success: true, data: sample });
   });
 
+  it('keeps the invoice month, due date and state of each card in cardDebt (the screens name the invoice by them)', async () => {
+    const cardDebt = {
+      totalCents: 90000, currentInvoiceCents: 30000, currentInvoiceAmountCents: 30000, previousOpenCents: 0, installmentInvoices: 2, lastMonth: '2027-03',
+      cards: [{ accountId: 'c1', name: 'Cartao Exemplo', totalCents: 90000, currentInvoiceCents: 30000, currentInvoiceMonth: '2027-02', dueDate: '2027-02-10', state: 'open' }],
+    };
+    m.load.mockResolvedValue({ ...sample, cardDebt } as never);
+    const res = await get(`?householdId=${HH}&month=2026-12`);
+    expect(res.json().data.cardDebt).toEqual(cardDebt);
+  });
+
   it('passes today as a local date (YYYY-MM-DD) for the pace of the month', async () => {
     await get(`?householdId=${HH}&month=2026-12`);
     expect(m.load.mock.calls[0]![0].today).toMatch(/^\d{4}-\d{2}-\d{2}$/);

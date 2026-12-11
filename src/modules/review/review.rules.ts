@@ -7,7 +7,7 @@
  *
  * - INCREASE  a category at least INCREASE_MIN_CENTS and INCREASE_MIN_RATIO above its average of the up to 3 months
  *             with data before the reviewed one (a month with data but nothing in the category counts as zero);
- * - FIXED     an active expense recurrence, or a monthly charge the recurring detector found (detect.ts);
+ * - FIXED     an active expense recurrence with no end date (one with an end date is already ending), or a monthly charge the recurring detector found (detect.ts);
  * - ANT       at least ANT_MIN_COUNT purchases of up to ANT_MAX_CENTS in the same place in the month, together at least
  *             ANT_MIN_TOTAL_CENTS; saving = half of it;
  * - DUPLICATE the same amount (>= DUPLICATE_MIN_CENTS) in the same place within DUPLICATE_MAX_DAYS; one-off;

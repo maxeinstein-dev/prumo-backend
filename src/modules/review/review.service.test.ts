@@ -161,6 +161,17 @@ describe('getReview reads the household and feeds the rules', () => {
     expect(fixed.map((s) => s.label)).toEqual(['Streaming']);
     expect(fixed[0]).toMatchObject({ yearlyCents: 47880 });
   });
+  it('a recurrence with an end date, even a future one, is already ending: not FIXED, not in the yearly total', async () => {
+    const rec = (over: Record<string, unknown>) => ({
+      id: 'r', description: 'Streaming', categoryName: 'SUBSCRIPTIONS', amount: dec(39.9), frequency: 'MONTHLY', endDate: null, account: { name: 'Banco A' }, ...over,
+    });
+    const recurrences = [rec({ id: 'r1' }), rec({ id: 'r6', description: 'Plano antigo', amount: dec(50), endDate: utc('2026-12-31') })];
+    const { db } = fakeDb({ recurrences });
+    const review = await getReview(db, { householdId: HH, month: '2026-11' }, NOW);
+    const fixed = review.suggestions.filter((s) => s.kind === 'FIXED');
+    expect(fixed.map((s) => s.label)).toEqual(['Streaming']);
+    expect(review.totals.yearlyCents).toBe(47880);
+  });
 });
 
 const streaming = (over: Record<string, unknown> = {}) => ({
