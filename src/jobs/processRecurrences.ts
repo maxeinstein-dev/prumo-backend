@@ -30,6 +30,7 @@ import { AppError } from '../shared/errors/index.js';
 import { anchorDayOf, dayString } from '../modules/recurring-transactions/recurring-dates.js';
 import { calculateNextRunDate, executeRecurringTransaction, occurrenceDateFor } from '../modules/recurring-transactions/recurring-transactions.service.js';
 import { utcToday } from '../modules/transactions/transactions.service.js';
+import { syncSalaryRecurrenceOf } from '../modules/payroll/payroll.salary-recurrence.js';
 import { saoPauloTodayDate } from '../shared/utils/sao-paulo-today.js';
 
 /** Raised after the loop when some recurrences failed; carries only their ids (never names or amounts). */
@@ -37,6 +38,22 @@ export class RecurrenceRunError extends Error {
   constructor(public readonly failedIds: string[]) {
     super(`${failedIds.length} recurrence(s) failed to process: ${failedIds.join(', ')}`);
     this.name = 'RecurrenceRunError';
+  }
+}
+
+/**
+ * P40: once a run moved the recurrence on, the salary it holds is the net of the competence the NEXT run pays, which can
+ * differ from the last one when a raise starts next month and nothing edited the employment meanwhile. Uses the same sync
+ * as every edit of the employment (a recurrence linked by hand only follows while it is a plain fixed value). A failure
+ * here is a warning: the occurrence is already posted and the job must go on.
+ */
+async function carryRaiseToSalaryRecurrence(recurringId: string, today: Date): Promise<void> {
+  try {
+    const employment = await prisma.employment.findFirst({ where: { recurringTransactionId: recurringId }, select: { id: true } });
+    if (!employment) return;
+    await prisma.$transaction((tx) => syncSalaryRecurrenceOf(tx, employment.id, { today: dayString(today), amount: true }));
+  } catch (error) {
+    console.warn(`[CronJob] ⚠️  Could not update the salary amount of recurring ${recurringId}:`, error instanceof Error ? error.message : 'Unknown error');
   }
 }
 
@@ -116,6 +133,7 @@ export async function processDueRecurringTransactions() {
               ...(shouldDeactivate && { isActive: false }),
             },
           });
+          await carryRaiseToSalaryRecurrence(recurring.id, today);
           continue;
         }
 
@@ -166,6 +184,8 @@ export async function processDueRecurringTransactions() {
             data: { isActive: false },
           });
         }
+
+        await carryRaiseToSalaryRecurrence(recurring.id, today);
 
         if (result.skipped) {
           // The month already holds an occurrence of this recurrence (idempotency guard): nothing was created.
