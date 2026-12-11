@@ -169,7 +169,8 @@ async function collect(db: ReviewDb, householdId: string, month: string, now: Da
   const incomeByCategory = new Map<string, boolean>();
   const recurrences: ReviewRecurrence[] = [];
   for (const r of recurrenceRows) {
-    if (r.endDate && dayString(r.endDate) < today) continue;
+    // An end date, past or still to come, means it is already ending (the person switched plans): nothing left to cut
+    if (r.endDate) continue;
     if (!incomeByCategory.has(r.categoryName)) incomeByCategory.set(r.categoryName, await isIncomeCategory(db, householdId, r.categoryName));
     if (incomeByCategory.get(r.categoryName)) continue;
     recurrences.push({

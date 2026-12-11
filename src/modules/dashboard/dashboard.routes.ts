@@ -494,7 +494,19 @@ export async function dashboardRoutes(app: FastifyInstance) {
       lastMonth: { type: ['string', 'null'] },
       cards: {
         type: 'array',
-        items: { type: 'object', properties: { accountId: { type: 'string' }, name: { type: 'string' }, totalCents: { type: 'integer' }, currentInvoiceCents: { type: 'integer' } } },
+        items: {
+          type: 'object',
+          properties: {
+            accountId: { type: 'string' },
+            name: { type: 'string' },
+            totalCents: { type: 'integer' },
+            currentInvoiceCents: { type: 'integer' },
+            // P36: the invoice each card has to pay now; without them the screens fall back to the month of today
+            currentInvoiceMonth: { type: ['string', 'null'] },
+            dueDate: { type: ['string', 'null'] },
+            state: { type: ['string', 'null'], enum: ['open', 'closed', 'paid', null] },
+          },
+        },
       },
     },
   };
