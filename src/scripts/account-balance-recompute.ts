@@ -18,6 +18,8 @@ export interface RecomputeTransaction {
   fromAccountId: string | null;
   toAccountId: string | null;
   relatedEntityId: string | null;
+  /** Parent of an expense split between members: it never moved the balance of its account. */
+  isSplit?: boolean | null;
 }
 
 export interface RecomputedBalance {
@@ -66,6 +68,7 @@ export function computeAccountBalances(
   for (const t of transactions) {
     const amount = t.amount;
     const paid = t.paid !== false;
+    if (t.isSplit && (t.type === TransactionType.INCOME || t.type === TransactionType.EXPENSE)) continue;
 
     if (t.type === TransactionType.TRANSFER && t.fromAccountId && t.toAccountId) {
       if (affected.has(t.fromAccountId)) {

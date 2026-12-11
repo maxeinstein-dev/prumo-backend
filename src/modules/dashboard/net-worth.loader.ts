@@ -52,10 +52,13 @@ interface Row {
   invoicePaymentAccountId?: string | null;
   notes: string | null;
   categoryName: string | null;
+  /** Parent of an expense split between members: on an account, but each member paid from their own. */
+  isSplit?: boolean | null;
 }
 
 /** Signed effect of a paid row on the balance of `accountId` (null when it does not touch that account). */
 export function effectOn(row: Row, accountId: string): number | null {
+  if (row.isSplit) return null; // the parent of a split never moved the balance of its account
   const amount = cents(row.amount);
   if (row.type === TransactionType.INCOME) return row.accountId === accountId ? amount : null;
   if (row.type === TransactionType.EXPENSE) return row.accountId === accountId ? -amount : null;
@@ -124,7 +127,7 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
           type: { in: [TransactionType.INCOME, TransactionType.EXPENSE, TransactionType.TRANSFER] },
           OR: [{ accountId: { in: balanceIds } }, { fromAccountId: { in: balanceIds } }, { toAccountId: { in: balanceIds } }],
         },
-        select: { type: true, isRefund: true, amount: true, date: true, accountId: true, fromAccountId: true, toAccountId: true, attachmentUrl: true, invoicePaymentAccountId: true, notes: true, categoryName: true },
+        select: { type: true, isRefund: true, amount: true, date: true, accountId: true, fromAccountId: true, toAccountId: true, attachmentUrl: true, invoicePaymentAccountId: true, notes: true, categoryName: true, isSplit: true },
       })
     : [];
   const effectsOf = (id: string): Effect[] => {
@@ -245,7 +248,7 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
       date: { gte: windowStart, lte: windowEnd },
       type: { in: [TransactionType.INCOME, TransactionType.EXPENSE, TransactionType.TRANSFER] },
     },
-    select: { type: true, isRefund: true, amount: true, date: true, accountId: true, fromAccountId: true, toAccountId: true, attachmentUrl: true, invoicePaymentAccountId: true, notes: true, categoryName: true, ...SETTLEMENT_LINK },
+    select: { type: true, isRefund: true, amount: true, date: true, accountId: true, fromAccountId: true, toAccountId: true, attachmentUrl: true, invoicePaymentAccountId: true, notes: true, categoryName: true, isSplit: true, ...SETTLEMENT_LINK },
   });
   const investIds = new Set(invest.map((a) => a.id));
   for (const r of flowRows) {

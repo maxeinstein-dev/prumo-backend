@@ -73,6 +73,7 @@ async function main() {
       fromAccountId: true,
       toAccountId: true,
       relatedEntityId: true,
+      isSplit: true,
     },
     orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
   });
