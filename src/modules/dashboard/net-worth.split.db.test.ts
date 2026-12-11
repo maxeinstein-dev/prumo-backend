@@ -44,9 +44,10 @@ describe.skipIf(!adminUrl)('net worth of past months with an expense split betwe
 
   afterAll(async () => {
     vi.useRealTimers();
+    await prisma?.$disconnect();
     await pool?.end();
-    await admin.query(`DROP DATABASE IF EXISTS "${scratch}" WITH (FORCE)`);
-    await admin.end();
+    await admin.query(`DROP DATABASE IF EXISTS "${scratch}"`).catch(() => undefined);
+    await admin.end().catch(() => undefined);
   });
 
   it('the split parent does not move the account: October ends at 1100, November at 1000', async () => {

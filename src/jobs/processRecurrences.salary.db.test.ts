@@ -80,7 +80,7 @@ describe.skipIf(!adminUrl)('the job carries a future raise to the salary recurre
     vi.useRealTimers();
     await prisma?.$disconnect();
     await pool?.end();
-    await admin.query(`DROP DATABASE IF EXISTS "${scratch}" WITH (FORCE)`).catch(() => undefined);
+    await admin.query(`DROP DATABASE IF EXISTS "${scratch}"`).catch(() => undefined);
     await admin.end().catch(() => undefined);
   });
 
