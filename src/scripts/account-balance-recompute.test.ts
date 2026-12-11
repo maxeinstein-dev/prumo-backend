@@ -109,3 +109,18 @@ describe('recomputeTransactionsWhere', () => {
     );
   });
 });
+
+describe('computeAccountBalances com despesa dividida entre membros', () => {
+  it('o lancamento pai da divisao nao move o saldo da conta', () => {
+    const result = computeAccountBalances(
+      accounts,
+      [
+        tx({ type: TransactionType.INCOME, amount: 500, accountId: BANK }),
+        tx({ type: TransactionType.EXPENSE, amount: 300, accountId: BANK, isSplit: true }),
+        tx({ type: TransactionType.EXPENSE, amount: 100, accountId: BANK }),
+      ],
+      [BANK],
+    );
+    expect(result.get(BANK)?.totalBalance).toBe(400);
+  });
+});

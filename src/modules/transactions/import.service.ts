@@ -214,8 +214,6 @@ async function accountBalanceOn(accountId: string, asOf: string): Promise<number
   });
   let cents = Math.round(account.totalBalance.toNumber() * 100);
   for (const tx of later) {
-    // The parent of a split expense is on the account but never moved its balance: each member pays from their own.
-    if (tx.isSplit) continue;
     cents -= effectOn(tx, accountId) ?? 0;
   }
   return cents / 100;
