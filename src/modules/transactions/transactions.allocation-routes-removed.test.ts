@@ -46,4 +46,26 @@ describe('allocation routes are gone', () => {
     expect('createAllocation' in transactionsService).toBe(false);
     expect('createDeallocation' in transactionsService).toBe(false);
   });
+
+  it('POST /transactions refuses type ALLOCATION with 400 and a clear message', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/transactions',
+      payload: { type: 'ALLOCATION', accountId: BODY.accountId, relatedEntityId: BODY.creditCardId, amount: 10, date: BODY.date },
+      headers: { authorization: 'Bearer test' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.stringify(res.json())).toContain('Allocation transactions can no longer be created');
+  });
+
+  it('PATCH /transactions/:id refuses type ALLOCATION with 400 and a clear message', async () => {
+    const res = await app.inject({
+      method: 'PATCH',
+      url: '/transactions/dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      payload: { type: 'ALLOCATION' },
+      headers: { authorization: 'Bearer test' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(JSON.stringify(res.json())).toContain('Allocation transactions can no longer be created');
+  });
 });

@@ -28,9 +28,22 @@ const uuidOrEmpty = z.preprocess(
   z.string().uuid().optional()
 );
 
+/**
+ * The type a client may write. ALLOCATION (balance set aside for a card limit) was retired in P32: old rows are still
+ * read, filtered and deleted, but nothing creates or turns a transaction into one.
+ */
+const writableTypeSchema = z
+  .nativeEnum(TransactionType)
+  .optional()
+  .superRefine((type, ctx) => {
+    if (type === TransactionType.ALLOCATION) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Allocation transactions can no longer be created or set; use an income, expense or transfer' });
+    }
+  });
+
 export const createTransactionSchema = z.object({
   householdId: z.string().uuid().optional(), // Optional - will create personal household if not provided
-  type: z.nativeEnum(TransactionType).optional(), // Optional - will be inferred from category if not provided
+  type: writableTypeSchema, // Optional - will be inferred from category if not provided
   accountId: uuidOrEmpty, // Optional for TRANSFER/ALLOCATION, required for INCOME/EXPENSE
   categoryName: categoryNameSchema.optional(), // Optional for TRANSFER/ALLOCATION, required for INCOME/EXPENSE. Enum or "CUSTOM:uuid"
   amount: z.coerce.number().refine((val) => val !== 0, 'Amount cannot be zero'),
@@ -122,7 +135,7 @@ export type CreateTransactionInput = z.infer<typeof createTransactionSchema>;
 export const updateTransactionSchema = z.object({
   accountId: z.string().uuid().optional(),
   categoryName: categoryNameSchema.optional(),
-  type: z.nativeEnum(TransactionType).optional(), // Allow changing transaction type (INCOME/EXPENSE)
+  type: writableTypeSchema, // Allow changing transaction type (INCOME/EXPENSE)
   amount: z.coerce.number().refine((val) => val !== 0, 'Amount cannot be zero').optional(),
   description: z.string().max(255).optional(),
   date: z.coerce.date().optional(),
