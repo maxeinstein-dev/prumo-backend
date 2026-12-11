@@ -305,36 +305,6 @@ export const createTransferSchema = z.object({
 export type CreateTransferInput = z.infer<typeof createTransferSchema>;
 
 /**
- * Create allocation request
- */
-export const createAllocationSchema = z.object({
-  householdId: z.string().uuid().optional(), // Optional - will use personal household if not provided
-  accountId: z.string().uuid(), // Source account (bank account)
-  creditCardId: z.string().uuid(), // Credit card to allocate to
-  amount: z.coerce.number().positive('Amount must be positive'),
-  description: z.string().max(255).optional(),
-  date: localDateSchema,
-  notes: z.string().max(1000).optional(),
-});
-
-export type CreateAllocationInput = z.infer<typeof createAllocationSchema>;
-
-/**
- * Create deallocation request
- */
-export const createDeallocationSchema = z.object({
-  householdId: z.string().uuid().optional(), // Optional - will use personal household if not provided
-  accountId: z.string().uuid(), // Source account (bank account)
-  creditCardId: z.string().uuid(), // Credit card to deallocate from
-  amount: z.coerce.number().positive('Amount must be positive'),
-  description: z.string().max(255).optional(),
-  date: localDateSchema,
-  notes: z.string().max(1000).optional(),
-});
-
-export type CreateDeallocationInput = z.infer<typeof createDeallocationSchema>;
-
-/**
  * Monthly recap query
  */
 export const monthlyRecapQuerySchema = z.object({

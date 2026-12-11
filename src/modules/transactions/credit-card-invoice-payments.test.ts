@@ -79,7 +79,6 @@ vi.mock('../../shared/db/prisma.js', () => ({
 vi.mock('../../shared/services/balance.service.js', () => ({
   recalculateCreditCardLimit: vi.fn(),
   applyTransfer: vi.fn(),
-  applyAllocation: vi.fn(),
   applyDeallocation: vi.fn(),
   updateBalanceForNormalTransaction: vi.fn(),
 }));
