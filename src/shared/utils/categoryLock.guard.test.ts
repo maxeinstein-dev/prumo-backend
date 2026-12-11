@@ -13,8 +13,6 @@ const EXCEPTIONS: Record<string, string> = {
   'modules/accounts/accounts.service.ts::adjustBalance': 'writes the system names OTHER_INCOME/OTHER_EXPENSES by sign, never a custom id',
   'modules/transactions/credit-card-invoice.service.ts::payCreditCardInvoice': 'writes the fixed system name OTHER_EXPENSES',
   'modules/transactions/transactions.service.ts::createTransfer': 'writes the fixed system name TRANSFER',
-  'modules/transactions/transactions.service.ts::createAllocation': 'writes the fixed system name ALLOCATION',
-  'modules/transactions/transactions.service.ts::createDeallocation': 'writes the fixed system name ALLOCATION',
   'modules/categories/categories.essential.service.ts::seedDefaultEssentials': 'writes the fixed system names of the defaults, never a custom id',
   'modules/categories/categories.essential.service.ts::markIfStartsEssential': 'runs in the transaction that creates the category: nobody holds its id yet, so no merge or delete can race it',
   'modules/payroll/payroll.salary-recurrence.ts::createSalaryRecurrence': 'writes the fixed system name SALARY, never a custom id',

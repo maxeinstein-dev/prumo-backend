@@ -241,68 +241,6 @@ export async function applyTransfer(
 }
 
 /**
- * Apply an allocation (move from available to allocated)
- * Also updates credit card limit if related to a credit card
- */
-export async function applyAllocation(
-  tx: Prisma.TransactionClient,
-  accountId: string,
-  creditCardId: string,
-  amount: number
-): Promise<void> {
-  // Verify source account exists and has sufficient available balance
-  const account = await tx.account.findFirst({
-    where: { id: accountId, isActive: true },
-    select: { id: true, availableBalance: true, type: true },
-  });
-
-  if (!account) {
-    throw new BadRequestError('Source account not found or inactive');
-  }
-
-  if (account.type === AccountType.CREDIT) {
-    throw new BadRequestError('Cannot allocate from a credit card account');
-  }
-
-  const currentAvailable = account.availableBalance.toNumber();
-  if (currentAvailable < amount) {
-    throw new BadRequestError('Insufficient available balance for allocation');
-  }
-
-  // Verify credit card exists
-  const creditCard = await tx.account.findFirst({
-    where: { id: creditCardId, type: AccountType.CREDIT, isActive: true },
-    select: { id: true, creditLimit: true, totalLimit: true },
-  });
-
-  if (!creditCard) {
-    throw new BadRequestError('Credit card not found or inactive');
-  }
-
-  // Apply allocation: move from available to allocated
-  await updateAccountBalances(tx, [
-    {
-      accountId,
-      availableBalanceChange: -amount,
-      allocatedBalanceChange: amount,
-    },
-  ]);
-
-  // Update credit card limits
-  const currentTotalLimit = creditCard.totalLimit?.toNumber() || creditCard.creditLimit?.toNumber() || 0;
-  const newTotalLimit = currentTotalLimit + amount;
-
-  await tx.account.update({
-    where: { id: creditCardId },
-    data: {
-      totalLimit: new Prisma.Decimal(newTotalLimit),
-      // available_limit will be recalculated based on current debt
-      // available_limit = total_limit - current_debt
-    },
-  });
-}
-
-/**
  * Apply a deallocation (move from allocated back to available)
  * Also updates credit card limit
  */

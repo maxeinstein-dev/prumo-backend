@@ -21,8 +21,6 @@ import {
   creditCardInvoiceParamsSchema,
   undoPaymentParamsSchema,
   createTransferSchema,
-  createAllocationSchema,
-  createDeallocationSchema,
   monthlyRecapQuerySchema,
   heatmapQuerySchema,
 } from './transactions.schema.js';
@@ -929,106 +927,6 @@ export async function transactionRoutes(app: FastifyInstance) {
     await requireEditor(request, householdId);
 
     const transaction = await transactionsService.createTransfer({
-      ...input,
-      householdId,
-    });
-
-    return reply.status(201).send({
-      success: true,
-      data: transaction,
-    });
-  });
-
-  // ============================================================================
-  // ALLOCATION ROUTES
-  // ============================================================================
-
-  /**
-   * POST /transactions/allocations
-   * Allocate balance to credit card limit (EDITOR+)
-   * If householdId is not provided, uses personal household automatically
-   */
-  app.post('/allocations', {
-    schema: {
-      description: 'Allocate balance to credit card limit (EDITOR+)',
-      tags: ['Transactions'],
-      security: [{ bearerAuth: [] }],
-      body: {
-        type: 'object',
-        properties: {
-          accountId: { type: 'string', format: 'uuid' },
-          creditCardId: { type: 'string', format: 'uuid' },
-          amount: { type: 'number' },
-        },
-      },
-      response: {
-        201: {
-          type: 'object',
-          properties: {
-            success: { type: 'boolean' },
-            data: { type: 'object', additionalProperties: true },
-          },
-        },
-      },
-    },
-  }, async (request, reply) => {
-    const input = createAllocationSchema.parse(request.body);
-    
-    // If no householdId provided, ensure user has a personal household
-    const householdId = input.householdId || await ensurePersonalHousehold(request);
-    
-    // Verify user has access to the household
-    await requireEditor(request, householdId);
-
-    const transaction = await transactionsService.createAllocation({
-      ...input,
-      householdId,
-    });
-
-    return reply.status(201).send({
-      success: true,
-      data: transaction,
-    });
-  });
-
-  /**
-   * POST /transactions/deallocations
-   * Deallocate balance from credit card limit (EDITOR+)
-   * If householdId is not provided, uses personal household automatically
-   */
-  app.post('/deallocations', {
-    schema: {
-      description: 'Deallocate balance from credit card limit (EDITOR+)',
-      tags: ['Transactions'],
-      security: [{ bearerAuth: [] }],
-      body: {
-        type: 'object',
-        properties: {
-          accountId: { type: 'string', format: 'uuid' },
-          creditCardId: { type: 'string', format: 'uuid' },
-          amount: { type: 'number' },
-        },
-      },
-      response: {
-        201: {
-          type: 'object',
-          properties: {
-            success: { type: 'boolean' },
-            data: { type: 'object', additionalProperties: true },
-          },
-        },
-      },
-    },
-  }, async (request, reply) => {
-    const input = createDeallocationSchema.parse(request.body);
-    
-    // If no householdId provided, ensure user has a personal household
-    const householdId = input.householdId || await ensurePersonalHousehold(request);
-    
-    // Verify user has access to the household
-    await requireEditor(request, householdId);
-
-    const transaction = await transactionsService.createDeallocation({
       ...input,
       householdId,
     });
