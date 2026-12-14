@@ -59,7 +59,7 @@ describe('checkCards', () => {
         blocked: null,
         card: { bankBalanceCents: 240050, prumoBalanceCents: 150000, bankLimitCents: 500000, bankAvailableCents: 259950, prumoLimitCents: 500000, closeDate: '2026-12-01', dueDate: '2026-12-08' },
         bills: [{ dueDate: '2026-11-08', month: '2026-11', bankCents: 123456, prumoCents: 121256, diffCents: 2200, state: 'paid' }],
-        installments: { matched: 0, waiting: 0, divergences: [] },
+        installments: { matched: 0, waiting: 0, awaitingBank: 0, refunded: 0, divergences: [] },
       },
     ]);
   });
@@ -110,10 +110,34 @@ describe('checkCards', () => {
     });
   });
 
+  it('the refunds of the bank (CREDIT lines) cancel the leftover installments, and a recent notification purchase waits for the bank', async () => {
+    const withTx = {
+      ...db,
+      account: { findMany: async () => [{ id: 'acc-card', name: 'Cartão Exemplo', type: 'CREDIT', totalBalance: '0', creditLimit: '0', closingDay: 2, dueDay: 9 }] },
+      transaction: {
+        findMany: async () => [
+          { id: 'p-n', description: 'Loja Recente', date: new Date('2026-12-13T00:00:00Z'), amount: '44.00', installmentNumber: 1, totalInstallments: 3, sourceRef: 'notif:abc', createdAt: new Date('2026-12-14T12:55:00Z') },
+          { id: 'p-s', description: 'Loja Antiga', date: new Date('2026-12-13T00:00:00Z'), amount: '70.00', installmentNumber: 1, totalInstallments: 3, sourceRef: 'maxfin:2026-12:credit:3', createdAt: new Date('2026-12-14T12:55:00Z') },
+        ],
+      },
+    };
+    const bankClient = {
+      ...client(),
+      listTransactions: async (accountId: string) => [
+        { id: 'b-1', accountId, date: '2026-11-09', description: 'LOJA ESTORNADA', amount: 90, type: 'DEBIT', status: 'PENDING', installment: { number: 2, total: 2, billMonth: '2026-12' } },
+        { id: 'b-2', accountId, date: '2026-10-22', description: 'Estorno de LOJA ESTORNADA', amount: 90, type: 'CREDIT', status: 'POSTED' },
+      ],
+    } as unknown as PluggyClient;
+    const [check] = await checkCards({ householdId: 'hh', db: withTx as never, client: bankClient, loadInvoice: async (_a, m) => loadInvoice(m), today: '2026-12-14' });
+    expect(check).toMatchObject({
+      installments: { matched: 0, awaitingBank: 1, refunded: 1, divergences: [{ kind: 'ONLY_PRUMO', description: 'Loja Antiga' }] },
+    });
+  });
+
   it('each installment check read from the bank is handed to `record` (the log of differences)', async () => {
     const record = vi.fn(async () => {});
     await checkCards({ householdId: 'hh', db: db as never, client: client(), loadInvoice: async (_a, m) => loadInvoice(m), today: '2026-12-10', record });
-    expect(record).toHaveBeenCalledWith('acc-card', { matched: 0, waiting: 0, divergences: [] });
+    expect(record).toHaveBeenCalledWith('acc-card', { matched: 0, waiting: 0, awaitingBank: 0, refunded: 0, divergences: [] });
     const failing = { ...client(), listTransactions: async () => { throw new PluggyError('http', 502); } } as unknown as PluggyClient;
     record.mockClear();
     await checkCards({ householdId: 'hh', db: db as never, client: failing, loadInvoice: async (_a, m) => loadInvoice(m), today: '2026-12-10', record });

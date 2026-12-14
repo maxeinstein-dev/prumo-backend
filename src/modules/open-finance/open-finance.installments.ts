@@ -23,6 +23,19 @@ export interface PrumoInstallment {
   amountCents: number;
   number: number;
   total: number;
+  /** Where the row came from (`notif:` for a purchase read from a notification); absent when unknown. */
+  sourceRef?: string | null;
+  /** When Prumo created the row (ISO); absent when unknown. */
+  createdAt?: string | null;
+}
+
+/** A credit of the bank that cancels a purchase ("Estorno de ..."): the installments it cancelled may still be listed. */
+export interface BankRefund {
+  id: string;
+  description: string;
+  /** Positive cents. */
+  amountCents: number;
+  date?: string | null;
 }
 
 export interface BankInstallment {
@@ -81,8 +94,18 @@ export interface InstallmentCheck {
   matched: number;
   /** Bank installments of purchases still in the open invoice: Prumo gets them with the invoice OFX. */
   waiting: number;
+  /**
+   * Prumo installments of a purchase read from a notification less than `AWAITING_BANK_DAYS` days ago that the bank does
+   * not list yet (Open Finance brings a card purchase a day or two late). Not a divergence: the bank is just behind.
+   */
+  awaitingBank: number;
+  /** Bank installments left out because a refund of the bank cancelled their purchase. */
+  refunded: number;
   divergences: InstallmentDivergence[];
 }
+
+/** A notification purchase younger than this (in days) with no pair at the bank still waits for it. */
+export const AWAITING_BANK_DAYS = 3;
 
 const monthIndex = (month: string): number => Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7)) - 1;
 const fromIndex = (index: number): string => `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, '0')}`;
@@ -113,9 +136,33 @@ export function invoiceRange(fromMonth: string, toMonth: string, closingDay: num
   return { from: first.start.toISOString().slice(0, 10), to: last.end.toISOString().slice(0, 10) };
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const dayNumber = (date: string): number => Date.parse(`${date.slice(0, 10)}T00:00:00.000Z`) / DAY_MS;
+
+/** Lower case, no accents, only letters and digits: "Estorno de \"Mercado*Loja\"" holds "mercado loja". */
+const normalizeText = (text: string): string =>
+  text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+/**
+ * The Pluggy refund line is a CREDIT whose description names the shop ("Estorno de <shop>"); we assume it carries no
+ * installment data. The refund belongs to a bank installment when its text holds the installment's shop text.
+ */
+function refundNamesShop(refundDescription: string, shopDescription: string): boolean {
+  const shop = normalizeText(shopDescription);
+  return shop !== '' && normalizeText(refundDescription).includes(shop);
+}
+
+/** The bank dates a future installment the day before the closing day, but charges it on the closing day (next bill). */
+function isClosingEve(b: BankInstallment, closingDay: number | null): boolean {
+  if (!closingDay || b.status !== 'PENDING' || !b.date) return false;
+  return new Date((dayNumber(b.date) + 1) * DAY_MS).getUTCDate() === closingDay;
+}
+
 export function compareInstallments(input: {
   prumo: readonly PrumoInstallment[];
   bank: readonly BankInstallment[];
+  /** Credits of the bank (refunds) of the same period. */
+  bankRefunds?: readonly BankRefund[];
   closingDay: number | null;
   dueDay: number | null;
   /** 'YYYY-MM-DD' */
@@ -132,12 +179,14 @@ export function compareInstallments(input: {
 
   const pairOf = new Map<string, string>(); // prumo id -> bank id
   const used = new Set<string>();
+  const sameBill = (p: { month: string }, b: BankInstallment & { billMonth: string }) =>
+    b.billMonth === p.month || (isClosingEve(b, input.closingDay) && shiftMonth(b.billMonth, 1) === p.month);
   const sameInstallment = (p: PrumoInstallment, b: BankInstallment) =>
     p.total === b.total && p.number === b.number && Math.abs(p.amountCents - b.amountCents) <= AMOUNT_TOLERANCE_CENTS;
   // First the pairs in the same month, then the closest month for what is left, so identical installments of two plans
   // never swap months.
   for (const p of prumo) {
-    const b = bank.find((c) => !used.has(c.id) && c.billMonth === p.month && sameInstallment(p, c));
+    const b = bank.find((c) => !used.has(c.id) && sameBill(p, c) && sameInstallment(p, c));
     if (b) {
       pairOf.set(p.id, b.id);
       used.add(b.id);
@@ -172,11 +221,19 @@ export function compareInstallments(input: {
   const divergences: InstallmentDivergence[] = [];
   let matched = 0;
   let waiting = 0;
+  let awaitingBank = 0;
+  let refunded = 0;
+  const waitsForBank = (p: PrumoInstallment) =>
+    !!p.sourceRef?.startsWith('notif:') && !!p.createdAt && dayNumber(input.today) - dayNumber(p.createdAt) < AWAITING_BANK_DAYS;
   for (const p of prumo) {
     const bankId = pairOf.get(p.id);
     const b = bankId ? bank.find((c) => c.id === bankId)! : null;
-    if (b && b.billMonth === p.month) {
+    if (b && sameBill(p, b)) {
       matched++;
+      continue;
+    }
+    if (!b && waitsForBank(p)) {
+      awaitingBank++;
       continue;
     }
     divergences.push({
@@ -195,8 +252,30 @@ export function compareInstallments(input: {
       })(),
     });
   }
+  // A refund of the bank cancels one series of the purchase it names: its installments (one per number) that nobody paired
+  // are left over from the cancelled charge, not a purchase Prumo forgot.
+  const cancelled = new Set<string>();
+  for (const refund of input.bankRefunds ?? []) {
+    const left = bank.filter(
+      (b) =>
+        !used.has(b.id) &&
+        !cancelled.has(b.id) &&
+        Math.abs(b.amountCents - refund.amountCents) <= AMOUNT_TOLERANCE_CENTS &&
+        refundNamesShop(refund.description, b.description),
+    );
+    const totals = new Set(left.map((b) => b.total));
+    // One plan size per refund: the one with most installments left over
+    const chosen = [...totals].sort((x, y) => left.filter((b) => b.total === y).length - left.filter((b) => b.total === x).length)[0];
+    const numbers = new Set<number>();
+    for (const b of left.filter((c) => c.total === chosen)) {
+      if (numbers.has(b.number)) continue;
+      numbers.add(b.number);
+      cancelled.add(b.id);
+      refunded++;
+    }
+  }
   for (const b of bank) {
-    if (used.has(b.id)) continue;
+    if (used.has(b.id) || cancelled.has(b.id)) continue;
     // The month of installment 1: a purchase still in the open invoice reaches Prumo with that invoice's OFX.
     if (shiftMonth(b.billMonth, -(b.number - 1)) >= openMonth) {
       waiting++;
@@ -220,5 +299,5 @@ export function compareInstallments(input: {
   }
   const monthOf = (d: InstallmentDivergence) => d.prumoMonth ?? d.bankMonth ?? '';
   divergences.sort((x, y) => monthOf(x).localeCompare(monthOf(y)) || x.description.localeCompare(y.description) || x.number - y.number);
-  return { matched, waiting, divergences };
+  return { matched, waiting, awaitingBank, refunded, divergences };
 }

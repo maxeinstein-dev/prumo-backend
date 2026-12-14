@@ -8,7 +8,7 @@ const divergence = (amountCents: number) => ({
   kind: 'ONLY_PRUMO' as const, description: 'Loja Inventada', number: 1, total: 10, amountCents, prumoMonth: '2027-01', bankMonth: null, transactionId: 'p-1',
   prumo: { transactionId: 'p-1', date: '2026-12-05', month: '2027-01', amountCents }, bank: null,
 });
-const check = (...divs: ReturnType<typeof divergence>[]): InstallmentCheck => ({ matched: 3, waiting: 1, divergences: divs });
+const check = (...divs: ReturnType<typeof divergence>[]): InstallmentCheck => ({ matched: 3, waiting: 1, awaitingBank: 0, refunded: 0, divergences: divs });
 
 function fakeDb(last: { fingerprint: string } | null = null) {
   const created: Array<Record<string, unknown>> = [];

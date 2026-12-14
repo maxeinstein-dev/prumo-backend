@@ -21,7 +21,7 @@ function fingerprintOf(check: InstallmentCheck): string {
   return createHash('sha256').update(JSON.stringify(check.divergences)).digest('hex');
 }
 
-const CLEAN = fingerprintOf({ matched: 0, waiting: 0, divergences: [] });
+const CLEAN = fingerprintOf({ matched: 0, waiting: 0, awaitingBank: 0, refunded: 0, divergences: [] });
 
 export async function recordInstallmentCheck(
   db: InstallmentLogDb,

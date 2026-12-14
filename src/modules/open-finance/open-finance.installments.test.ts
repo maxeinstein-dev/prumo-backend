@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { compareInstallments, dueMonthOf, invoiceMonthOf, type BankInstallment, type InstallmentDivergence, type PrumoInstallment } from './open-finance.installments.js';
+import { compareInstallments, dueMonthOf, invoiceMonthOf, type BankInstallment, type BankRefund, type InstallmentDivergence, type PrumoInstallment } from './open-finance.installments.js';
 
 // Invented values only. Card closing on day 2: the invoice labelled 2027-01 runs from 2 Dec to 1 Jan.
 const CLOSING = 2;
@@ -98,7 +98,7 @@ describe('compareInstallments', () => {
       fromMonth: '2026-11',
       toMonth: '2027-12',
     });
-    expect(result).toEqual({ matched: 1, waiting: 0, divergences: [] });
+    expect(result).toEqual({ matched: 1, waiting: 0, awaitingBank: 0, refunded: 0, divergences: [] });
   });
 
   it('the same installment on both sides, in the same invoice month, is a match (1 cent apart still matches)', () => {
@@ -106,7 +106,7 @@ describe('compareInstallments', () => {
       [prumo('2026-12-01', 3, 10, 12345), prumo('2027-01-01', 4, 10, 12345)],
       [bank('2026-12', 3, 10, 12345, 'POSTED'), bank('2027-01', 4, 10, 12346)],
     );
-    expect(result).toEqual({ matched: 2, waiting: 0, divergences: [] });
+    expect(result).toEqual({ matched: 2, waiting: 0, awaitingBank: 0, refunded: 0, divergences: [] });
   });
 
   it('the bank moved an installment to another invoice (anticipated): different month, both months shown', () => {
@@ -132,13 +132,15 @@ describe('compareInstallments', () => {
     expect({ ...result, divergences: core(result.divergences) }).toEqual({
       matched: 0,
       waiting: 0,
+      awaitingBank: 0,
+      refunded: 0,
       divergences: [{ kind: 'ONLY_BANK', description: 'OUTRA LOJA', number: 2, total: 3, amountCents: 7000, prumoMonth: null, bankMonth: '2027-01', transactionId: null }],
     });
   });
 
   it('a new purchase whose first installment is in the open invoice waits for its OFX: counted, not a divergence', () => {
     const result = run([], [bank('2027-01', 1, 3, 7000), bank('2027-02', 2, 3, 7000), bank('2027-03', 3, 3, 7000)]);
-    expect(result).toEqual({ matched: 0, waiting: 3, divergences: [] });
+    expect(result).toEqual({ matched: 0, waiting: 3, awaitingBank: 0, refunded: 0, divergences: [] });
   });
 
   it('a different amount or a different plan size never matches', () => {
@@ -152,7 +154,7 @@ describe('compareInstallments', () => {
       [prumo('2027-01-01', 2, 3, 1500), prumo('2027-02-01', 2, 3, 1500)],
       [bank('2027-02', 2, 3, 1500), bank('2027-01', 2, 3, 1500)],
     );
-    expect(result).toEqual({ matched: 2, waiting: 0, divergences: [] });
+    expect(result).toEqual({ matched: 2, waiting: 0, awaitingBank: 0, refunded: 0, divergences: [] });
   });
 
   it('a same-month pair is never broken to serve the nearest month of another installment', () => {
@@ -169,11 +171,136 @@ describe('compareInstallments', () => {
       [prumo('2026-10-01', 1, 10, 900), prumo('2028-06-01', 9, 10, 900)],
       [bank('2026-10', 1, 10, 900, 'POSTED'), bank(null, 3, 4, 100), bank('2027-01', 1, 1, 100)],
     );
-    expect(result).toEqual({ matched: 0, waiting: 0, divergences: [] });
+    expect(result).toEqual({ matched: 0, waiting: 0, awaitingBank: 0, refunded: 0, divergences: [] });
   });
 
   it('divergences come by month, then description, then installment number', () => {
     const result = run([prumo('2027-02-01', 2, 2, 100, 'B'), prumo('2026-12-01', 1, 2, 100, 'B'), prumo('2027-02-01', 1, 2, 300, 'A')], []);
     expect(result.divergences.map((d) => `${d.prumoMonth} ${d.description} ${d.number}`)).toEqual(['2026-12 B 1', '2027-02 A 1', '2027-02 B 2']);
+  });
+});
+
+describe('refunds of the bank (a refunded purchase leaves installments at the bank that must not be charged)', () => {
+  const refund = (description: string, cents: number): BankRefund => ({ id: `r-${++seq}`, description, amountCents: cents, date: '2026-10-22' });
+  const runR = (p: PrumoInstallment[], b: BankInstallment[], refunds: BankRefund[]) =>
+    compareInstallments({ prumo: p, bank: b, bankRefunds: refunds, closingDay: CLOSING, dueDay: 9, today: TODAY, fromMonth: '2026-11', toMonth: '2027-12' });
+
+  it('a purchase in 2x refunded after its first installment: the 2/2 the bank still lists is not a divergence', () => {
+    const result = runR([], [bank('2026-12', 2, 2, 19110, 'PENDING', 'MERCADO*LOJAEXEMPLO')], [refund('Estorno de "Mercado*LojaExemplo"', 19111)]);
+    expect(result).toMatchObject({ matched: 0, divergences: [], refunded: 1 });
+  });
+
+  it('a purchase charged twice with one charge refunded: the bank lists two series, Prumo has one, nothing diverges', () => {
+    const p = [prumo('2026-11-23', 1, 18, 31713, 'Loja Dupla'), prumo('2026-12-23', 2, 18, 31713, 'Loja Dupla'), prumo('2027-01-23', 3, 18, 31712, 'Loja Dupla')];
+    const real = [bank('2026-12', 1, 18, 31713, 'POSTED', 'LOJA DUPLA'), bank('2027-01', 2, 18, 31713, 'PENDING', 'LOJA DUPLA'), bank('2027-02', 3, 18, 31712, 'PENDING', 'LOJA DUPLA')];
+    const ghost = [bank('2026-12', 1, 18, 31713, 'POSTED', 'LOJA DUPLA'), bank('2027-01', 2, 18, 31713, 'PENDING', 'LOJA DUPLA'), bank('2027-02', 3, 18, 31712, 'PENDING', 'LOJA DUPLA')];
+    const result = runR(p, [...real, ...ghost], [refund('Estorno de Loja Dupla - NuPay', 31713)]);
+    expect(result).toMatchObject({ matched: 3, divergences: [], refunded: 3 });
+  });
+
+  it('control: without the refund the same two series are a divergence (the extra series is only at the bank)', () => {
+    const p = [prumo('2026-11-23', 1, 18, 31713, 'Loja Dupla')];
+    const b = [bank('2026-12', 1, 18, 31713, 'POSTED', 'LOJA DUPLA'), bank('2026-12', 1, 18, 31713, 'POSTED', 'LOJA DUPLA')];
+    const result = runR(p, b, []);
+    expect(result.refunded).toBe(0);
+    expect(core(result.divergences).map((d) => d.kind)).toEqual(['ONLY_BANK']);
+  });
+
+  it('control: one refund takes off one series only; a second extra series stays a divergence', () => {
+    const series = () => [bank('2026-12', 1, 3, 5000, 'POSTED', 'LOJA TRIPLA'), bank('2027-01', 2, 3, 5000, 'PENDING', 'LOJA TRIPLA'), bank('2027-02', 3, 3, 5000, 'PENDING', 'LOJA TRIPLA')];
+    const result = runR([], [...series(), ...series()], [refund('Estorno de Loja Tripla', 5000)]);
+    expect(result.refunded).toBe(3);
+    expect(core(result.divergences).map((d) => `${d.kind}${d.number}`)).toEqual(['ONLY_BANK1', 'ONLY_BANK2', 'ONLY_BANK3']);
+  });
+
+  it('control: a refund of another amount or another shop does not hide the installments', () => {
+    const b = () => [bank('2027-01', 2, 3, 5000, 'PENDING', 'LOJA TRIPLA')];
+    for (const r of [refund('Estorno de Loja Tripla', 4400), refund('Estorno de Outra Loja', 5000)]) {
+      const result = runR([], b(), [r]);
+      expect(result.refunded).toBe(0);
+      expect(core(result.divergences).map((d) => d.kind)).toEqual(['ONLY_BANK']);
+    }
+  });
+
+  it('control: a refund never hides a divergence on the Prumo side', () => {
+    const p = prumo('2027-02-01', 3, 3, 5000, 'Loja Tripla');
+    const result = runR([p], [], [refund('Estorno de Loja Tripla', 5000)]);
+    expect(core(result.divergences).map((d) => d.kind)).toEqual(['ONLY_PRUMO']);
+  });
+});
+
+describe('installment dated the eve of the closing day', () => {
+  // Closing on day 2: the bank dates a future installment on day 1 (bill of that month) but charges it on the closing
+  // day, which already opens the next bill. Prumo has it on day 2.
+  it('a PENDING installment dated the eve of the closing, one month before Prumo, is the same installment', () => {
+    const p = prumo('2026-12-02', 5, 10, 33377, 'Loja Exemplo');
+    const b = { ...bank('2026-12', 5, 10, 33377, 'PENDING', 'LOJA EXEMPLO'), date: '2026-12-01' };
+    expect(run([p], [b])).toMatchObject({ matched: 1, divergences: [] });
+  });
+
+  it('control: POSTED on the eve keeps being a month divergence', () => {
+    const p = prumo('2026-12-02', 5, 10, 33377);
+    const b = { ...bank('2026-12', 5, 10, 33377, 'POSTED'), date: '2026-12-01' };
+    expect(core(run([p], [b]).divergences).map((d) => d.kind)).toEqual(['MONTH']);
+  });
+
+  it('control: PENDING on another day keeps being a month divergence', () => {
+    const p = prumo('2026-12-02', 5, 10, 33377);
+    const b = { ...bank('2026-12', 5, 10, 33377, 'PENDING'), date: '2026-12-15' };
+    expect(core(run([p], [b]).divergences).map((d) => d.kind)).toEqual(['MONTH']);
+  });
+
+  it('control: PENDING on the eve but two months away (or the bank a month after Prumo) is still a month divergence', () => {
+    const eve = (month: string) => ({ ...bank(month, 5, 10, 33377, 'PENDING'), date: '2026-12-01' });
+    expect(core(run([prumo('2027-02-02', 5, 10, 33377)], [eve('2026-12')]).divergences).map((d) => d.kind)).toEqual(['MONTH']);
+    expect(core(run([prumo('2026-11-05', 5, 10, 33377)], [eve('2027-01')]).divergences).map((d) => d.kind)).toEqual(['MONTH']);
+  });
+
+  it('a bank row without date or a card without closing day gets no such tolerance', () => {
+    const p = prumo('2026-12-02', 5, 10, 33377);
+    expect(core(run([p], [bank('2026-12', 5, 10, 33377, 'PENDING')]).divergences).map((d) => d.kind)).toEqual(['MONTH']);
+    const b = { ...bank('2026-12', 5, 10, 33377, 'PENDING'), date: '2026-12-01' };
+    const noClosing = compareInstallments({ prumo: [prumo('2026-12-02', 5, 10, 33377)], bank: [b], closingDay: null, dueDay: null, today: TODAY, fromMonth: '2026-11', toMonth: '2027-12' });
+    expect(noClosing.matched).toBe(1); // same calendar month without a closing day: equal on its own
+  });
+});
+
+describe('recent purchase from a notification the bank does not have yet', () => {
+  const notif = (date: string, number: number, total: number, cents: number, createdAt: string, sourceRef = 'notif:abc123'): PrumoInstallment => ({
+    ...prumo(date, number, total, cents, 'Loja Recente'),
+    sourceRef,
+    createdAt,
+  });
+  const runT = (p: PrumoInstallment[], b: BankInstallment[] = []) => compareInstallments({ prumo: p, bank: b, closingDay: CLOSING, dueDay: 9, today: '2026-12-14', fromMonth: '2026-11', toMonth: '2027-12' });
+
+  it('all the installments (this one and the future ones) wait for the bank: counted apart, not a divergence', () => {
+    const created = '2026-12-14T12:55:00.000Z';
+    const result = runT([notif('2026-12-13', 1, 3, 4400, created), notif('2027-01-12', 2, 3, 4400, created), notif('2027-02-12', 3, 3, 4400, created)]);
+    expect(result).toMatchObject({ matched: 0, waiting: 0, awaitingBank: 3, divergences: [] });
+  });
+
+  it('control: three days or more without the bank is a divergence again', () => {
+    const result = runT([notif('2026-12-10', 1, 3, 4400, '2026-12-11T09:00:00.000Z')]);
+    expect(result.awaitingBank).toBe(0);
+    expect(core(result.divergences).map((d) => d.kind)).toEqual(['ONLY_PRUMO']);
+    expect(runT([notif('2026-12-12', 1, 3, 4400, '2026-12-12T09:00:00.000Z')]).awaitingBank).toBe(1); // two days: still waits
+  });
+
+  it('control: a recent row that does not come from a notification (sheet, OFX) is a divergence', () => {
+    const result = runT([notif('2026-12-13', 1, 3, 4400, '2026-12-14T12:55:00.000Z', 'maxfin:2026-12:credit:3')]);
+    expect(result.awaitingBank).toBe(0);
+    expect(core(result.divergences).map((d) => d.kind)).toEqual(['ONLY_PRUMO']);
+  });
+
+  it('control: a recent notification row the bank already has in another month is still a month divergence', () => {
+    const p = notif('2026-12-13', 1, 3, 4400, '2026-12-14T12:55:00.000Z');
+    const result = runT([p], [bank('2027-02', 1, 3, 4400)]);
+    expect(result.awaitingBank).toBe(0);
+    expect(core(result.divergences).map((d) => d.kind)).toEqual(['MONTH']);
+  });
+
+  it('a row without creation date is never waiting', () => {
+    const p = { ...prumo('2026-12-13', 1, 3, 4400), sourceRef: 'notif:abc' };
+    expect(runT([p]).awaitingBank).toBe(0);
   });
 });

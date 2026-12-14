@@ -73,13 +73,13 @@ describe('the log of installment differences', () => {
     await app.inject({ method: 'GET', url: `/open-finance/cards?householdId=${HH}`, headers: AUTH });
     const { record } = vi.mocked(checkCards).mock.calls[0][0];
     expect(record).toBeTypeOf('function');
-    const check = { matched: 1, waiting: 0, divergences: [] };
+    const check = { matched: 1, waiting: 0, awaitingBank: 0, refunded: 0, divergences: [] };
     await record!('acc-card', check);
     expect(recordInstallmentCheck).toHaveBeenCalledWith(expect.anything(), { householdId: HH, accountId: 'acc-card', check });
   });
 
   it('GET /open-finance/cards/installment-log: a member reads the latest records of the household, newest first', async () => {
-    log.findMany.mockResolvedValueOnce([{ id: 'r1', accountId: 'acc-card', checkedAt: '2026-12-05T13:00:00.000Z', matched: 3, waiting: 0, divergences: [] }]);
+    log.findMany.mockResolvedValueOnce([{ id: 'r1', accountId: 'acc-card', checkedAt: '2026-12-05T13:00:00.000Z', matched: 3, waiting: 0, awaitingBank: 0, refunded: 0, divergences: [] }]);
     const res = await app.inject({ method: 'GET', url: `/open-finance/cards/installment-log?householdId=${HH}`, headers: AUTH });
     expect(res.statusCode).toBe(200);
     expect(res.json().data.records).toHaveLength(1);
