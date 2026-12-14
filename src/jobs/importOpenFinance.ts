@@ -16,6 +16,7 @@ import { prisma } from '../shared/db/prisma.js';
 import { importOpenFinance, type ImportDb, type ImportResult } from '../modules/open-finance/open-finance.import.js';
 import { ymd } from '../modules/open-finance/open-finance.analyze.js';
 import { syncFixedIncomeAnchors, type FixedIncomeDb, type FixedIncomeSyncResult } from '../modules/open-finance/open-finance.fixed-income.js';
+import { autoConfirmYieldsQuietly } from '../modules/captures/capture-yield.js';
 import { createPluggyClient } from '../modules/open-finance/pluggy.client.js';
 
 export class OpenFinanceJobError extends Error {
@@ -112,7 +113,11 @@ async function main() {
     const client = createPluggyClient({ clientId: process.env.PLUGGY_CLIENT_ID, clientSecret: process.env.PLUGGY_CLIENT_SECRET });
     const summary = await runOpenFinanceJob({
       db: prisma as unknown as JobDb,
-      runImport: ({ householdId }) => importOpenFinance({ householdId, db: prisma as unknown as ImportDb, client }),
+      runImport: async ({ householdId }) => {
+        const imported = await importOpenFinance({ householdId, db: prisma as unknown as ImportDb, client });
+        await autoConfirmYieldsQuietly(householdId); // the yield drafts just made confirm themselves (Rendimentos)
+        return imported;
+      },
       runFixedIncome: ({ householdId }) =>
         syncFixedIncomeAnchors({ householdId, db: prisma as unknown as FixedIncomeDb, client, today: ymd(new Date()) }),
     });

@@ -72,6 +72,8 @@ model Household {
   name      String
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
+  // Yields (daily yield of an account, income of a fund) confirm themselves as "Rendimentos" (capture-yield.ts)
+  autoConfirmYields Boolean @default(true) @map("auto_confirm_yields")
 
   // Relations
   members               HouseholdMember[]

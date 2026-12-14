@@ -22,6 +22,7 @@ import { TRANSFER_WINDOW_MS, isTransferIn, isTransferOut, ownTransferPairs } fro
 import { effectiveAccountRules } from './capture-bank-accounts.js';
 import { captureFacts, sameEntryWhere } from './capture-existing-match.js';
 import { capturesThatMayPayBills } from './capture-payment.query.js';
+import { autoConfirmYields } from './capture-yield.js';
 
 /**
  * A notice is dismissed (decided 13/11/2026; "restore" brings it back); anything else waits for the user. XP (P21 L6): a
@@ -178,6 +179,17 @@ export async function ingestCaptures(
     scope.householdId,
     [...firstByKey.values()].filter((e) => created.has(e.dedupKey)).map((e) => ({ dedupKey: e.dedupKey, postedAt: e.postedAt, package: e.item.package, parsed: e.parsed })),
   );
+
+  // Yields confirm themselves (capture-yield.ts). The captures are already stored: a failure here only leaves the yield
+  // pending in the box (the sweep POST /captures/auto-confirm-yields or the next intake takes it).
+  const yieldKeys = [...firstByKey.values()].filter((e) => created.has(e.dedupKey)).map((e) => e.dedupKey);
+  if (yieldKeys.length > 0) {
+    try {
+      await autoConfirmYields(scope.householdId, { dedupKeys: yieldKeys });
+    } catch {
+      /* stays pending */
+    }
+  }
 
   const reported = new Set<string>();
   const results: CaptureResult[] = prepared.map(({ dedupKey, parsed, ignored }) => {

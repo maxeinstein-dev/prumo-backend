@@ -30,6 +30,7 @@ import * as capturesService from './captures.service.js';
 import * as xp from './captures.xp.js';
 import * as capturePayment from './captures.payment.js';
 import { findPossibleMatches } from './capture-existing-match.js';
+import { autoConfirmYields } from './capture-yield.js';
 
 // A device posts in small bursts, so 120 requests a minute is far above real use and still bounds a leaked token.
 // Keyed by the token hash (not the token) so every device has its own budget behind the same NAT/proxy; without a
@@ -436,6 +437,20 @@ export async function captureRoutes(app: FastifyInstance) {
     const householdId = await resolveHousehold(request, query.householdId);
     await requireEditor(request, householdId);
     return reply.send({ success: true, data: await capturesService.reparseCaptures(householdId) });
+  });
+
+  /**
+   * POST /captures/auto-confirm-yields : confirms now the pending yields of the household (the daily yield of a linked
+   * account, the income of a fund on the XP), by the rule of capture-yield.ts. Nothing when the household turned it off.
+   */
+  app.post('/auto-confirm-yields', {
+    ...jwt,
+    schema: { ...jwtRoute, description: 'Confirm the pending yields (Rendimentos) of the household by themselves (EDITOR+)', response: { 200: objectResponse } },
+  }, async (request, reply) => {
+    const query = captureActionQuerySchema.parse(request.query);
+    const householdId = await resolveHousehold(request, query.householdId);
+    await requireEditor(request, householdId);
+    return reply.send({ success: true, data: await autoConfirmYields(householdId) });
   });
 
   /** POST /captures/:id/dismiss : PENDING -> DISMISSED (idempotent). */

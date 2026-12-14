@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { autoConfirmYieldsQuietly } from '../captures/capture-yield.js';
 import { z } from 'zod';
 
 import { prisma } from '../../shared/db/prisma.js';
@@ -293,6 +294,7 @@ export async function openFinanceRoutes(app: FastifyInstance) {
     const data = await withPluggyErrors(() =>
       importOpenFinance({ householdId, db: prisma as unknown as ImportDb, client: clientFromEnv() }),
     );
+    await autoConfirmYieldsQuietly(householdId); // the yield drafts just made confirm themselves (Rendimentos)
     return reply.send({ success: true, data });
   });
 

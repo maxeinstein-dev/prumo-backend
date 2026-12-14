@@ -152,6 +152,14 @@ export const portfolioEvolutionQuerySchema = z
     period: z.enum(EVOLUTION_PERIODS).default('12m'),
   })
   .strict();
+/** GET /investments/income (14/12/2026): income by month and by asset, `months` months from `from` (default: ending now). */
+export const incomeSummaryQuerySchema = z
+  .object({
+    householdId: z.string().uuid().optional(),
+    from: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'from must be YYYY-MM').optional(),
+    months: z.coerce.number().int().min(1).max(36).default(12),
+  })
+  .strict();
 /** GET /investments/portfolio/income (carteira L13): the periods of the Evolution that have months. */
 export const portfolioIncomeQuerySchema = z
   .object({

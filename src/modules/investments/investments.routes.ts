@@ -19,6 +19,7 @@ import {
   compareOffersBodySchema,
   portfolioEvolutionQuerySchema,
   portfolioIncomeQuerySchema,
+  incomeSummaryQuerySchema,
   portfolioQuerySchema,
   positionParamsSchema,
   updatePositionSchema,
@@ -30,6 +31,7 @@ import { ForbiddenError } from '../../shared/errors/index.js';
 import { loadPortfolio } from './portfolio.loader.js';
 import { loadPortfolioEvolution } from './portfolio-evolution.loader.js';
 import { loadPortfolioIncome } from './portfolio-income.loader.js';
+import { loadIncomeSummary } from '../yields/income-summary.js';
 import { loadPortfolioBenchmarks } from './portfolio-benchmarks.loader.js';
 import { loadOfferComparison } from './fixed-income-rates.loader.js';
 import { saveManualQuote } from './manual-quote.js';
@@ -88,6 +90,19 @@ export async function investmentRoutes(app: FastifyInstance) {
     const ownerUserId = query.owner === 'all' ? undefined : (query.owner ?? membership.userId);
     const data = await loadPortfolioEvolution({ householdId, accountId: query.accountId, ownerUserId, assetClass: query.class, period: query.period });
     return reply.send({ success: true, data });
+  });
+
+  /**
+   * GET /investments/income?householdId=&from=YYYY-MM&months=N : the income of the household by month and by asset (the
+   * funds by ticker, the account yield apart, the income with no asset as "Sem ativo"), in cents. See income-summary.ts.
+   */
+  app.get('/income', {
+    schema: { description: 'Income (proventos) by month and by asset, and the yield of the accounts, in cents', tags, security, response: { 200: dataObject } },
+  }, async (request, reply) => {
+    const query = incomeSummaryQuerySchema.parse(request.query ?? {});
+    const householdId = query.householdId ?? (await ensurePersonalHousehold(request));
+    await requireHouseholdMember(request, householdId);
+    return reply.send({ success: true, data: await loadIncomeSummary(householdId, { from: query.from, months: query.months }) });
   });
 
   /**
