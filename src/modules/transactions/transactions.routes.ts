@@ -31,6 +31,7 @@ import * as transactionsService from './transactions.service.js';
 import { assertUpdateKeepsShares, recalculateSharesOnAmountEdit, type SharesAfterEdit } from '../people/shares.service.js';
 import { followLastAmountInTx } from '../recurring-transactions/recurring-follow.js';
 import * as transactionSplitsService from './transaction-splits.service.js';
+import { assertPayerExpenseUpdate, syncPayerShareInTx } from './payer-expense.js';
 
 export async function transactionRoutes(app: FastifyInstance) {
   // All routes require authentication
@@ -538,6 +539,9 @@ export async function transactionRoutes(app: FastifyInstance) {
       const existingTransaction = await transactionsService.getTransaction(transactionId);
       await requireEditor(request, existingTransaction.householdId);
 
+      // An expense paid by another person stays an expense with no account (P44)
+      assertPayerExpenseUpdate(existingTransaction, input);
+
       // Shares of other people must keep fitting the transaction (route-level: internal flows are not blocked)
       await assertUpdateKeepsShares(existingTransaction.householdId, transactionId, existingTransaction, input);
 
@@ -556,6 +560,8 @@ export async function transactionRoutes(app: FastifyInstance) {
             if (input.amount !== undefined) {
               sharesAfter = await recalculateSharesOnAmountEdit(tx, existingTransaction.householdId, transactionId, Number(existingTransaction.amount), input.amount);
             }
+            // The managed share of an expense paid by another person follows the amount and `paid` (P44)
+            if (existingTransaction.paidByPersonId) await syncPayerShareInTx(tx, transactionId);
           },
         }
       );

@@ -385,6 +385,10 @@ model Transaction {
   householdId            String          @map("household_id") @db.Uuid
   type                   TransactionType @default(INCOME) // Tipo de transação: INCOME, EXPENSE, TRANSFER, ALLOCATION
   accountId              String?         @map("account_id") @db.Uuid // Para INCOME/EXPENSE
+  // P44: another person paid this expense (it is still the user's own spending). Then there is no account (nothing
+  // leaves one) and, once paid, one managed I_OWE_THEM share (source 'payer') holds what is owed to the person. The
+  // rule lives in transactions/payer-expense.ts; a CHECK keeps "payer implies expense without account".
+  paidByPersonId         String?         @map("paid_by_person_id") @db.Uuid
   categoryName           String?         @map("category_name") @db.VarChar(50) // Nullable para TRANSFER/ALLOCATION
   amount                 Decimal         @db.Decimal(15, 2)
   // Forecast of a recurrence occurrence when it was generated (full amount, before an early-payment discount). Never
@@ -429,6 +433,7 @@ model Transaction {
   // Relations
   household            Household             @relation(fields: [householdId], references: [id], onDelete: Cascade)
   account              Account?              @relation("TransactionAccount", fields: [accountId], references: [id], onDelete: SetNull)
+  paidByPerson         Person?               @relation("TransactionPaidBy", fields: [paidByPersonId], references: [id], onDelete: NoAction)
   fromAccount          Account?              @relation("TransactionFromAccount", fields: [fromAccountId], references: [id], onDelete: SetNull)
   toAccount            Account?              @relation("TransactionToAccount", fields: [toAccountId], references: [id], onDelete: SetNull)
   relatedAccount       Account?              @relation("TransactionRelatedAccount", fields: [relatedEntityId], references: [id], onDelete: SetNull)
@@ -446,6 +451,7 @@ model Transaction {
   @@index([householdId, date])
   @@index([householdId, competenceMonth])
   @@index([householdId, invoicePaymentAccountId])
+  @@index([householdId, paidByPersonId])
   @@index([householdId, categoryName])
   @@index([householdId, type])
   @@index([accountId])
@@ -614,6 +620,9 @@ model RecurringTransaction {
   id           String              @id @default(uuid()) @db.Uuid
   householdId  String              @map("household_id") @db.Uuid
   accountId    String              @map("account_id") @db.Uuid
+  // P44: the person who pays the bills of this recurrence (null: I pay, by the account). `accountId` stays required and
+  // then is only a reference account, never debited. Used from L4 on.
+  paidByPersonId String?           @map("paid_by_person_id") @db.Uuid
   categoryName String              @map("category_name") @db.VarChar(50)
   amount       Decimal             @db.Decimal(15, 2)
   description  String?
@@ -651,6 +660,7 @@ model RecurringTransaction {
   // Relations
   household    Household     @relation(fields: [householdId], references: [id], onDelete: Cascade)
   account      Account       @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  paidByPerson Person?       @relation("RecurringPaidBy", fields: [paidByPersonId], references: [id], onDelete: NoAction)
   transactions Transaction[]
   employment   Employment?
   employmentItem EmploymentItem?
@@ -740,6 +750,8 @@ model Person {
   settlements Settlement[]
   employments Employment[]
   recurringShares RecurringTransactionShare[]
+  paidTransactions Transaction[]       @relation("TransactionPaidBy")
+  paidRecurrences  RecurringTransaction[] @relation("RecurringPaidBy")
 
   @@index([householdId])
   @@map("people")

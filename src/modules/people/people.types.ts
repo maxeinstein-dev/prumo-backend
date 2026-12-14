@@ -37,7 +37,8 @@ export interface LedgerEntryDto {
   transactionId: string | null;
   transactionAmount: number | null;
   note: string | null;
-  source: 'manual' | 'import' | null;
+  /** 'payer': the line of an expense another person paid ("Despesa paga por ela"); kept by the server. */
+  source: 'manual' | 'import' | 'payer' | null;
   /** Set when the linked transaction is an installment of a purchase ("2/3"); null otherwise. */
   installmentNumber: number | null;
   totalInstallments: number | null;
@@ -56,7 +57,7 @@ export interface TransactionShareDto {
   direction: ShareDirection;
   amount: number;
   note: string | null;
-  source: 'manual' | 'import';
+  source: 'manual' | 'import' | 'payer';
 }
 
 export interface TransactionSharesResponse {

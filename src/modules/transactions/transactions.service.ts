@@ -31,6 +31,7 @@ import type {
   CreateInstallmentPurchaseInput,
 } from './transactions.schema.js';
 import { PAGINATED_TRANSACTION_ORDER } from './transaction-order.js';
+import { assertPayerExpenseCreate, assertPayerUsable, syncPayerShareInTx } from './payer-expense.js';
 import { effectiveClosingDay } from '../accounts/closing-day.js';
 import { installmentAmountsCents, installmentDates } from './installment-rule.js';
 
@@ -244,15 +245,31 @@ export async function createTransaction(
   const isRefund = input.isRefund === true;
   assertValidRefund(isRefund, transactionType);
   const isSplit = input.isSplit === true && input.splits && input.splits.length > 0;
-  
+  // P44: an expense paid by another person leaves no account, is not split with others and has no installments
+  const payerId = input.paidByPersonId ?? null;
+  if (payerId) {
+    assertPayerExpenseCreate({
+      type: transactionType,
+      accountId,
+      isSplit: input.isSplit === true || (input.splits?.length ?? 0) > 0,
+      installmentId: input.installmentId,
+      installmentNumber: input.installmentNumber,
+      totalInstallments: input.totalInstallments,
+      attachmentUrl: input.attachmentUrl,
+      isRefund,
+    });
+  }
+
   const result = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
     // A custom category must still exist when the row is written (a merge/delete holds it FOR UPDATE), also with an explicit type.
     await lockCustomCategory(tx, householdId, categoryName);
+    if (payerId) await assertPayerUsable(tx, householdId, payerId, userId);
     const transaction = await tx.transaction.create({
       data: {
         householdId,
         type: transactionType,
         accountId,
+        ...(payerId && { paidByPersonId: payerId }),
         categoryName,
         amount: new Prisma.Decimal(amount),
         description,
@@ -279,6 +296,7 @@ export async function createTransaction(
         toAccount: {
           select: { id: true, name: true, type: true },
         },
+        paidByPerson: { select: { id: true, name: true } },
         relatedAccount: {
           select: { id: true, name: true, type: true },
         },
@@ -515,6 +533,9 @@ export async function createTransaction(
       }
     }
 
+    // P44: the managed "I owe them" share of an expense paid by another person (none while it is pending)
+    if (payerId) await syncPayerShareInTx(tx, transaction.id);
+
     // Caller's writes that must commit (or roll back) together with the transaction
     if (hooks?.inTransaction) await hooks.inTransaction(tx, transaction);
 
@@ -534,6 +555,7 @@ export async function createTransaction(
       toAccount: {
         select: { id: true, name: true, type: true },
       },
+      paidByPerson: { select: { id: true, name: true } },
       relatedAccount: {
         select: { id: true, name: true, type: true },
       },
@@ -730,6 +752,7 @@ export async function getTransaction(transactionId: string) {
       toAccount: {
         select: { id: true, name: true, type: true },
       },
+      paidByPerson: { select: { id: true, name: true } },
       relatedAccount: {
         select: { id: true, name: true, type: true },
       },
@@ -780,6 +803,7 @@ export async function getTransactionWithHousehold(
       toAccount: {
         select: { id: true, name: true, type: true },
       },
+      paidByPerson: { select: { id: true, name: true } },
       relatedAccount: {
         select: { id: true, name: true, type: true },
       },
@@ -920,6 +944,7 @@ export async function listTransactions(query: ListTransactionsQuery) {
       toAccount: {
         select: { id: true, name: true, type: true },
       },
+      paidByPerson: { select: { id: true, name: true } },
       relatedAccount: {
         select: { id: true, name: true, type: true },
       },
