@@ -133,17 +133,26 @@ export interface CashFlowParams {
   locale?: AppLocale;
 }
 
+export interface CollectedCashFlow {
+  currency: string | null;
+  /** Free balance at the start (what the accounts hold minus what the savings goals keep inside them). */
+  startingBalanceCents: number;
+  allocatedCents: number;
+  events: CashFlowEventInput[];
+  unassignedInvoices: UnassignedInvoiceInput[];
+}
+
 /**
- * Loads what the projection needs and builds it. One account, or all the active cash accounts of the household (a
+ * P45 L2: every event of the cash flow from `today` up to `end` (both 'YYYY-MM-DD'), before the day-by-day build:
+ * pending entries, recurrences (with the calculated salary), 13th, vacation and FGTS, card invoices on their due date and
+ * the planned contributions of the savings goals. One account, or all the active cash accounts of the household (a
  * transfer between two of them is always paid, so it never shows as a pending entry and adds up to zero in the set).
  * Queries are per kind, never per day: accounts, pending entries, recurrences (+ the occurrences already generated),
- * the last payment of each card, and one invoice calculation per card and month of the period.
+ * the last payment of each card, and one invoice calculation per card and month of the period. It is the one source of
+ * events: the cash flow and the month-by-month forecast are both built on it.
  */
-export async function loadCashFlow(params: CashFlowParams): Promise<CashFlowProjection & { currency: string | null }> {
-  const { householdId, days } = params;
-  // "Today" is the Sao Paulo day (P34 L2): a bill due today is not "atrasado" before the day ends there
-  const today = params.today ? dayString(params.today) : saoPauloToday();
-  const end = addDays(today, days);
+export async function collectCashFlowEvents(params: { householdId: string; accountId?: string; today: string; end: string; locale?: AppLocale }): Promise<CollectedCashFlow> {
+  const { householdId, today, end } = params;
   const endUtc = new Date(Date.UTC(Number(end.slice(0, 4)), Number(end.slice(5, 7)) - 1, Number(end.slice(8, 10))));
 
   const accounts = await prisma.account.findMany({ where: { householdId, isActive: true } });
@@ -183,15 +192,87 @@ export async function loadCashFlow(params: CashFlowParams): Promise<CashFlowProj
     const payroll = await loadPayrollLinks(householdId);
     events.push(...(await pendingEvents(householdId, [...scopeIds], endUtc, today)));
     events.push(...(await recurrenceEvents(householdId, [...scopeIds], today, end, payroll)));
-    events.push(...payrollEvents(payroll, scopeIds, today, end, params.locale));
+    events.push(...(await withoutReceivedPayroll(householdId, payrollEvents(payroll, scopeIds, today, end, params.locale), today, endUtc)));
     const invoices = await invoiceEvents(householdId, accounts, scopeIds, today, end);
     events.push(...invoices.events);
     unassignedInvoices.push(...invoices.unassigned);
     events.push(...(await reserveEvents(householdId, goals, today, end)));
   }
 
+  // The goal contributions are planned by whole months: what falls after the end is not part of the period
+  return { currency: scope[0]?.currency ?? null, startingBalanceCents, allocatedCents, events: events.filter((e) => e.date <= end), unassignedInvoices };
+}
+
+/**
+ * Loads what the projection needs and builds it: the events of `collectCashFlowEvents` over `days` days from today,
+ * placed day by day on the free balance.
+ */
+export async function loadCashFlow(params: CashFlowParams): Promise<CashFlowProjection & { currency: string | null }> {
+  const { householdId, days } = params;
+  // "Today" is the Sao Paulo day (P34 L2): a bill due today is not "atrasado" before the day ends there
+  const today = params.today ? dayString(params.today) : saoPauloToday();
+  const end = addDays(today, days);
+  const { currency, startingBalanceCents, allocatedCents, events, unassignedInvoices } = await collectCashFlowEvents({
+    householdId,
+    accountId: params.accountId,
+    today,
+    end,
+    locale: params.locale,
+  });
   const projection = buildCashFlow({ startingBalanceCents, allocatedCents, today, days, events, unassignedInvoices });
-  return { currency: scope[0]?.currency ?? null, ...projection };
+  return { currency, ...projection };
+}
+
+/**
+ * An event of an employment (13th, vacation, FGTS withdrawal, benefit) that the user already launched this month is not
+ * forecast again. The launched entry is not linked to the employment, so it is matched the way the other forecasts match
+ * what was entered by hand: an income of the account that receives the money, in the month of the event, not linked to a
+ * recurrence, within a few percent of the forecast amount (the bank rarely pays exactly the estimate). Each launched entry
+ * covers one event, the nearest in amount; a pending one counts too (it is already a pending event of the flow).
+ */
+const RECEIVED_TOLERANCE = 0.05;
+const RECEIVED_MIN_TOLERANCE_CENTS = 100;
+
+export function withoutReceived(
+  events: readonly CashFlowEventInput[],
+  received: ReadonlyArray<{ id: string; accountId: string | null; date: string; amountCents: number }>,
+): CashFlowEventInput[] {
+  const used = new Set<string>();
+  const covered = new Set<CashFlowEventInput>();
+  const ordered = [...events].sort((a, b) => a.date.localeCompare(b.date));
+  for (const event of ordered) {
+    const limit = Math.max(RECEIVED_MIN_TOLERANCE_CENTS, Math.round(Math.abs(event.amountCents) * RECEIVED_TOLERANCE));
+    let best: { id: string; gap: number } | null = null;
+    for (const r of received) {
+      if (used.has(r.id) || r.accountId !== event.accountId || r.date.slice(0, 7) !== event.date.slice(0, 7)) continue;
+      const gap = Math.abs(r.amountCents - event.amountCents);
+      if (gap <= limit && (!best || gap < best.gap)) best = { id: r.id, gap };
+    }
+    if (best) {
+      used.add(best.id);
+      covered.add(event);
+    }
+  }
+  return events.filter((e) => !covered.has(e));
+}
+
+async function withoutReceivedPayroll(householdId: string, events: CashFlowEventInput[], today: string, endUtc: Date): Promise<CashFlowEventInput[]> {
+  if (events.length === 0) return events;
+  const rows = await prisma.transaction.findMany({
+    where: {
+      householdId,
+      type: 'INCOME',
+      isRefund: false,
+      recurringTransactionId: null,
+      accountId: { in: [...new Set(events.map((e) => e.accountId))] },
+      date: { gte: new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1, 1)), lte: endUtc },
+    },
+    select: { id: true, accountId: true, date: true, amount: true },
+  });
+  return withoutReceived(
+    events,
+    rows.map((t) => ({ id: t.id, accountId: t.accountId, date: dayString(t.date), amountCents: toCents(t.amount.toNumber()) })),
+  );
 }
 
 /**

@@ -220,3 +220,52 @@ describe('cash flow with a linked employment', () => {
     expect(events.find((e) => e.source === 'recurrence' && e.date === '2027-01-05')!.amount).toBe(3000);
   });
 });
+
+describe('an event of the employment already received in the month is not projected again (P45 L2)', () => {
+  const LATER = new Date(Date.UTC(2026, 11, 14)); // 2026-12-14: the 13th (2nd installment) is due on the 20th
+  const second = computeThirteenth({ year: 2026, grossCents: 400000, avos: 12 }).second.netCents;
+  const income = (over: Record<string, unknown> = {}) => ({
+    id: 'tx-13',
+    accountId: CHK,
+    type: 'INCOME',
+    amount: dec((second + 350) / 100), // the bank paid a little more than the estimate
+    description: 'Deposito 13o',
+    categoryName: 'SALARY',
+    date: utc('2026-12-10'),
+    paid: true,
+    recurringTransactionId: null,
+    ...over,
+  });
+  const runLater = async (launched: unknown[]) => {
+    setup({ employments: [employment()], recurrences: [] });
+    db.transaction.findMany.mockImplementation(async (args: { where: Record<string, unknown> }) => (args.where.paid === false ? [] : launched));
+    const out = await loadCashFlow({ householdId: HH, days: 30, today: LATER });
+    return flat(out).filter((e) => e.source === 'payroll');
+  };
+
+  it('the 13th deposit launched on another day of the same month (and a little different) is not shown again on the 20th', async () => {
+    expect(await runLater([income()])).toEqual([]);
+  });
+
+  it('without the launched deposit the 13th is still projected', async () => {
+    const events = await runLater([]);
+    expect(events.map((e) => [e.date, e.description])).toEqual([['2026-12-20', '13º salário (2ª parcela)']]);
+  });
+
+  it('an income of another value, of another month or of another account does not hide the 13th', async () => {
+    const other = [
+      income({ id: 'a', amount: dec(1200) }),
+      income({ id: 'b', date: utc('2026-11-28') }),
+      income({ id: 'c', accountId: SAV }),
+    ];
+    expect((await runLater(other)).map((e) => e.date)).toEqual(['2026-12-20']);
+  });
+
+  it('only the installment that was received disappears: a vacation of the same month stays', async () => {
+    const vacation = { id: 'v1', startDate: utc('2027-01-04'), month: null, days: null, sellDays: 0, items: [] };
+    setup({ employments: [employment({ vacations: [vacation] })], recurrences: [] });
+    db.transaction.findMany.mockImplementation(async (args: { where: Record<string, unknown> }) => (args.where.paid === false ? [] : [income()]));
+    const out = await loadCashFlow({ householdId: HH, days: 30, today: LATER });
+    expect(flat(out).filter((e) => e.source === 'payroll').map((e) => e.description)).toEqual(['Férias']);
+  });
+});
