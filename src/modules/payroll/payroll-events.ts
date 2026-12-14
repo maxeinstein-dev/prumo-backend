@@ -166,8 +166,18 @@ export interface SalaryEvent {
   /** Days worked of the 30-day commercial month. */
   workedDays: number;
   vacationDays: number;
-  /** What reaches the account: the net of the payslip, benefits included (cash flow and cards read this one). */
+  /**
+   * What the plan counts for the month, benefits included (cash flow, cards and the screens read this one): the net the
+   * employer pays plus the part of the vacation money kept to cover the vacation reduction (`reserveCents`). Without a
+   * vacation in the competence it is simply the net of the payslip.
+   */
   netCents: number;
+  /** P45 L6: the normal net of the competence, as if no vacation reduced it. */
+  normalNetCents: number;
+  /** P45 L6: the reduced net the employer really pays (the payslip, `payroll.netCents`). */
+  employerNetCents: number;
+  /** P45 L6: the part of `normalNetCents - employerNetCents` that the vacation money covers (kept out of the vacation month). */
+  reserveCents: number;
   /** Part of the net that is a benefit (a fixed earning outside every base, like a voucher); see `isFixedBenefit`. */
   benefitCents: number;
   /** The net salary without the benefits: `netCents - benefitCents`. */
@@ -185,8 +195,23 @@ export function isFixedBenefit(item: PayrollItem): boolean {
   return item.kind === 'earning' && !item.inInssBase && !item.inIrrfBase && !item.inFgtsBase;
 }
 
-/** Salary of one competence month; null when the employment has no salary in force then (or had not started). */
+/**
+ * Salary of one competence month; null when the employment has no salary in force then (or had not started). With a
+ * vacation in the competence, `netCents` is the normal net (the vacation money covers the gap, see `vacationFunding`) and
+ * `employerNetCents` is what the employer really pays.
+ */
 export function computeCompetence(data: EmploymentData, competence: string, tables?: PayrollTableSet): SalaryEvent | null {
+  const raw = computeCompetenceRaw(data, competence, tables);
+  if (!raw) return null;
+  const reserveCents = raw.vacationDays > 0 ? (vacationFunding(data, tables).byCompetence.get(competence) ?? 0) : 0;
+  const normalNetCents = raw.vacationDays > 0 ? (computeCompetenceRaw({ ...data, vacations: [] }, competence, tables)?.netCents ?? raw.netCents) : raw.netCents;
+  const netCents = raw.netCents + reserveCents;
+  return { ...raw, netCents, liquidCents: netCents - raw.benefitCents, normalNetCents, employerNetCents: raw.netCents, reserveCents };
+}
+
+type RawSalaryEvent = Omit<SalaryEvent, 'normalNetCents' | 'employerNetCents' | 'reserveCents'>;
+
+function computeCompetenceRaw(data: EmploymentData, competence: string, tables?: PayrollTableSet): RawSalaryEvent | null {
   const adm = parseDay(data.admissionDate);
   const admMonth = `${String(adm.year).padStart(4, '0')}-${String(adm.month).padStart(2, '0')}`;
   if (competence < admMonth) return null;
@@ -250,6 +275,80 @@ export interface VacationEvent {
   vacation: Vacation;
   /** Only with `includePast`: true when the payment date is before `today`. */
   past?: boolean;
+  /**
+   * P45 L6: how the vacation money is read. In the month the vacation is paid the user sets two things apart: the normal
+   * salary of the month after (`nextSalaryCents`) and the rest to invest (`investmentCents`, never below zero).
+   * `reserveCents` is the part of `netCents` the forecast keeps out of the vacation month because it covers the gap
+   * between the normal and the reduced salary of the following months (those months then show the normal salary).
+   */
+  reserveCents: number;
+  nextSalaryCents: number;
+  investmentCents: number;
+  nextSalaries: VacationNextSalary[];
+}
+
+/** A salary the vacation reduces: the competence, when it is paid, the normal net and the reduced one the employer pays. */
+export interface VacationNextSalary {
+  competence: string;
+  paymentDate: string;
+  normalCents: number;
+  employerCents: number;
+}
+
+type VacationBase = Omit<VacationEvent, 'reserveCents' | 'nextSalaryCents' | 'investmentCents' | 'nextSalaries'>;
+
+interface VacationSplit {
+  reserveCents: number;
+  nextSalaryCents: number;
+  investmentCents: number;
+  nextSalaries: VacationNextSalary[];
+}
+
+interface VacationFunding {
+  /** Competence month -> cents of the vacation money that cover its gap. */
+  byCompetence: Map<string, number>;
+  byVacation: Map<string, VacationSplit>;
+}
+
+const fundingCache = new WeakMap<EmploymentData, { tables: PayrollTableSet | undefined; value: VacationFunding }>();
+
+/**
+ * P45 L6: which vacation money covers the gap of which competence. The salary of a month a vacation reduces is shown as
+ * the normal net; the gap (normal - what the employer pays) is covered by the vacation money, in the order of the
+ * vacations and of the months, never by more than the vacation paid. The vacation month then counts its payment minus
+ * what it covers, so the two months add up to the real money: vacation + what the employer pays.
+ */
+function vacationFunding(data: EmploymentData, tables?: PayrollTableSet): VacationFunding {
+  const hit = fundingCache.get(data);
+  if (hit && hit.tables === tables) return hit.value;
+  const byCompetence = new Map<string, number>();
+  const byVacation = new Map<string, VacationSplit>();
+  const withoutVacations: EmploymentData = { ...data, vacations: [] };
+  const marks = data.vacations.map((v) => ({ v, period: vacationPeriodOf(v) })).sort((a, b) => a.period.start.localeCompare(b.period.start));
+  for (const { v, period } of marks) {
+    const base = vacationBase(data, v, tables);
+    let budget = base && (!data.endDate || base.paymentDate <= data.endDate) ? Math.max(0, base.netCents) : 0;
+    let reserveCents = 0;
+    let nextSalaryCents = 0;
+    const nextSalaries: VacationNextSalary[] = [];
+    for (let c = monthOf(period.start); c <= monthOf(period.end); c = addMonths(c, 1)) {
+      if (vacationDaysInMonth(period, c) === 0) continue;
+      const reduced = computeCompetenceRaw(data, c, tables);
+      const normal = computeCompetenceRaw(withoutVacations, c, tables);
+      if (!reduced || !normal) continue;
+      const gap = Math.max(0, normal.netCents - reduced.netCents - (byCompetence.get(c) ?? 0));
+      const covered = Math.min(budget, gap);
+      budget -= covered;
+      reserveCents += covered;
+      byCompetence.set(c, (byCompetence.get(c) ?? 0) + covered);
+      nextSalaryCents += normal.netCents;
+      nextSalaries.push({ competence: c, paymentDate: reduced.paymentDate, normalCents: normal.netCents, employerCents: reduced.netCents });
+    }
+    byVacation.set(v.id, { reserveCents, nextSalaryCents, investmentCents: base ? Math.max(0, base.netCents - nextSalaryCents) : 0, nextSalaries });
+  }
+  const value = { byCompetence, byVacation };
+  fundingCache.set(data, { tables, value });
+  return value;
 }
 
 function thirteenthOfYear(data: EmploymentData, year: number, tables?: PayrollTableSet): Thirteenth | null {
@@ -272,6 +371,13 @@ function thirteenthOfYear(data: EmploymentData, year: number, tables?: PayrollTa
 }
 
 function vacationOf(data: EmploymentData, v: VacationMark, tables?: PayrollTableSet): VacationEvent | null {
+  const base = vacationBase(data, v, tables);
+  if (!base) return null;
+  const split = vacationFunding(data, tables).byVacation.get(v.id) ?? { reserveCents: 0, nextSalaryCents: 0, investmentCents: Math.max(0, base.netCents), nextSalaries: [] };
+  return { ...base, ...split };
+}
+
+function vacationBase(data: EmploymentData, v: VacationMark, tables?: PayrollTableSet): VacationBase | null {
   const period = vacationPeriodOf(v);
   const gross = valueInForce(data.salaries, period.start);
   if (!gross) return null;
@@ -568,6 +674,8 @@ export interface ExtraPayrollEvent {
   description: string;
   netCents: number;
   estimated: boolean;
+  /** Vacation only (P45 L6): the part of `netCents` the forecast keeps for the salary of the months the vacation reduces. */
+  reserveCents?: number;
 }
 
 /** The 13th, vacation and birthday-withdrawal events as plain dated amounts (what the cash flow and the card commitment consume). */
@@ -589,7 +697,7 @@ export function extraPayrollEvents(data: EmploymentData, options: EventOptions &
       }),
     ),
     ...ev.vacations.map(
-      (v): ExtraPayrollEvent => ({ employmentId: id, kind: 'vacation', date: v.paymentDate, description: en ? 'Vacation' : 'Férias', netCents: v.netCents, estimated: v.estimated }),
+      (v): ExtraPayrollEvent => ({ employmentId: id, kind: 'vacation', date: v.paymentDate, description: en ? 'Vacation' : 'Férias', netCents: v.netCents, estimated: v.estimated, reserveCents: v.reserveCents }),
     ),
     ...ev.birthdayWithdrawals.map(
       (b): ExtraPayrollEvent => ({ employmentId: id, kind: 'fgts_birthday', date: b.date, description: en ? 'FGTS birthday withdrawal' : 'Saque-aniversário FGTS', netCents: b.amountCents, estimated: true }),

@@ -285,10 +285,12 @@ async function withoutReceivedPayroll(householdId: string, events: CashFlowEvent
     },
     select: { id: true, accountId: true, date: true, amount: true },
   });
-  return withoutReceived(
+  const open = withoutReceived(
     events,
     rows.map((t) => ({ id: t.id, accountId: t.accountId, date: dayString(t.date), amountCents: toCents(t.amount.toNumber()) })),
   );
+  // P45 L6: the match above uses the real vacation payment; the plan counts it without what covers the next salaries
+  return open.map((e) => (e.reserveCents ? { ...e, amountCents: e.amountCents - e.reserveCents } : e));
 }
 
 /**
@@ -482,6 +484,7 @@ export function payrollEvents(
           sourceId: e.employmentId,
           accountId: receiving,
           payrollKind: e.kind === 'vacation' ? 'vacation' : e.kind === 'fgts_birthday' ? 'fgts' : 'thirteenth',
+          ...(e.reserveCents && { reserveCents: e.reserveCents }),
         });
       }
     }

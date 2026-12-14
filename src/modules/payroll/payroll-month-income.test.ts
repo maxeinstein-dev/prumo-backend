@@ -110,3 +110,21 @@ describe('P40 L2: the one FGTS balance', () => {
     expect(f.months.find((m) => m.month === '2026-12')!.accumulatedCents).toBeGreaterThan(500000);
   });
 });
+
+describe('P45 L6: the two months of a vacation add up to the real money', () => {
+  it('vacation month keeps the reserve out, the month after shows the normal salary; the total is vacation + what the employer pays', () => {
+    const data = base({ vacations: [{ id: 'v1', start: '2026-05-11', days: 30, sellDays: 0, items: [] }] });
+    const may = monthIncome(data, '2026-05', { today: '2026-04-01' });
+    const june = monthIncome(data, '2026-06', { today: '2026-04-01' });
+    const ev = buildPayrollEvents(data, { from: '2026-04-01', to: '2026-07-31', today: '2026-04-01' });
+    const v = ev.vacations[0]!;
+    expect(v.reserveCents).toBeGreaterThan(0);
+    expect(may.vacationCents).toBe(v.netCents - v.reserveCents);
+    expect(june.salaryCents).toBe(computeCompetence(base(), '2026-05')!.liquidCents);
+    // May + June + July (the second reduced competence is paid in July)
+    const july = monthIncome(data, '2026-07', { today: '2026-04-01' });
+    const planned = may.vacationCents + june.salaryCents + july.salaryCents;
+    const employer = ev.salary.filter((s) => s.vacationDays > 0).reduce((sum, s) => sum + s.employerNetCents, 0);
+    expect(planned).toBe(v.netCents + employer);
+  });
+});

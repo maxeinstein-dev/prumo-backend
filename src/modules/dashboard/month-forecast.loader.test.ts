@@ -241,13 +241,24 @@ describe('loadMonthForecast: receive, pay and save of a month', () => {
     expect(out.months.map((m) => m.pay.total)).toEqual([1000, 1000, 0]);
   });
 
-  it('the month after a vacation brings the salary reduced by the vacation days', async () => {
+  it('P45 L6: the month after a vacation shows the whole normal salary and the vacation month keeps the reserve out', async () => {
     const vacation = { id: 'v1', startDate: utc('2027-01-11'), month: null, days: 10, sellDays: 0, items: [] };
     setup({ employments: [employment({ vacations: [vacation] })] });
-    const out = await forecast({ from: '2026-12', months: 3 });
-    const salary = (key: string) => month(out, key).receive.lines.find((l) => l.kind === 'salary')!.amount;
-    expect(salary('2027-02')).toBeLessThan(salary('2026-12'));
-    expect(month(out, '2027-01').receive.lines.some((l) => l.kind === 'vacation')).toBe(true);
+    const plain = await forecast({ from: '2026-12', months: 3 });
+    setup({ employments: [employment()] });
+    const without = await forecast({ from: '2026-12', months: 3 });
+    const salary = (out: typeof plain, key: string) => month(out, key).receive.lines.find((l) => l.kind === 'salary')!.amount;
+    // the month after the vacation is the normal salary, not the one reduced by the vacation days
+    expect(salary(plain, '2027-02')).toBe(salary(without, '2027-02'));
+    const vac = month(plain, '2027-01').receive.lines.find((l) => l.kind === 'vacation')!;
+    expect(vac).toBeDefined();
+    expect(vac.reserved).toBeGreaterThan(0);
+    // the two months add up to the real money: the vacation paid + the reduced salary the employer pays
+    const reduced = computeMonthlyPayroll({ date: '2027-02-05', grossCents: 400000, workedDays: 20 }).netCents;
+    expect(cents(salary(plain, '2027-02'))).toBe(cents(vac.reserved!) + reduced);
+    const jan = month(plain, '2027-01');
+    expect(cents(vac.amount) + cents(vac.reserved!)).toBe(cents(vac.amount) + (cents(salary(without, '2027-02')) - reduced));
+    expect(cents(jan.receive.total)).toBe(jan.receive.lines.reduce((sum, l) => sum + cents(l.amount), 0));
   });
 
   it('reaches twelve months and each month is its own', async () => {

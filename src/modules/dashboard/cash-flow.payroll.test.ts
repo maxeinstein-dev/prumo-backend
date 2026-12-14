@@ -17,6 +17,7 @@ vi.mock('../transactions/transactions.service.js', () => ({
 
 import { computeMonthlyPayroll } from '../payroll/payroll-calc.js';
 import { computeThirteenth } from '../payroll/payroll-thirteenth.js';
+import { computeVacation } from '../payroll/payroll-vacation.js';
 import { loadCashFlow } from './cash-flow.loader.js';
 
 // Invented data only. Today is 2026-11-10; the period is 90 days (to 2027-02-08).
@@ -166,7 +167,12 @@ describe('cash flow with a linked employment', () => {
     expect(vac).toMatchObject({ source: 'payroll', date: '2026-12-30', certainty: 'estimated', sourceId: EMP });
     expect(vac.amount).toBeGreaterThan(0);
     const feb = events.find((e) => e.source === 'recurrence' && e.date === '2027-02-05')!;
-    expect(feb.amount).toBe(0); // 30 days of January are vacation: nothing earned in that competence
+    // 30 days of January are vacation: the employer pays nothing for it, but the plan shows the whole normal salary (P45 L6)
+    // and the vacation money keeps what covers it
+    expect(feb.amount).toBeGreaterThan(3000);
+    expect(vac.amount).toBeGreaterThan(0);
+    // the two months add up to the real money: the vacation paid (the employer pays 0 for January)
+    expect(cents(vac.amount) + cents(feb.amount)).toBe(computeVacation({ month: '2027-01', sellDays: 0, grossCents: 400000, dependents: 0, items: [] }).netCents);
     const jan = events.find((e) => e.source === 'recurrence' && e.date === '2027-01-05')!;
     expect(jan.amount).toBeGreaterThan(3000);
   });

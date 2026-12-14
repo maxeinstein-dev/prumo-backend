@@ -185,7 +185,7 @@ describe('vacation', () => {
     const feb = ev.salary.find((s) => s.paymentDate === '2027-02-05')!;
     expect(feb.vacationDays).toBe(30);
     expect(feb.workedDays).toBe(0);
-    expect(feb.netCents).toBe(0);
+    expect(feb.employerNetCents).toBe(0); // the employer pays nothing; the plan shows the normal net (P45 L6)
     const jan = ev.salary.find((s) => s.paymentDate === '2027-01-05')!;
     expect(jan.workedDays).toBe(30);
   });
@@ -221,6 +221,88 @@ describe('vacation', () => {
     const a = buildPayrollEvents(base({ vacations: [vacation({ start: '2026-08-05' })] }), { from: '2026-07-01', to: '2026-08-31' });
     const b = buildPayrollEvents(base({ vacations: [extra] }), { from: '2026-07-01', to: '2026-08-31' });
     expect(b.vacations[0]!.netCents - a.vacations[0]!.netCents).toBe(10000);
+  });
+});
+
+describe('vacation split (P45 L6)', () => {
+  const vacation = (over: Record<string, unknown> = {}) => ({ id: 'v1', sellDays: 0, items: [], ...over });
+  const normalOf = (competence: string) => computeCompetence(base(), competence)!.netCents;
+
+  it('without vacation nothing changes: normal = employer = net, no reserve', () => {
+    const s = buildPayrollEvents(base(), { from: '2026-08-01', to: '2026-08-31' }).salary[0]!;
+    expect(s.normalNetCents).toBe(s.netCents);
+    expect(s.employerNetCents).toBe(s.netCents);
+    expect(s.reserveCents).toBe(0);
+  });
+
+  it('the month after the vacation shows the whole normal net; the employer pays the reduced one', () => {
+    const data = base({ vacations: [vacation({ month: '2027-01' })] });
+    const ev = buildPayrollEvents(data, { from: '2026-12-01', to: '2027-02-28' });
+    const feb = ev.salary.find((s) => s.paymentDate === '2027-02-05')!;
+    expect(feb.employerNetCents).toBe(0); // 30 days of vacation: nothing earned in that competence
+    expect(feb.normalNetCents).toBe(normalOf('2027-01'));
+    expect(feb.netCents).toBe(feb.normalNetCents); // the vacation reserve covers the whole difference
+    expect(feb.reserveCents).toBe(feb.normalNetCents);
+    expect(feb.liquidCents + feb.benefitCents).toBe(feb.netCents);
+  });
+
+  it('the vacation says what the next salary is and what is left to invest, never below zero', () => {
+    const ev = buildPayrollEvents(base({ vacations: [vacation({ month: '2027-01' })] }), { from: '2026-12-01', to: '2027-02-28' });
+    const v = ev.vacations[0]!;
+    expect(v.nextSalaryCents).toBe(normalOf('2027-01'));
+    expect(v.investmentCents).toBe(Math.max(0, v.netCents - normalOf('2027-01')));
+    expect(v.investmentCents).toBeGreaterThan(0);
+    expect(v.nextSalaries).toEqual([{ competence: '2027-01', paymentDate: '2027-02-05', normalCents: normalOf('2027-01'), employerCents: 0 }]);
+    expect(v.reserveCents).toBe(normalOf('2027-01')); // what the forecast keeps out of the vacation month
+  });
+
+  it('a vacation across two competences covers both reductions', () => {
+    const data = base({ vacations: [vacation({ start: '2026-05-11', days: 30 })] });
+    const ev = buildPayrollEvents(data, { from: '2026-04-01', to: '2026-07-31', today: '2026-04-01' });
+    const june = ev.salary.find((s) => s.paymentDate === '2026-06-05')!;
+    const july = ev.salary.find((s) => s.paymentDate === '2026-07-05')!;
+    expect(june.netCents).toBe(normalOf('2026-05'));
+    expect(july.netCents).toBe(normalOf('2026-06'));
+    const v = ev.vacations[0]!;
+    expect(v.nextSalaries.map((n) => n.competence)).toEqual(['2026-05', '2026-06']);
+    expect(v.nextSalaryCents).toBe(normalOf('2026-05') + normalOf('2026-06'));
+    expect(v.reserveCents).toBe(june.reserveCents + july.reserveCents);
+  });
+
+  it('two months add up to the real money: vacation + employer salary = (vacation - reserve) + salary shown', () => {
+    const data = base({ vacations: [vacation({ start: '2026-05-11', days: 30 })] });
+    const ev = buildPayrollEvents(data, { from: '2026-04-01', to: '2026-07-31', today: '2026-04-01' });
+    const v = ev.vacations[0]!;
+    const shown = ev.salary.filter((s) => s.vacationDays > 0).reduce((sum, s) => sum + s.netCents, 0);
+    const real = ev.salary.filter((s) => s.vacationDays > 0).reduce((sum, s) => sum + s.employerNetCents, 0);
+    expect(v.netCents - v.reserveCents + shown).toBe(v.netCents + real);
+  });
+
+  it('a vacation smaller than the gap only covers what it paid: the investment is zero, never negative', () => {
+    const deduction = { label: 'Advance', amountCents: 400000, kind: 'deduction' as const, inInssBase: false, inIrrfBase: false, inFgtsBase: false };
+    const data = base({ vacations: [vacation({ month: '2027-01', items: [deduction] })] });
+    const ev = buildPayrollEvents(data, { from: '2026-12-01', to: '2027-02-28' });
+    const v = ev.vacations[0]!;
+    expect(v.investmentCents).toBe(0);
+    expect(v.reserveCents).toBeLessThanOrEqual(Math.max(0, v.netCents));
+    const feb = ev.salary.find((s) => s.paymentDate === '2027-02-05')!;
+    expect(feb.netCents).toBe(feb.employerNetCents + v.reserveCents);
+  });
+
+  it('a vacation already paid still lifts the salary of the month after it', () => {
+    const data = base({ vacations: [vacation({ start: '2026-03-02' })] });
+    const ev = buildPayrollEvents(data, { from: '2026-02-01', to: '2026-04-30', today: '2026-03-10' });
+    const april = ev.salary.find((s) => s.paymentDate === '2026-04-05')!;
+    expect(april.employerNetCents).toBe(0);
+    expect(april.netCents).toBe(normalOf('2026-03'));
+  });
+
+  it('the plain extra events keep the real vacation payment and say what the forecast keeps for the next salary', () => {
+    const data = base({ vacations: [vacation({ month: '2027-01' })] });
+    const e = extraPayrollEvents(data, { from: '2026-12-01', to: '2027-02-28', today: '2026-12-01' }).find((x) => x.kind === 'vacation');
+    const v = buildPayrollEvents(data, { from: '2026-12-01', to: '2027-02-28' }).vacations[0]!;
+    expect(e!.netCents).toBe(v.netCents);
+    expect(e!.reserveCents).toBe(v.reserveCents);
   });
 });
 

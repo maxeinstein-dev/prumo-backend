@@ -11,6 +11,7 @@ vi.mock('../../shared/db/prisma.js', () => ({ prisma: db }));
 vi.mock('./transactions.service.js', () => ({ calculateCreditCardInvoice: vi.fn() }));
 
 import { computeMonthlyPayroll } from '../payroll/payroll-calc.js';
+import { computeVacation } from '../payroll/payroll-vacation.js';
 import { computeThirteenth } from '../payroll/payroll-thirteenth.js';
 import { expectedIncomeByMonth, firstIncomeMonth } from './credit-card-commitment.js';
 
@@ -99,7 +100,11 @@ describe('expected income of the card commitment', () => {
     const december = result.get('2026-12')!;
     expect(december).toBeGreaterThan(net('2026-12-05', 30) + t.second.netCents);
     expect(result.get('2027-01')).toBe(net('2027-01-05', 30));
-    expect(result.get('2027-02')).toBe(net('2027-02-05', 0));
+    // P45 L6: February shows the whole normal salary (the vacation covers the gap), and December keeps that cover out:
+    // the two months add up to the real money, the vacation plus the 0 the employer pays for January
+    expect(result.get('2027-02')).toBe(net('2027-02-05', 30));
+    const vacationNet = computeVacation({ month: '2027-01', sellDays: 0, grossCents: 400000, dependents: 0, items: [] }).netCents;
+    expect(december).toBe(net('2026-12-05', 30) + t.second.netCents + vacationNet - net('2027-02-05', 30));
   });
 
   it('the 13th of the month counts even when its date already passed (it is the income of the month)', async () => {

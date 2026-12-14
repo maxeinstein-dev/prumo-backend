@@ -41,6 +41,8 @@ export interface ForecastLine {
   invoiceMonth: string | null;
   /** False for a line shown but left out of the total (a benefit that is not available cash). */
   inTotal: boolean;
+  /** Vacation only (P45 L6): the part of the payment kept out of `amount`, because it covers the normal salary of the following months. */
+  reserved?: number;
 }
 
 export interface ForecastBlock {
@@ -112,6 +114,7 @@ function lineOf(e: CashFlowEventInput, today: string, inTotal = true): ForecastL
     sourceId: e.sourceId,
     invoiceMonth: e.invoiceMonth ?? null,
     inTotal,
+    ...(e.reserveCents && e.amountCents > 0 && { reserved: fromCents(e.reserveCents) }),
   };
 }
 

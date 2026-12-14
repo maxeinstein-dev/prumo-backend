@@ -43,6 +43,11 @@ export interface CashFlowEventInput {
   earlyDiscount?: CashFlowEarlyDiscount;
   /** P45 L3: what an income is, for the month-by-month forecast. The projection below ignores it. */
   payrollKind?: 'salary' | 'benefit' | 'thirteenth' | 'vacation' | 'fgts';
+  /**
+   * P45 L6: a vacation payment already net of this part, which covers the gap of the salary of the months the vacation
+   * reduces (those months show the normal salary). Informative: `amountCents` is already without it.
+   */
+  reserveCents?: number;
   /** P45 L3: a benefit that is not available cash; only the month-by-month forecast lists it, never the projection. */
   outsideCash?: boolean;
 }

@@ -26,6 +26,8 @@ export interface MonthIncomeLine {
   availableCash: boolean;
   /** Benefit paid per business day: its item id. Null for the fixed benefits of the payslip. */
   itemId: string | null;
+  /** Vacation only (P45 L6): the part of the payment kept out of `cents` because it covers the salary of the months after. */
+  reserveCents?: number;
 }
 
 export interface MonthIncome {
@@ -59,7 +61,9 @@ export function monthIncomeLines(data: EmploymentData, month: string, options: {
   for (const t of ev.thirteenth) {
     lines.push({ kind: t.installment === 1 ? 'thirteenth_first' : 'thirteenth_second', date: t.date, cents: t.netCents, estimated: t.estimated, availableCash: true, itemId: null });
   }
-  for (const v of ev.vacations) lines.push({ kind: 'vacation', date: v.paymentDate, cents: v.netCents, estimated: v.estimated, availableCash: true, itemId: null });
+  // The vacation month counts the payment minus what covers the reduced salaries of the months after (they show the normal
+  // net), so the months add up to the real money
+  for (const v of ev.vacations) lines.push({ kind: 'vacation', date: v.paymentDate, cents: v.netCents - v.reserveCents, estimated: v.estimated, availableCash: true, itemId: null, ...(v.reserveCents > 0 && { reserveCents: v.reserveCents }) });
   // A forecast withdrawal dated before `today` is not in the events (the past is never recalculated), but without a
   // record in the month it is still the income expected for it: a recorded withdrawal replaces the forecast
   const birthdays = ev.birthdayWithdrawals.length > 0 ? ev.birthdayWithdrawals : buildFgtsForecast(data, month, month, undefined, options.tables).birthday.filter((b) => b.date.startsWith(month));
