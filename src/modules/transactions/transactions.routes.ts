@@ -10,6 +10,7 @@ import {
   createTransactionSchema,
   updateTransactionSchema,
   transactionIdParamSchema,
+  convertPayerSchema,
   listTransactionsQuerySchema,
   transactionSummaryQuerySchema,
   batchCreateTransactionsSchema,
@@ -32,6 +33,7 @@ import { assertUpdateKeepsShares, recalculateSharesOnAmountEdit, type SharesAfte
 import { followLastAmountInTx } from '../recurring-transactions/recurring-follow.js';
 import * as transactionSplitsService from './transaction-splits.service.js';
 import { assertPayerExpenseUpdate, syncPayerShareInTx } from './payer-expense.js';
+import { convertPayer } from './payer-conversion.js';
 
 export async function transactionRoutes(app: FastifyInstance) {
   // All routes require authentication
@@ -572,6 +574,47 @@ export async function transactionRoutes(app: FastifyInstance) {
           ? { ...transaction, ...(recurringUpdated ? { recurringUpdated } : {}), ...sharesAfter }
           : transaction,
       });
+    }
+  );
+
+  /**
+   * PUT /transactions/:transactionId/payer
+   * Convert who paid an expense that already exists (P44 L2): me -> person, person -> me, or another person (EDITOR+).
+   * `dryRun` answers what would change per account without writing.
+   */
+  app.put<{ Params: { transactionId: string } }>(
+    '/:transactionId/payer',
+    {
+      schema: {
+        description: 'Convert who paid an expense: a person (the account gets the money back and the person is owed) or me (with an account); dryRun shows the change without saving (EDITOR+)',
+        tags: ['Transactions'],
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['transactionId'],
+          properties: { transactionId: { type: 'string', format: 'uuid' } },
+        },
+        response: {
+          200: {
+            type: 'object',
+            properties: {
+              success: { type: 'boolean' },
+              data: { type: 'object', additionalProperties: true },
+            },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { transactionId } = transactionIdParamSchema.parse(request.params);
+      const input = convertPayerSchema.parse(request.body);
+
+      const existing = await transactionsService.getTransaction(transactionId);
+      const membership = await requireEditor(request, existing.householdId);
+
+      const result = await convertPayer(existing.householdId, transactionId, input, membership.userId);
+      const transaction = result.dryRun ? undefined : await transactionsService.getTransaction(transactionId);
+      return reply.send({ success: true, data: { ...result, ...(transaction ? { transaction } : {}) } });
     }
   );
 

@@ -344,3 +344,10 @@ export type HeatmapQuery = z.infer<typeof heatmapQuerySchema>;
 
 
 
+
+/** `PUT /transactions/:id/payer` (P44 L2): who paid an expense that already exists. `null` = "I paid", with the account. */
+export const convertPayerSchema = z.object({
+  paidByPersonId: z.string().uuid().nullable(),
+  accountId: z.string().uuid().optional(),
+  dryRun: z.boolean().optional(),
+});
