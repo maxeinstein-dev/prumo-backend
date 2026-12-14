@@ -419,4 +419,36 @@ describe('buildMaxFinGrid: sections of imported rows, notes and shares', () => {
     expect(hint('Tudo')).toEqual({ kind: 'owed_to_me', person: 'Fulana', percent: 100 });
     expect(hint('Devo')).toEqual({ kind: 'owed_by_me', person: 'Fulana' });
   });
+
+  describe('expense paid by another person (P44 L5)', () => {
+    const paidBy = (over: Partial<MaxFinExportTransaction>) =>
+      tx({ accountId: null, paidByPersonName: 'Pessoa Teste', shares: [{ personName: 'Pessoa Teste', amount: 40, direction: 'I_OWE_THEM' }], amount: 40, ...over });
+
+    it('stays in the sheet, in the debit block, with "Pagar a X" in the note column, instead of vanishing', () => {
+      const { out, parsed } = roundTrip([paidBy({ description: 'Água Teste' }), tx({ description: 'Mercado Teste', amount: 10 })]);
+      const water = parsed.rows.find((r) => r.description === 'Água Teste');
+      expect(water).toMatchObject({ section: 'debit', amount: 40, shareHint: { kind: 'owed_by_me', person: 'Pessoa Teste' } });
+      // the total of the block counts both rows: the sheet shows the user's own part, as the app does
+      const totalRow = out.rows.find((r) => r[1] === 'Total' && r[0] === '' && r[7] === 'R$ 50,00');
+      expect(totalRow).toBeDefined();
+    });
+
+    it('a recurring one goes to the fixed bills like any bill', () => {
+      const { parsed } = roundTrip([paidBy({ description: 'Luz Teste', recurringTransactionId: 'rec-1' })]);
+      expect(parsed.rows.find((r) => r.description === 'Luz Teste')?.section).toBe('bills');
+    });
+
+    it('an open one (no share yet) already carries who pays; it is forecast, not realized', () => {
+      const { parsed } = roundTrip([paidBy({ description: 'Internet Teste', paid: false, shares: [] })]);
+      const row = parsed.rows.find((r) => r.description === 'Internet Teste');
+      expect(row).toMatchObject({ shareHint: { kind: 'owed_by_me', person: 'Pessoa Teste' } });
+      expect(row?.realized).toBeNull();
+    });
+
+    it('the note the user wrote wins, and a row with no account and no payer is still left out', () => {
+      const { parsed } = roundTrip([paidBy({ description: 'Gás Teste', notes: 'vence dia 10' }), tx({ description: 'Sem conta', accountId: null })]);
+      expect(parsed.rows.find((r) => r.description === 'Gás Teste')?.rawNote).toBe('vence dia 10');
+      expect(parsed.rows.find((r) => r.description === 'Sem conta')).toBeUndefined();
+    });
+  });
 });
