@@ -1,7 +1,7 @@
 import type { Prisma } from '../../generated/prisma/client.js';
 import { CategoryType, GENERAL_BUDGET_CATEGORY } from '../../shared/enums/index.js';
 import { deductionCents, type TheirShare } from '../people/own-share.js';
-import { NOT_SETTLEMENT_INCOME_WHERE, isSettlement } from '../transactions/settlement-income.js';
+import { NOT_PAID_SETTLEMENT_WHERE, NOT_SETTLEMENT_INCOME_WHERE, isPaidSettlement, isSettlement } from '../transactions/settlement-income.js';
 import { notInvoicePaymentWhere } from '../transactions/invoice-payment-link.js';
 
 /**
@@ -15,6 +15,9 @@ import { notInvoicePaymentWhere } from '../transactions/invoice-payment-link.js'
  * A refund (INCOME row with `isRefund`) cancels an expense, so it is not income: it counts in the budgets and in the
  * dashboard as a negative expense of its own category, and a category may be negative in a month (the refund of a
  * purchase of an earlier month). An income budget never takes a refund.
+ *
+ * The Pix paid to a person to settle a debt (a settlement PAID, see settlement-income.ts) is left out too, like the money a
+ * person paid back is left out of the income: the bill they paid for me already counted as an expense of its own.
  *
  * The payment of a card invoice (see invoice-payment-link.ts) is left out: the purchases of the
  * card already count on their own dates, so the payment would count the same money twice.
@@ -52,7 +55,7 @@ export function budgetSpendingWhere(
   const isExpense = budget.type === CategoryType.EXPENSE;
   // An expense budget takes the expenses, the refunds and the aportes; an income budget takes the income that is not a refund
   const typeConditions = isExpense
-    ? [{ OR: [{ type: CategoryType.EXPENSE }, { type: CategoryType.INCOME, isRefund: true }, INVESTMENT_CONTRIBUTION_WHERE] }]
+    ? [{ OR: [{ type: CategoryType.EXPENSE }, { type: CategoryType.INCOME, isRefund: true }, INVESTMENT_CONTRIBUTION_WHERE] }, NOT_PAID_SETTLEMENT_WHERE]
     : [{ type: budget.type as CategoryType }, { NOT: { isRefund: true } }, NOT_SETTLEMENT_INCOME_WHERE];
   return {
     householdId: budget.householdId,
@@ -70,8 +73,12 @@ export function isRefundRow(row: { type: string; isRefund?: boolean | null }): b
 type AmountRow = { type: string; isRefund?: boolean | null; amount: { toNumber(): number } | number; settlement?: { id: string } | null };
 const amountOf = (row: AmountRow): number => (typeof row.amount === 'number' ? row.amount : row.amount.toNumber());
 
-/** What a row adds to the expense of the month, in reais: its amount for an expense, minus it for a refund, else 0. */
+/**
+ * What a row adds to the expense of the month, in reais: its amount for an expense, minus it for a refund, else 0. The Pix
+ * paid to a person to settle a debt adds nothing (P44 L3, see settlement-income.ts).
+ */
 export function expenseDelta(row: AmountRow): number {
+  if (isPaidSettlement(row)) return 0;
   if (row.type === 'EXPENSE') return Math.abs(amountOf(row));
   return isRefundRow(row) ? -Math.abs(amountOf(row)) : 0;
 }

@@ -10,6 +10,7 @@ import { pickEffectiveBudgets, monthStartOf } from '../budgets/budget-effective.
 import { effectiveLimitCents } from '../budgets/budget-income-share.js';
 import { loadIncomeBasesFor } from '../budgets/income-base.loader.js';
 import { expectedIncomeByMonth } from '../transactions/credit-card-commitment.js';
+import { NOT_PAID_SETTLEMENT_WHERE } from '../transactions/settlement-income.js';
 import { saoPauloTodayDate } from '../../shared/utils/sao-paulo-today.js';
 import { recurrenceEvents } from './cash-flow.loader.js';
 import { AVERAGE_MONTHS, buildPurchaseSimulation, splitInstallmentCents, type PurchaseSimulation } from './purchase-simulation.js';
@@ -77,7 +78,7 @@ export async function loadPurchaseSimulation(params: PurchaseSimulationParams): 
   const [rows, accounts, income, budgets] = await Promise.all([
     prisma.transaction.findMany({
       // The expenses and, like the budgets, the aportes (P24); the average of the past months stays expenses only
-      where: { householdId, OR: [{ type: 'EXPENSE' }, INVESTMENT_CONTRIBUTION_WHERE], AND: [effectiveMonthRangeWhere(averageFrom, lastMonth), NOT_INVOICE_PAYMENT] },
+      where: { householdId, OR: [{ type: 'EXPENSE' }, INVESTMENT_CONTRIBUTION_WHERE], AND: [effectiveMonthRangeWhere(averageFrom, lastMonth), NOT_INVOICE_PAYMENT, NOT_PAID_SETTLEMENT_WHERE] },
       select: { id: true, type: true, amount: true, categoryName: true, date: true, competenceMonth: true },
     }),
     prisma.account.findMany({ where: { householdId, isActive: true }, select: { id: true } }),
