@@ -211,3 +211,27 @@ describe('matchAdoptable: a recurrence that follows the last value, and a paymen
     expect(matchAdoptable([{ id: 'c', description: 'Condominio', amount: 600, date: '2026-12-01', accountId: 'card' }], condo)).toEqual([]);
   });
 });
+
+// P44 L4: a row paid by a person (no account) is only the occurrence of a recurrence with that same payer
+describe('matchAdoptable with a payer (P44 L4)', () => {
+  const ctx = { ...base, accountId: 'acc' };
+  const plain = (id: string, paidByPersonId: string | null) => ({ ...row(id, 'Seguro Alfa', 90, '2026-10-24'), accountId: null as string | null, paidByPersonId });
+
+  it('a common recurrence never adopts a row that has a payer, even with no account and the same name and amount', () => {
+    expect(rankAdoptable([plain('a', 'pessoa-1')], ctx)).toEqual([]);
+    // the same row without a payer (and no account) is still adoptable, as before
+    expect(rankAdoptable([plain('a', null)], ctx)).toEqual(['a']);
+  });
+
+  it('a recurrence with a payer adopts a row of the SAME payer only', () => {
+    const withPayer = { ...ctx, paidByPersonId: 'pessoa-1' };
+    expect(rankAdoptable([plain('a', 'pessoa-1')], withPayer)).toEqual(['a']);
+    expect(rankAdoptable([plain('a', 'pessoa-2')], withPayer)).toEqual([]);
+  });
+
+  it('a recurrence with a payer never adopts a row of an account or a row with no payer', () => {
+    const withPayer = { ...ctx, paidByPersonId: 'pessoa-1' };
+    expect(rankAdoptable([{ ...row('a', 'Seguro Alfa', 90, '2026-10-24'), accountId: 'acc', paidByPersonId: null }], withPayer)).toEqual([]);
+    expect(rankAdoptable([plain('a', null)], withPayer)).toEqual([]);
+  });
+});

@@ -351,3 +351,23 @@ export const convertPayerSchema = z.object({
   accountId: z.string().uuid().optional(),
   dryRun: z.boolean().optional(),
 });
+
+/**
+ * `POST /transactions/:id/settle-payer` (P44 L4): the baixa of a pending expense that has a payer (the occurrence of a
+ * recurrence with a payer). `person`: the person paid, `amount` is the user's part. `me`: the user paid the WHOLE bill
+ * (`amount`) from `accountId` and the person owes `theyOweMePercent` of it (default 50).
+ */
+export const settlePayerSchema = z
+  .object({
+    payer: z.enum(['person', 'me']),
+    amount: z.coerce.number().positive().max(1_000_000_000),
+    accountId: z.string().uuid().optional(),
+    theyOweMePercent: z.coerce.number().gt(0).lte(100).optional(),
+  })
+  .superRefine((input, ctx) => {
+    if (input.payer === 'me' && !input.accountId) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['accountId'], message: 'Say which account paid: accountId is required when you paid' });
+    if (input.payer === 'person' && input.accountId) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['accountId'], message: 'An expense paid by another person leaves no account: do not send an account' });
+    if (input.payer === 'person' && input.theyOweMePercent !== undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['theyOweMePercent'], message: 'theyOweMePercent only applies when you paid' });
+  });
+
+export type SettlePayerInput = z.infer<typeof settlePayerSchema>;

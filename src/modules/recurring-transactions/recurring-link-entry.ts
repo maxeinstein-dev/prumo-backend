@@ -77,7 +77,7 @@ export async function linkEntryToRecurrence(householdId: string, transactionId: 
       const full = batch.expected(rec, reference).amount;
       // The pool of the rule: from a few days before the due day to the end of its month
       if (day < adoptWindowStart(due) || day > lastDayOfMonth(due)) continue;
-      const [match] = matchAdoptable([{ id: entry.id, description: entry.description, amount, date: day, accountId: entry.accountId, competenceMonth: entry.competenceMonth }], {
+      const [match] = matchAdoptable([{ id: entry.id, description: entry.description, amount, date: day, accountId: entry.accountId, competenceMonth: entry.competenceMonth, paidByPersonId: entry.paidByPersonId }], {
         names,
         expectedAmounts: [rec.amount.toNumber(), full],
         dueDay: due,
@@ -89,6 +89,7 @@ export async function linkEntryToRecurrence(householdId: string, transactionId: 
         followsLastAmount: followsLastAmount(rec),
         // Safe: the guards below leave the entry unlinked while an earlier occurrence is still owed
         ownMonthStart: true,
+        paidByPersonId: rec.paidByPersonId,
       });
       if (!match) continue;
       if (await monthOccupied(prisma, householdId, rec.id, due, reference)) continue;

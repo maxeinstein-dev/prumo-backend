@@ -86,6 +86,8 @@ export const createRecurringTransactionSchema = z.object({
   earlyDiscountValue: earlyDiscountValueSchema.nullish(),
   // P19: default split of every occurrence; omitted = none
   defaultShares: defaultSharesSchema.optional(),
+  // P44: default payer (a person who pays the bill); the occurrence is born pending. The account stays as the reference one
+  paidByPersonId: z.string().uuid().nullish(),
 }).superRefine((input, ctx) => {
   const { earlyDiscountDay: day, earlyDiscountType: type, earlyDiscountValue: value } = input;
   const given = [day, type, value].filter((v) => v !== null && v !== undefined).length;
@@ -130,6 +132,8 @@ export const updateRecurringTransactionSchema = z.object({
   earlyDiscountValue: earlyDiscountValueSchema.nullable().optional(),
   // P19: replaces the default split; null or [] removes it, omitted keeps it
   defaultShares: defaultSharesSchema.nullable().optional(),
+  // P44: sets, changes (null clears) the default payer; it only affects the next occurrences
+  paidByPersonId: z.string().uuid().nullable().optional(),
 });
 
 export type UpdateRecurringTransactionInput = z.infer<
