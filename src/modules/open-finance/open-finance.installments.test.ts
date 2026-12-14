@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { compareInstallments, dueMonthOf, invoiceMonthOf, type BankInstallment, type BankRefund, type InstallmentDivergence, type PrumoInstallment } from './open-finance.installments.js';
+import { applyIgnores, compareInstallments, dueMonthOf, invoiceMonthOf, type BankInstallment, type BankRefund, type InstallmentDivergence, type PrumoInstallment } from './open-finance.installments.js';
 
 // Invented values only. Card closing on day 2: the invoice labelled 2027-01 runs from 2 Dec to 1 Jan.
 const CLOSING = 2;
@@ -302,5 +302,59 @@ describe('recent purchase from a notification the bank does not have yet', () =>
   it('a row without creation date is never waiting', () => {
     const p = { ...prumo('2026-12-13', 1, 3, 4400), sourceRef: 'notif:abc' };
     expect(runT([p]).awaitingBank).toBe(0);
+  });
+});
+
+
+describe('refunds Prumo already has (isRefund on the card) and looser shop names (14/12/2026)', () => {
+  const refund = (description: string, cents: number, date = '2026-11-24'): BankRefund => ({ id: `r-${++seq}`, description, amountCents: cents, date });
+  const runP = (b: BankInstallment[], bankRefunds: BankRefund[], prumoRefunds: BankRefund[]) =>
+    compareInstallments({ prumo: [], bank: b, bankRefunds, prumoRefunds, closingDay: CLOSING, dueDay: 9, today: TODAY, fromMonth: '2026-11', toMonth: '2027-12' });
+  const ghost = () => [bank('2026-12', 1, 3, 38475, 'POSTED', 'LOJA TESTE - SHOP.COM'), bank('2027-01', 2, 3, 38475, 'PENDING', 'LOJA TESTE - SHOP.COM'), bank('2027-02', 3, 3, 38475, 'PENDING', 'LOJA TESTE - SHOP.COM')];
+
+  it('a refund only Prumo has (isRefund, same amount and shop) also cancels the series left at the bank', () => {
+    const result = runP(ghost(), [], [refund('Loja Teste - Shop.com', 38475)]);
+    expect(result).toMatchObject({ divergences: [], refunded: 3 });
+  });
+
+  it('the same refund seen by the bank and by Prumo counts once: a second leftover series stays a divergence', () => {
+    const result = runP([...ghost(), ...ghost()], [refund('Estorno de Loja Teste - Shop.com', 38475, '2026-11-24')], [refund('Loja Teste - Shop.com', 38475, '2026-11-24')]);
+    expect(result.refunded).toBe(3);
+    expect(core(result.divergences).map((d) => d.kind)).toEqual(['ONLY_BANK', 'ONLY_BANK', 'ONLY_BANK']);
+  });
+
+  it('the shop name may come in another order or punctuation in the refund line', () => {
+    const result = runP(ghost(), [refund('Estorno Shop.com Loja Teste', 38475)], []);
+    expect(result).toMatchObject({ divergences: [], refunded: 3 });
+  });
+
+  it('control: a refund of another shop or another amount cancels nothing', () => {
+    expect(runP(ghost(), [refund('Estorno de Outra Loja', 38475)], []).refunded).toBe(0);
+    expect(runP(ghost(), [], [refund('Loja Teste - Shop.com', 9999)]).refunded).toBe(0);
+    expect(core(runP(ghost(), [], []).divergences).map((d) => d.kind)).toEqual(['ONLY_BANK', 'ONLY_BANK', 'ONLY_BANK']);
+  });
+});
+
+describe('applyIgnores: "Ignorar esta diferença" per series (14/12/2026)', () => {
+  const div = (description: string, total: number, amountCents: number, number = 1): InstallmentDivergence => ({
+    kind: 'ONLY_BANK', description, number, total, amountCents, prumoMonth: null, bankMonth: '2026-12', transactionId: null, prumo: null, bank: null,
+  });
+  const check = (divergences: InstallmentDivergence[]) => ({ matched: 2, waiting: 0, awaitingBank: 0, refunded: 0, divergences });
+  const ignore = { description: 'loja teste shop com', total: 18, amountCents: 38475 };
+
+  it('the ignored series leaves the divergences, every installment of it, whatever the case or accents of the name', () => {
+    const result = applyIgnores(check([div('LOJA TESTE - Shop.com', 18, 38475, 1), div('Loja Teste - Shop.com', 18, 38475, 2), div('Outra Loja', 3, 1000)]), [ignore]);
+    expect(result.divergences.map((d) => d.description)).toEqual(['Outra Loja']);
+    expect(result.matched).toBe(2);
+  });
+
+  it('it comes back when the amount or the number of installments at the bank changes', () => {
+    expect(applyIgnores(check([div('Loja Teste - Shop.com', 18, 30000)]), [ignore]).divergences).toHaveLength(1);
+    expect(applyIgnores(check([div('Loja Teste - Shop.com', 12, 38475)]), [ignore]).divergences).toHaveLength(1);
+  });
+
+  it('control: with nothing ignored the check is the same', () => {
+    const c = check([div('Loja Teste - Shop.com', 18, 38475)]);
+    expect(applyIgnores(c, [])).toEqual(c);
   });
 });

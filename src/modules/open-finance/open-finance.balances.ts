@@ -16,13 +16,33 @@ export interface BalancesDb {
   };
   account: { findMany(args: unknown): Promise<Array<{ id: string; name: string; totalBalance: unknown }>> };
   capturedNotification: { findMany(args: unknown): Promise<Array<{ parsed: unknown }>> };
+  transaction: {
+    findMany(args: unknown): Promise<
+      Array<{
+        type: string;
+        amount: unknown;
+        paid: boolean | null;
+        accountId: string | null;
+        fromAccountId: string | null;
+        toAccountId: string | null;
+        isSplit: boolean | null;
+        date: Date;
+        createdAt: Date;
+      }>
+    >;
+  };
 }
 
 export interface BalanceCheck {
   prumoAccountId: string;
   accountName: string;
   bankCents: number;
+  /** Prumo's balance AT THE TIME OF THE READING (current balance minus what was entered after it). */
   prumoCents: number;
+  /** Prumo's balance now. */
+  currentCents: number;
+  /** Entries that moved this account's balance and were created after the reading (not in the bank balance yet). */
+  entriesAfterReading: number;
   /** bank - Prumo: positive = the bank has more than Prumo says. */
   diffCents: number;
   estimated: boolean;
@@ -32,6 +52,11 @@ export interface BalanceCheck {
   at: string | null;
   /** Open Finance drafts of this account still waiting in the captures box: income +, expense - (shown beside). */
   pendingCents: number;
+}
+
+/** The day (YYYY-MM-DD) of an instant in São Paulo, where the user lives and the entries' dates are chosen. */
+function dayInSaoPaulo(at: Date): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(at);
 }
 
 const toCents = (value: unknown): number => Math.round(Number(value) * 100);
@@ -65,11 +90,60 @@ export async function balanceChecks(input: { db: BalancesDb; householdId: string
     pending.set(accountId, (pending.get(accountId) ?? 0) + (parsed.type === 'INCOME' ? cents : -cents));
   }
 
+  // Entries made after each reading are not in the bank balance of that reading: take their effect off the current
+  // balance. An old entry imported later (date before the reading day) was already in the bank, so it still counts.
+  const readings = links.filter((l) => l.bankBalanceAt).map((l) => l.bankBalanceAt!.getTime());
+  const afterByAccount = new Map<string, { cents: number; count: number }>();
+  if (readings.length > 0) {
+    const first = new Date(Math.min(...readings));
+    const rows = await input.db.transaction.findMany({
+      where: {
+        householdId: input.householdId,
+        type: { in: ['INCOME', 'EXPENSE', 'TRANSFER'] },
+        paid: true,
+        isSplit: false,
+        createdAt: { gt: first },
+        date: { gte: new Date(`${dayInSaoPaulo(first)}T00:00:00.000Z`) },
+        OR: [
+          { accountId: { in: links.map((l) => l.accountId!) } },
+          { fromAccountId: { in: links.map((l) => l.accountId!) } },
+          { toAccountId: { in: links.map((l) => l.accountId!) } },
+        ],
+      },
+      select: { type: true, amount: true, paid: true, accountId: true, fromAccountId: true, toAccountId: true, isSplit: true, date: true, createdAt: true },
+    });
+    for (const link of links) {
+      if (!link.bankBalanceAt) continue;
+      const day = dayInSaoPaulo(link.bankBalanceAt);
+      let cents = 0;
+      let count = 0;
+      for (const row of rows) {
+        if (row.paid === false || row.isSplit) continue;
+        if (row.createdAt.getTime() <= link.bankBalanceAt.getTime() || row.date.toISOString().slice(0, 10) < day) continue;
+        const amount = toCents(row.amount);
+        let effect = 0;
+        if (row.type === 'TRANSFER') {
+          if (row.fromAccountId === link.accountId) effect -= amount;
+          if (row.toAccountId === link.accountId) effect += amount;
+        } else if (row.accountId === link.accountId) {
+          effect = row.type === 'INCOME' ? amount : -amount;
+        }
+        if (effect !== 0) {
+          cents += effect;
+          count += 1;
+        }
+      }
+      afterByAccount.set(link.accountId!, { cents, count });
+    }
+  }
+
   return links.flatMap((link) => {
     const account = accounts.find((a) => a.id === link.accountId);
     if (!account) return [];
     const bankCents = toCents(link.bankBalance);
-    const prumoCents = toCents(account.totalBalance);
+    const currentCents = toCents(account.totalBalance);
+    const after = afterByAccount.get(account.id) ?? { cents: 0, count: 0 };
+    const prumoCents = currentCents - after.cents;
     const diffCents = bankCents - prumoCents;
     const toleranceCents = link.bankBalanceEstimated ? ESTIMATED_TOLERANCE_CENTS : EXACT_TOLERANCE_CENTS;
     return [
@@ -78,6 +152,8 @@ export async function balanceChecks(input: { db: BalancesDb; householdId: string
         accountName: account.name,
         bankCents,
         prumoCents,
+        currentCents,
+        entriesAfterReading: after.count,
         diffCents,
         estimated: link.bankBalanceEstimated,
         toleranceCents,
