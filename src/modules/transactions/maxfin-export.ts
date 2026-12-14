@@ -59,6 +59,11 @@ export interface MaxFinExportTransaction {
   /** The payment of a card invoice: the purchases are already rows of the card block, so it is not one. */
   isInvoicePayment: boolean;
   shares: MaxFinExportShare[];
+  /**
+   * Name of the person who paid the expense out of their own pocket (P44; the row has no account then). The row stays in
+   * the sheet, in the debit block (the fixed bills when it is a recurrence), with "Pagar a X" in the note column.
+   */
+  paidByPersonName?: string | null;
   /** Forecast kept when a recurrence generated (or took over) the row; null for any other row. */
   plannedAmount: number | null;
 }
@@ -144,6 +149,8 @@ function userNote(notes: string | null): string | null {
 
 function shareHint(tx: MaxFinExportTransaction): string | null {
   const [share, ...others] = tx.shares;
+  // Open and not confirmed yet, the part of the person does not exist, but the sheet already says who pays
+  if (!share && tx.paidByPersonName) return `Pagar a ${tx.paidByPersonName}`;
   if (!share || others.length > 0) return null;
   if (share.direction === 'I_OWE_THEM') return `Pagar a ${share.personName}`;
   const part = toCents(share.amount);
@@ -198,6 +205,9 @@ function belongsTo(tx: MaxFinExportTransaction, month: string, account: MaxFinEx
   }
   return effectiveMonth({ date: new Date(`${tx.date}T00:00:00.000Z`), competenceMonth: tx.competenceMonth }) === month;
 }
+
+/** Stands for the account of an expense a person paid: not a card, so it follows the reference month. */
+const PERSON_PAID_ACCOUNT: MaxFinExportAccount = { id: '', type: 'CHECKING', closingDay: null, dueDay: null };
 
 interface Entry {
   tx: MaxFinExportTransaction;
@@ -260,8 +270,12 @@ export function buildMaxFinGrid(input: MaxFinExportInput): MaxFinExportResult {
   const sections: Record<MaxFinSectionKey, Entry[]> = { income: [], bills: [], credit: [], debit: [] };
   for (const tx of input.transactions) {
     if (tx.type !== 'INCOME' && tx.type !== 'EXPENSE') continue;
-    if (tx.isInvoicePayment || !tx.accountId) continue;
-    const account = accounts.get(tx.accountId);
+    if (tx.isInvoicePayment) continue;
+    // A row with no account is out of the sheet, except the expense a person paid (P44): it counts as the user's own
+    // spending and the sheet shows it like the user's tab does, "Pagar a X" in the note column.
+    const paidByPerson = !tx.accountId && !!tx.paidByPersonName;
+    if (!tx.accountId && !paidByPerson) continue;
+    const account = tx.accountId ? accounts.get(tx.accountId) : PERSON_PAID_ACCOUNT;
     if (!account || !belongsTo(tx, input.month, account)) continue;
 
     const section = sectionOf(tx, account.type === 'CREDIT');

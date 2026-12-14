@@ -181,6 +181,15 @@ describe.skipIf(!adminUrl)('capture meets a transaction already in the books (P3
       const exact = await tx({ amount: 73.18, date: '2026-12-01', description: 'Exato' });
       expect((await find())[0]!.id).toBe(exact.id);
     });
+    it('does not offer an expense a person paid (P44 L5): no money left the account, so a Pix cannot be its pair', async () => {
+      await prisma.transaction.deleteMany({ where: { householdId } });
+      const person = await prisma.person.create({ data: { householdId, name: 'Pessoa Teste' } });
+      await prisma.transaction.create({ data: { householdId, accountId: null, paidByPersonId: person.id, type: 'EXPENSE', categoryName: 'FOOD', amount: 73.18, description: 'Conta paga por ela', date: day('2026-12-01'), paid: true } });
+      // the search of a link names no account: the rule alone must keep the row out
+      const rows = await prisma.transaction.findMany({ where: match.sameEntryWhere(householdId, { amount: 73.18, date: '2026-12-01', type: 'EXPENSE' }) });
+      expect(rows).toEqual([]);
+      expect(await find()).toEqual([]);
+    });
   });
 
   describe('linkCaptureToTransaction', () => {
@@ -251,6 +260,15 @@ describe.skipIf(!adminUrl)('capture meets a transaction already in the books (P3
       // three days away is still the same purchase
       const near = await tx({ amount: 73.18, date: '2026-12-04' });
       expect(await service.linkCaptureToTransaction(scope(), draft.id, near.id)).toMatchObject({ capture: { transactionId: near.id } });
+    });
+
+    it('refuses (409) an expense a person paid: the capture stays pending (P44 L5)', async () => {
+      await prisma.transaction.deleteMany({ where: { householdId } });
+      const person = await prisma.person.findFirstOrThrow({ where: { householdId, name: 'Pessoa Teste' } });
+      const paidByHer = await prisma.transaction.create({ data: { householdId, accountId: null, paidByPersonId: person.id, type: 'EXPENSE', categoryName: 'FOOD', amount: 73.18, description: 'Conta paga por ela', date: day('2026-12-01'), paid: true } });
+      const draft = await capture();
+      await expect(service.linkCaptureToTransaction(scope(), draft.id, paidByHer.id)).rejects.toMatchObject({ statusCode: 409 });
+      expect(await prisma.capturedNotification.findUnique({ where: { id: draft.id } })).toMatchObject({ status: 'PENDING', transactionId: null });
     });
 
     it('refuses (409) a transaction that already belongs to a confirmed capture or is the payment a capture confirmed', async () => {

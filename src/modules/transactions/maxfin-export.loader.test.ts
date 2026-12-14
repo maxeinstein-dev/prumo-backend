@@ -77,6 +77,24 @@ describe('loadMaxFinExport', () => {
     expect(byDescription['Ração']?.categoryKey).toBe('Pets');
   });
 
+  it('carries an expense a person paid (no account) into the sheet with the name of who paid (P44 L5)', async () => {
+    const { db, transactionFindMany } = fakeDb([
+      {
+        ...base,
+        id: 't9',
+        description: 'Água Teste',
+        accountId: null,
+        amount: dec(40),
+        paidByPerson: { name: 'Pessoa Teste' },
+        shares: [{ amount: dec(40), direction: 'I_OWE_THEM', person: { name: 'Pessoa Teste' } }],
+      },
+    ]);
+    const out = await loadMaxFinExport(db, { householdId: HH, month: '2026-12' });
+    expect(transactionFindMany.mock.calls[0]?.[0].select.paidByPerson).toEqual({ select: { name: true } });
+    const parsed = parseMaxFinGrid(out.rows, { sheetName: out.tabName });
+    expect(parsed.rows.find((r) => r.description === 'Água Teste')).toMatchObject({ amount: 40, shareHint: { kind: 'owed_by_me', person: 'Pessoa Teste' } });
+  });
+
   it('reads the forecast kept apart from the paid amount (planned_amount) and shows both', async () => {
     const { db, transactionFindMany } = fakeDb([
       { ...base, id: 't1', description: 'Escola', amount: dec(175), plannedAmount: dec(200), recurringTransactionId: 'rec-1' },

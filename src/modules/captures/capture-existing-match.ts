@@ -62,7 +62,8 @@ const isoDay = (d: Date): string => d.toISOString().slice(0, 10);
  * shape), the same type, a day up to three away, and a plain entry. A part of a purchase in installments repeats its value
  * in every part and a refund undoes another entry, so a notification is never the same thing as either (P38 L1 review);
  * an occurrence of a recurrence stays, since the notification of a recurring charge is exactly the case. The one rule
- * for the search and for the check of a link. `accountId` narrows the search; a link does not name one.
+ * for the search and for the check of a link. `accountId` narrows the search; a link does not name one. An expense paid
+ * by another person (no account, `paidByPersonId`) is never the pair: the money did not leave any account (P44 L5).
  */
 export function sameEntryWhere(householdId: string, query: Omit<MatchQuery, 'accountId'> & { accountId?: string }): Prisma.TransactionWhereInput {
   const { from, to } = matchWindow(query.date);
@@ -75,6 +76,8 @@ export function sameEntryWhere(householdId: string, query: Omit<MatchQuery, 'acc
     date: { gte: from, lte: to },
     installmentId: null,
     isRefund: false,
+    // An expense a person paid took no money from any account (P44): no Pix or card notification can be its pair
+    paidByPersonId: null,
   };
 }
 

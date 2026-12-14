@@ -24,6 +24,8 @@ interface StoredTransaction {
   attachmentUrl: string | null;
   invoicePaymentAccountId: string | null;
   plannedAmount: DecimalLike | null;
+  /** Who paid the expense (P44); null for a row paid from an account. */
+  paidByPerson?: { name: string } | null;
   shares: Array<{ amount: DecimalLike; direction: 'THEY_OWE_ME' | 'I_OWE_THEM'; person: { name: string } }>;
 }
 
@@ -67,6 +69,7 @@ const TRANSACTION_SELECT = {
   attachmentUrl: true,
   invoicePaymentAccountId: true,
   plannedAmount: true,
+  paidByPerson: { select: { name: true } },
   shares: { select: { amount: true, direction: true, person: { select: { name: true } } } },
 } as const;
 
@@ -116,6 +119,7 @@ export async function loadMaxFinExport(db: MaxFinExportDb, args: { householdId: 
     isInvoicePayment: isInvoicePayment({ attachmentUrl: t.attachmentUrl, invoicePaymentAccountId: t.invoicePaymentAccountId }),
     shares: t.shares.map((s) => ({ personName: s.person.name, amount: s.amount.toNumber(), direction: s.direction })),
     plannedAmount: t.plannedAmount ? t.plannedAmount.toNumber() : null,
+    paidByPersonName: t.paidByPerson?.name ?? null,
   }));
 
   const pending = db.pendingOccurrences ? await db.pendingOccurrences({ householdId, month }) : [];
