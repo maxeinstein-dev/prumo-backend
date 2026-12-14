@@ -5,9 +5,10 @@ import {
   requireEditor,
   ensurePersonalHousehold,
 } from '../../shared/middleware/authorization.middleware.js';
-import { cashFlowQuerySchema, dashboardOverviewQuerySchema, homeQuerySchema, incomeSplitQuerySchema, monthCloseBodySchema, monthCloseQuerySchema, netWorthQuerySchema, purchaseSimulationBodySchema, savingsQuerySchema, spendingByMethodQuerySchema } from './dashboard.schema.js';
+import { cashFlowQuerySchema, monthForecastQuerySchema, dashboardOverviewQuerySchema, homeQuerySchema, incomeSplitQuerySchema, monthCloseBodySchema, monthCloseQuerySchema, netWorthQuerySchema, purchaseSimulationBodySchema, savingsQuerySchema, spendingByMethodQuerySchema } from './dashboard.schema.js';
 import { loadSpendingByMethod } from './spending-by-method.loader.js';
 import { loadCashFlow } from './cash-flow.loader.js';
+import { loadMonthForecast } from './month-forecast.loader.js';
 import { loadMonthClose, saveMonthClosing } from './month-close.js';
 import { loadNetWorth } from './net-worth.loader.js';
 import { loadHomeSummary } from './home-summary.loader.js';
@@ -309,6 +310,95 @@ export async function dashboardRoutes(app: FastifyInstance) {
     await requireHouseholdMember(request, householdId);
 
     const data = await loadCashFlow({ householdId, accountId: query.accountId, days: query.days, locale: requestLocale(request) });
+    return reply.send({ success: true, data });
+  });
+  /**
+   * GET /dashboard/month-forecast
+   * Month by month (1 to 12 months from `from`): what is expected to come in (salary, benefits, 13th, vacation, other
+   * income), to go out (recurrences, card invoices on their due month, pending entries) and to be kept (savings goals), for
+   * the whole household. Built on the same events as the cash flow. Read-only.
+   */
+  const forecastLineSchema = {
+    type: 'object',
+    properties: {
+      kind: { type: 'string', enum: ['posted', 'salary', 'benefit', 'thirteenth', 'vacation', 'fgts', 'income', 'recurrence', 'invoice', 'pending', 'reserve'] },
+      description: { type: 'string' },
+      date: { type: ['string', 'null'] },
+      amount: { type: 'number' },
+      certainty: { type: 'string', enum: ['confirmed', 'expected', 'estimated'] },
+      sourceId: { type: ['string', 'null'] },
+      invoiceMonth: { type: ['string', 'null'] },
+      inTotal: { type: 'boolean' },
+    },
+  };
+  const forecastBlockSchema = {
+    type: 'object',
+    properties: { total: { type: 'number' }, lines: { type: 'array', items: forecastLineSchema } },
+  };
+  app.get('/month-forecast', {
+    schema: {
+      description: 'Expected income, spending and savings month by month, from the same events as the cash flow',
+      tags: ['Dashboard'],
+      security: [{ bearerAuth: [] }],
+      querystring: {
+        type: 'object',
+        properties: {
+          householdId: { type: 'string', format: 'uuid' },
+          from: { type: 'string', pattern: '^\\d{4}-(0[1-9]|1[0-2])$' },
+          months: { type: 'integer', minimum: 1, maximum: 12 },
+        },
+      },
+      response: {
+        200: {
+          type: 'object',
+          properties: {
+            success: { type: 'boolean' },
+            data: {
+              type: 'object',
+              properties: {
+                currency: { type: ['string', 'null'] },
+                from: { type: 'string' },
+                months: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      month: { type: 'string' },
+                      receive: forecastBlockSchema,
+                      pay: forecastBlockSchema,
+                      save: forecastBlockSchema,
+                      leftover: { type: 'number' },
+                      afterSaving: { type: 'number' },
+                      posted: { type: 'object', properties: { income: { type: 'number' }, expense: { type: 'number' } } },
+                      paidByOthers: forecastBlockSchema,
+                      unassignedInvoices: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            accountName: { type: 'string' },
+                            dueDate: { type: 'string' },
+                            invoiceMonth: { type: 'string' },
+                            amount: { type: 'number' },
+                            reason: { type: 'string', enum: ['no_payer_account', 'no_due_date'] },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const query = monthForecastQuerySchema.parse(request.query);
+    const householdId = query.householdId || await ensurePersonalHousehold(request);
+    await requireHouseholdMember(request, householdId);
+
+    const data = await loadMonthForecast({ householdId, from: query.from, months: query.months, locale: requestLocale(request) });
     return reply.send({ success: true, data });
   });
   /**
