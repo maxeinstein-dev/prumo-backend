@@ -56,6 +56,8 @@ export interface AdoptCandidate {
   accountId?: string | null;
   /** 'YYYY-MM' the row is marked for, when the user marked one. */
   competenceMonth?: string | null;
+  /** Who paid it when it is an expense paid by another person (P44); absent/null: paid by the user. */
+  paidByPersonId?: string | null;
 }
 
 export interface AdoptMatch {
@@ -93,6 +95,11 @@ export interface AdoptContext {
   ownMonthStart?: boolean;
   /** Also return the rows of accounts that may not stand for the recurrence's, flagged `linkable: false`. */
   includeUnlinkable?: boolean;
+  /**
+   * Default payer of the recurrence (P44 L4). A common recurrence (absent/null) never takes a row that has a payer; a
+   * recurrence with a payer takes only a row of that same payer (never one of an account: converting is explicit).
+   */
+  paidByPersonId?: string | null;
 }
 
 const DAY_MS = 86_400_000;
@@ -130,6 +137,7 @@ export function matchAdoptable(candidates: readonly AdoptCandidate[], ctx: Adopt
   const ranked: Array<{ id: string; other: boolean; linkable: boolean; tier: number; days: number; gap: number; index: number }> = [];
   candidates.forEach((c, index) => {
     if (ctx.rejectedIds?.has(c.id)) return;
+    if ((c.paidByPersonId ?? null) !== (ctx.paidByPersonId ?? null)) return;
     const key = normalizeDescription(c.description);
     if (!key) return;
     if (c.competenceMonth && c.competenceMonth !== dueMonth && c.competenceMonth !== ctx.referenceMonth) return;

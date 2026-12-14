@@ -23,6 +23,8 @@ import type {
   ListRecurringTransactionsQuery,
   ExecuteRecurringTransactionInput,
 } from './recurring-transactions.schema.js';
+import { assertRecurringPayerUsable } from './recurring-payer.js';
+import { assertPayerUsable, syncPayerShareInTx } from '../transactions/payer-expense.js';
 import { linkedBenefitOf } from './recurring-linked-benefit.js';
 import { loadSkippedDates } from './recurring-skips.js';
 
@@ -131,6 +133,7 @@ export async function createRecurringTransaction(
     earlyDiscountType,
     earlyDiscountValue,
     defaultShares,
+    paidByPersonId,
   } = input;
 
   assertForecastConsistent({ forecastStrategy, dailyRate: dailyRate ?? null, frequency });
@@ -154,6 +157,15 @@ export async function createRecurringTransaction(
 
   // P19: the default split is checked before anything is written
   if (defaultShares) await assertDefaultSharesUsable(prisma, householdId, defaultShares, userId);
+  // P44 L4: the default payer (an expense with no default split and a bank account as reference)
+  await assertRecurringPayerUsable(prisma, householdId, {
+    paidByPersonId,
+    payerChanged: true,
+    isIncome: paidByPersonId ? await isIncomeCategory(prisma, householdId, categoryName) : false,
+    accountType: account.type,
+    hasDefaultShares: (defaultShares?.length ?? 0) > 0,
+    userId,
+  });
 
   const recurring = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
   await lockCustomCategory(tx, householdId, categoryName);
@@ -182,11 +194,13 @@ export async function createRecurringTransaction(
       earlyDiscountDay: earlyDiscountDay ?? null,
       earlyDiscountType: earlyDiscountType ?? null,
       earlyDiscountValue: earlyDiscountValue != null ? new Prisma.Decimal(earlyDiscountValue) : null,
+      paidByPersonId: paidByPersonId ?? null,
     },
     include: {
       account: {
         select: { id: true, name: true, type: true },
       },
+      paidByPerson: { select: { id: true, name: true } },
     },
   });
   if (defaultShares?.length) await replaceDefaultSharesInTx(tx, householdId, created.id, defaultShares);
@@ -286,6 +300,7 @@ export async function getRecurringTransaction(recurringId: string) {
       account: {
         select: { id: true, name: true, type: true },
       },
+      paidByPerson: { select: { id: true, name: true } },
     },
   });
 
@@ -314,6 +329,7 @@ export async function listRecurringTransactions(
       account: {
         select: { id: true, name: true, type: true },
       },
+      paidByPerson: { select: { id: true, name: true } },
       employmentItem: { select: { name: true, calcMode: true, referenceMonthOffset: true } },
     },
     orderBy: [{ isActive: 'desc' }, { nextRunAt: 'asc' }],
@@ -415,6 +431,21 @@ export async function updateRecurringTransaction(
     await assertDefaultSharesUsable(prisma, householdId, newDefaultShares, userId, new Set(stored.map((s) => s.personId)));
   }
 
+  // P44 L4: the default payer after this edit must still be valid (an expense, no default split, a bank account as reference)
+  const mergedPayer = input.paidByPersonId !== undefined ? input.paidByPersonId : existing.paidByPersonId;
+  if (mergedPayer) {
+    const mergedAccount = await prisma.account.findFirst({ where: { id: input.accountId ?? existing.accountId, householdId }, select: { type: true } });
+    const storedSplit = newDefaultShares === undefined ? await prisma.recurringTransactionShare.count({ where: { householdId, recurringTransactionId: recurringId } }) : newDefaultShares.length;
+    await assertRecurringPayerUsable(prisma, householdId, {
+      paidByPersonId: mergedPayer,
+      payerChanged: mergedPayer !== existing.paidByPersonId,
+      isIncome: await isIncomeCategory(prisma, householdId, input.categoryName ?? existing.categoryName),
+      accountType: mergedAccount?.type ?? AccountType.CHECKING,
+      hasDefaultShares: storedSplit > 0,
+      userId,
+    });
+  }
+
   // An end date before the next run leaves no occurrence to generate: the recurrence stops now, not after one more run
   // (the job and the other routes refuse it anyway; this keeps the stored state, the lists and the forecasts honest)
   const mergedEnd = input.endDate !== undefined ? input.endDate : existing.endDate;
@@ -450,11 +481,14 @@ export async function updateRecurringTransaction(
       ...(input.earlyDiscountDay !== undefined && { earlyDiscountDay: input.earlyDiscountDay }),
       ...(input.earlyDiscountType !== undefined && { earlyDiscountType: input.earlyDiscountType }),
       ...(input.earlyDiscountValue !== undefined && { earlyDiscountValue: input.earlyDiscountValue === null ? null : new Prisma.Decimal(input.earlyDiscountValue) }),
+      // P44 L4: only the occurrences generated from now on change payer (the existing ones have the conversion route)
+      ...(input.paidByPersonId !== undefined && { paidByPersonId: input.paidByPersonId }),
     },
     include: {
       account: {
         select: { id: true, name: true, type: true },
       },
+      paidByPerson: { select: { id: true, name: true } },
     },
   });
   if (newDefaultShares) await replaceDefaultSharesInTx(tx, householdId, recurringId, newDefaultShares);
@@ -585,6 +619,13 @@ export async function executeRecurringTransaction(
   // The occurrence being generated: the scheduled one (nextRunAt) when paying ahead, else the one dated like the transaction
   const occurrenceDate = payNow ? recurring.nextRunAt : transactionDate;
   const isPaid = payNow ? true : input.paid ?? false; // Default: false (pendente)
+  // P44 L4: with a default payer no account pays: the occurrence is born with no account, pending (a reminder) unless the
+  // caller confirms it (payNow, or `paid`), and the managed share "I owe" is written only once it is paid
+  const payerId = recurring.paidByPersonId;
+  if (payerId && payNow?.accountId) {
+    throw new BadRequestError('A recurrence paid by a person leaves no account: do not send an account to pay it ahead');
+  }
+  if (payerId) await assertPayerUsable(prisma, householdId, payerId);
 
   // Paying ahead can use another account than the recurrence's (it must belong to the household)
   const payAccount =
@@ -729,7 +770,7 @@ export async function executeRecurringTransaction(
         const rejected = rows.length ? await loadRejectedIds(tx, householdId, [recurring.id]) : new Map<string, Set<string>>();
         const reference = referenceMonthOf(transactionDate, recurring.competenceOffsetMonths);
         const ranked = matchAdoptable(
-          rows.map((r) => ({ id: r.id, description: r.description, amount: Number(r.amount.toString()), date: dayString(r.date), accountId: r.accountId, competenceMonth: r.competenceMonth })),
+          rows.map((r) => ({ id: r.id, description: r.description, amount: Number(r.amount.toString()), date: dayString(r.date), accountId: r.accountId, competenceMonth: r.competenceMonth, paidByPersonId: r.paidByPersonId })),
           {
             names,
             expectedAmounts: [fullAmount, occurrenceAmount],
@@ -739,6 +780,7 @@ export async function executeRecurringTransaction(
             otherAccountIds: otherAccounts.get(recurring.accountId),
             rejectedIds: rejected.get(recurring.id),
             referenceMonth: reference,
+            paidByPersonId: payerId,
             followsLastAmount: followsLastAmount(recurring),
             // The early part of the month is open only while no occurrence of the month before waits unpaid
             ownMonthStart: rows.length > 0 && !(await hasPendingBefore(tx, householdId, recurring.id, dueDay)),
@@ -775,7 +817,8 @@ export async function executeRecurringTransaction(
       data: {
         householdId,
         type: transactionType,
-        accountId: payAccount.id,
+        accountId: payerId ? null : payAccount.id,
+        paidByPersonId: payerId,
         categoryName,
         amount: new Prisma.Decimal(occurrenceAmount),
         // The forecast of the month ("previsto"), before an early-payment discount or a typed payment amount. Confirming
@@ -804,11 +847,13 @@ export async function executeRecurringTransaction(
 
     // P19: the occurrence is born with the default split of the recurrence, on its real amount
     await applyDefaultSharesInTx(tx, householdId, recurring.id, transaction);
+    // P44 L4: paid by a person: the managed share is written only when it is paid (pending has none); no balance moves
+    if (payerId) await syncPayerShareInTx(tx, transaction.id);
 
     // REGRA DE NEGÓCIO: Atualizar saldo APENAS se paid: true
     // Para cartão de crédito: consome limite imediatamente
     // Para conta bancária: saldo só é atualizado quando confirmada
-    if (isPaid && payAccount) {
+    if (isPaid && payAccount && !payerId) {
       const amount = occurrenceAmount;
       const balanceChange = calculateBalanceChange(amount, isIncome, payAccount.type);
       

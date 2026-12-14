@@ -31,6 +31,8 @@ export interface EquivalentSubject {
     /** The forecast follows the last value (a variable bill): the same-name amount band is wider. */
     followLastAmount?: boolean | null;
     forecastStrategy?: string | null;
+    /** Default payer (P44): decides which rows it may take (see matchAdoptable). */
+    paidByPersonId?: string | null;
   };
   isIncome: boolean;
   /** Occurrence dates ('YYYY-MM-DD') still to be covered: the months not yet holding a linked occurrence. */
@@ -91,7 +93,7 @@ export async function loadAdoptCandidates(
       date: { gte: new Date(`${params.from}T00:00:00.000Z`), lt: end },
     },
     orderBy: [{ date: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
-    select: { id: true, accountId: true, type: true, description: true, amount: true, date: true, competenceMonth: true },
+    select: { id: true, accountId: true, type: true, description: true, amount: true, date: true, competenceMonth: true, paidByPersonId: true },
   });
 }
 
@@ -181,7 +183,7 @@ export async function findEquivalents(
       const start = adoptWindowStart(dueDay);
       const end = lastDayOfMonth(dueDay);
       const pool = candidates.filter((c) => c.type === type && !taken.has(c.id) && c.day >= start && c.day <= end);
-      const adoptable: AdoptCandidate[] = pool.map((c) => ({ id: c.id, description: c.description, amount: c.amountNumber, date: c.day, accountId: c.accountId, competenceMonth: c.competenceMonth }));
+      const adoptable: AdoptCandidate[] = pool.map((c) => ({ id: c.id, description: c.description, amount: c.amountNumber, date: c.day, accountId: c.accountId, competenceMonth: c.competenceMonth, paidByPersonId: c.paidByPersonId }));
       const referenceMonth = referenceMonthOf(localDate(dueDay), subject.row.competenceOffsetMonths ?? null);
       const [best] = matchAdoptable(adoptable, {
         names,
@@ -195,6 +197,7 @@ export async function findEquivalents(
         followsLastAmount: followsLastAmount(subject.row),
         ownMonthStart: dueDay === firstDue && !earlierOwed,
         includeUnlinkable: params.includeUnlinkable,
+        paidByPersonId: subject.row.paidByPersonId ?? null,
       });
       if (!best) continue;
       const row = pool.find((c) => c.id === best.id)!;

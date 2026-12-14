@@ -152,7 +152,7 @@ export async function listOccurrenceCandidates(recurringId: string, householdId:
   const otherAccounts = await loadOtherAccountIds(prisma, householdId);
   const rejected = await loadRejectedIds(prisma, householdId, [recurring.id]);
   const ranked = matchAdoptable(
-    rows.map((r) => ({ id: r.id, description: r.description, amount: r.amount.toNumber(), date: dayString(r.date), accountId: r.accountId, competenceMonth: r.competenceMonth })),
+    rows.map((r) => ({ id: r.id, description: r.description, amount: r.amount.toNumber(), date: dayString(r.date), accountId: r.accountId, competenceMonth: r.competenceMonth, paidByPersonId: r.paidByPersonId })),
     {
       names,
       expectedAmounts: [recurring.amount.toNumber(), full, amountOnDay(full, earlyDiscountOf(recurring), due, localTodayString())],
@@ -164,6 +164,7 @@ export async function listOccurrenceCandidates(recurringId: string, householdId:
       referenceMonth: reference,
       followsLastAmount: followsLastAmount(recurring),
       ownMonthStart: recurring.frequency === 'MONTHLY' && !(await hasPendingBefore(prisma, householdId, recurring.id, due)),
+      paidByPersonId: recurring.paidByPersonId,
     },
   ).slice(0, MAX_CANDIDATES);
   if (ranked.length === 0) return none;
@@ -213,6 +214,10 @@ export async function linkExistingToOccurrence(recurringId: string, householdId:
   if (entry.type !== (isIncome ? 'INCOME' : 'EXPENSE')) throw new BadRequestError('The transaction is not the same kind as the recurrence');
   if (entry.isRefund || entry.installmentId || (entry.totalInstallments ?? 0) > 1 || isInvoicePayment(entry)) {
     throw new BadRequestError('A refund, an installment or an invoice payment cannot be an occurrence of a recurrence');
+  }
+  // P44 L4: an entry paid by a person is only the occurrence of a recurrence with that same payer, and the other way round
+  if ((entry.paidByPersonId ?? null) !== (recurring.paidByPersonId ?? null)) {
+    throw new ConflictError('The payer of this entry is not the payer of the recurrence: they cannot be linked');
   }
 
   const due = dayString(recurring.nextRunAt);

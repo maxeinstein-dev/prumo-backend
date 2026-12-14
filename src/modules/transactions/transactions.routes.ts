@@ -11,6 +11,7 @@ import {
   updateTransactionSchema,
   transactionIdParamSchema,
   convertPayerSchema,
+  settlePayerSchema,
   listTransactionsQuerySchema,
   transactionSummaryQuerySchema,
   batchCreateTransactionsSchema,
@@ -34,6 +35,7 @@ import { followLastAmountInTx } from '../recurring-transactions/recurring-follow
 import * as transactionSplitsService from './transaction-splits.service.js';
 import { assertPayerExpenseUpdate, syncPayerShareInTx } from './payer-expense.js';
 import { convertPayer } from './payer-conversion.js';
+import { settlePayer } from './payer-settle.js';
 
 export async function transactionRoutes(app: FastifyInstance) {
   // All routes require authentication
@@ -615,6 +617,47 @@ export async function transactionRoutes(app: FastifyInstance) {
       const result = await convertPayer(existing.householdId, transactionId, input, membership.userId);
       const transaction = result.dryRun ? undefined : await transactionsService.getTransaction(transactionId);
       return reply.send({ success: true, data: { ...result, ...(transaction ? { transaction } : {}) } });
+    }
+  );
+
+  /**
+   * POST /transactions/:transactionId/settle-payer
+   * The baixa of a pending expense that has a payer (P44 L4): the person paid (confirms with the user's part, the share "I
+   * owe" is born) or the user paid the whole bill from an account (debited once, the person owes a part). Idempotent (EDITOR+).
+   */
+  app.post<{ Params: { transactionId: string } }>(
+    '/:transactionId/settle-payer',
+    {
+      schema: {
+        description: 'Settle a pending expense paid by a person: who paid this month (the person, or me with an account and the part they owe me) (EDITOR+)',
+        tags: ['Transactions'],
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['transactionId'],
+          properties: { transactionId: { type: 'string', format: 'uuid' } },
+        },
+        response: {
+          200: {
+            type: 'object',
+            properties: {
+              success: { type: 'boolean' },
+              data: { type: 'object', additionalProperties: true },
+            },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { transactionId } = transactionIdParamSchema.parse(request.params);
+      const input = settlePayerSchema.parse(request.body);
+
+      const existing = await transactionsService.getTransaction(transactionId);
+      const membership = await requireEditor(request, existing.householdId);
+
+      const result = await settlePayer(existing.householdId, transactionId, input, membership.userId);
+      const transaction = await transactionsService.getTransaction(transactionId);
+      return reply.send({ success: true, data: { ...result, transaction } });
     }
   );
 

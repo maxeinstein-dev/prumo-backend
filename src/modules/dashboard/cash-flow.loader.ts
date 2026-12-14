@@ -267,7 +267,8 @@ export async function recurrenceEvents(
    */
   options: { monthCoverage?: boolean } = {},
 ): Promise<CashFlowEventInput[]> {
-  const rows = await prisma.recurringTransaction.findMany({ where: { householdId, isActive: true, accountId: { in: accountIds } } });
+  // P44 L4: a recurrence with a payer never takes money from its reference account (its occurrence has no account)
+  const rows = await prisma.recurringTransaction.findMany({ where: { householdId, isActive: true, accountId: { in: accountIds }, paidByPersonId: null } });
   if (rows.length === 0) return [];
   const batch = await forecastBatch(prisma, rows);
 

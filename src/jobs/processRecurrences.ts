@@ -149,6 +149,17 @@ export async function processDueRecurringTransactions() {
           continue;
         }
 
+        // P44 L4: the default payer was deactivated after joining the recurrence: nothing is generated and the reason is logged
+        // (the recurrence stays where it is, so it resumes when the person is reactivated or the payer is changed)
+        if (recurring.paidByPersonId) {
+          const payer = await prisma.person.findFirst({ where: { id: recurring.paidByPersonId, householdId: recurring.householdId }, select: { isActive: true } });
+          if (!payer?.isActive) {
+            skippedCount++;
+            console.log(`[CronJob] ⏭️  Skipping recurring ${recurring.id} - its default payer is inactive`);
+            continue;
+          }
+        }
+
         // REGRA DE NEGÓCIO: Criar transação baseada no tipo de conta
         // Cartão de crédito: paid: true (consome limite imediatamente)
         // Conta bancária: paid: false (pendente para revisão)
