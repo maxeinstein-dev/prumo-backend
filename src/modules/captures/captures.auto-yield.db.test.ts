@@ -7,8 +7,7 @@ import pg from 'pg';
  * Yields confirm themselves (14/12/2026), on a real PostgreSQL: the daily yield of a linked account and the income of a
  * fund on the XP become an INCOME in category "Rendimentos" of the account they came into, once, with a mark for audit.
  * On the XP the income is also written as an income movement of the position, outside the cash, so the position shows
- * what it paid while the cash at the broker (account balance + movements) counts the money once. The reinvestment stays
- * pending. Invented data only.
+ * what it paid while the cash at the broker (account balance + movements) counts the money once. The executed reinvestment becomes a purchase of the same fund (confirm-investment), never an expense. Invented data only.
  *
  * Opt-in: set TEST_DATABASE_ADMIN_URL to a throwaway server (node ../../tools/with-smoke-pg.mjs npx vitest run ...).
  */
@@ -206,14 +205,120 @@ describe.skipIf(!adminUrl)('yields confirm themselves (Rendimentos), on a real d
     expect(await balanceOf(broker)).toBeCloseTo(1.64 + 3.76, 2);
   });
 
-  it('leaves the reinvestment pending (it is a purchase of the asset with the balance, never an expense)', async () => {
-    const notice = await draft({ package: XP, parsed: { kind: 'XP_REINVEST_NOTICE', amountCents: 500, ticker: 'TSTA11', executionDate: '2026-12-16', description: 'Aviso' } });
-    const done = await draft({ package: XP, parsed: { kind: 'XP_REINVEST_DONE', amountCents: 500, ticker: 'TSTA11', description: 'Reinvestimento TSTA11' } });
-    const before = await prisma.transaction.count({ where: { householdId } });
-    expect((await run()).confirmed).toBe(0);
-    expect(await prisma.transaction.count({ where: { householdId } })).toBe(before);
-    expect((await prisma.capturedNotification.findUniqueOrThrow({ where: { id: done.id } })).status).toBe('PENDING');
-    expect((await prisma.capturedNotification.findUniqueOrThrow({ where: { id: notice.id } })).status).toBe('PENDING');
+  describe('automatic reinvestment (XP_REINVEST_DONE): a purchase of the same fund, never an expense', () => {
+    const done = (cents: number, ticker: string, extra: Record<string, unknown> = {}, postedAt = '2026-12-14T15:00:00.000Z') =>
+      draft({ package: XP, postedAt, parsed: { kind: 'XP_REINVEST_DONE', type: null, amountCents: cents, amount: cents / 100, ticker, description: `Reinvestimento ${ticker}`, ...extra } });
+    const quote = (ticker: string, date: string, close: number) => prisma.assetQuote.upsert({ where: { ticker_date: { ticker, date: new Date(`${date}T00:00:00.000Z`) } }, create: { ticker, date: new Date(`${date}T00:00:00.000Z`), close }, update: { close } });
+    const cashAtBroker = async () => {
+      const { listPositions, loadAccount } = await import('../investments/investments.service.js');
+      return ((await listPositions(await loadAccount(broker), {})) as { summary: { cashBalance: number } }).summary.cashBalance;
+    };
+    const statusOf = async (id: string) => (await prisma.capturedNotification.findUniqueOrThrow({ where: { id } })).status;
+
+    it('the notice (future) stays pending and writes nothing; only the executed reinvestment is a purchase', async () => {
+      const notice = await draft({ package: XP, parsed: { kind: 'XP_REINVEST_NOTICE', amountCents: 500, ticker: 'TSTA11', executionDate: '2026-12-16', description: 'Aviso' } });
+      const before = await prisma.transaction.count({ where: { householdId } });
+      expect((await run()).confirmed).toBe(0);
+      expect(await prisma.transaction.count({ where: { householdId } })).toBe(before);
+      expect(await statusOf(notice.id)).toBe('PENDING');
+      await prisma.capturedNotification.update({ where: { id: notice.id }, data: { status: 'IGNORED' } });
+    });
+
+    it('with the quantity in the capture: BUY of the same position, cash at the broker goes down, no transaction, marked automatic', async () => {
+      const cashBefore = await cashAtBroker();
+      const balanceBefore = await balanceOf(broker);
+      const txBefore = await prisma.transaction.count({ where: { householdId } });
+      const c = await done(30000, 'TSTA11', { quantity: 3 });
+      const result = await run();
+      expect(result.confirmed).toBe(1);
+
+      const after = await prisma.capturedNotification.findUniqueOrThrow({ where: { id: c.id } });
+      expect(after.status).toBe('CONFIRMED');
+      expect(after.transactionId).toBeNull();
+      expect(after.parsed).toMatchObject({ autoConfirmed: { rule: 'reinvest', positionId: position, quantity: 3, derived: false } });
+      const movement = await prisma.investmentMovement.findFirstOrThrow({ where: { householdId, sourceRef: `notif:${c.dedupKey}` } });
+      expect(movement).toMatchObject({ positionId: position, type: 'BUY', outsideCash: false });
+      expect(Number(movement.quantity)).toBe(3);
+      expect(Number(movement.amount)).toBe(300);
+      expect(movement.date.toISOString().slice(0, 10)).toBe('2026-12-14');
+      expect(await prisma.transaction.count({ where: { householdId } })).toBe(txBefore);
+      expect(await balanceOf(broker)).toBe(balanceBefore);
+      expect(await cashAtBroker()).toBeCloseTo(cashBefore - 300, 2);
+    });
+
+    it('without a quantity, derives it from the quote of the day when amount / price is whole', async () => {
+      await quote('TSTA11', '2026-12-14', 100.5);
+      const c = await done(20100, 'TSTA11');
+      expect((await run()).confirmed).toBe(1);
+      const after = await prisma.capturedNotification.findUniqueOrThrow({ where: { id: c.id } });
+      expect(after.parsed).toMatchObject({ autoConfirmed: { rule: 'reinvest', quantity: 2, derived: true } });
+      const movement = await prisma.investmentMovement.findFirstOrThrow({ where: { householdId, sourceRef: `notif:${c.dedupKey}` } });
+      expect(Number(movement.quantity)).toBe(2);
+      expect(Number(movement.amount)).toBe(201);
+    });
+
+    it('without a quantity and without a quote it stays pending, writing nothing', async () => {
+      const c = await done(37000, 'TSTA11', {}, '2026-12-14T16:00:00.000Z');
+      await prisma.assetQuote.deleteMany({ where: { ticker: 'TSTA11' } });
+      const movementsBefore = await prisma.investmentMovement.count({ where: { householdId } });
+      const result = await run();
+      expect(result.confirmed).toBe(0);
+      expect(result.skipped).toBeGreaterThanOrEqual(1);
+      expect(await statusOf(c.id)).toBe('PENDING');
+      expect(await prisma.investmentMovement.count({ where: { householdId } })).toBe(movementsBefore);
+    });
+
+    it('a quote that does not fit a whole number of quotas (small amount of a dear quota) stays pending', async () => {
+      await quote('TSTA11', '2026-12-14', 100);
+      const c = await done(360, 'TSTA11', {}, '2026-12-14T17:00:00.000Z');
+      expect((await run()).confirmed).toBe(0);
+      expect(await statusOf(c.id)).toBe('PENDING');
+      await prisma.capturedNotification.update({ where: { id: c.id }, data: { status: 'DISMISSED' } });
+    });
+
+    it('a ticker with no position, or with two open positions, stays pending (no guessing which one)', async () => {
+      const none = await done(10000, 'TSTZ11', { quantity: 1 }, '2026-12-14T18:00:00.000Z');
+      const second = await prisma.account.create({ data: { householdId, name: 'Terceira Corretora Teste', type: 'INVESTMENT', balance: 0, totalBalance: 0, availableBalance: 0 } });
+      const twin = await prisma.investmentPosition.create({ data: { householdId, accountId: second.id, kind: 'STOCK_EXCHANGE', ticker: 'TSTA11', name: 'Fundo Teste Alfa (outra conta)' } });
+      const ambiguous = await done(10000, 'TSTA11', { quantity: 1 }, '2026-12-14T18:30:00.000Z');
+      expect((await run()).confirmed).toBe(0);
+      expect(await statusOf(none.id)).toBe('PENDING');
+      expect(await statusOf(ambiguous.id)).toBe('PENDING');
+      await prisma.capturedNotification.updateMany({ where: { id: { in: [none.id, ambiguous.id] } }, data: { status: 'DISMISSED' } });
+      await prisma.investmentPosition.delete({ where: { id: twin.id } });
+      await prisma.account.delete({ where: { id: second.id } });
+    });
+
+    it('is idempotent and safe in a race: two runs on the same capture write one purchase', async () => {
+      const c = await done(10000, 'TSTA11', { quantity: 1 }, '2026-12-14T19:00:00.000Z');
+      await Promise.all([run(), run()]);
+      expect(await prisma.investmentMovement.count({ where: { householdId, sourceRef: `notif:${c.dedupKey}` } })).toBe(1);
+      expect(await statusOf(c.id)).toBe('CONFIRMED');
+      expect((await run()).confirmed).toBe(0);
+    });
+
+    it('respects the household flag: off leaves it pending', async () => {
+      await prisma.household.update({ where: { id: householdId }, data: { autoConfirmYields: false } });
+      const c = await done(10000, 'TSTA11', { quantity: 1 }, '2026-12-14T20:00:00.000Z');
+      expect((await run()).confirmed).toBe(0);
+      expect(await statusOf(c.id)).toBe('PENDING');
+      await prisma.household.update({ where: { id: householdId }, data: { autoConfirmYields: true } });
+      expect((await run()).confirmed).toBe(1);
+      expect(await statusOf(c.id)).toBe('CONFIRMED');
+    });
+
+    it('on intake, the reinvestment done notification is confirmed straight away (quantity from the quote)', async () => {
+      await quote('TSTA11', '2026-12-14', 50);
+      const results = await service.ingestCaptures({ householdId, userId }, [
+        { package: XP, title: 'Reinvestimento de Proventos realizado com sucesso', text: 'Seu reinvestimento no valor de R$ 150,00 foi realizado no ativo TSTA11. Confira.', postedAt: '2026-12-14T21:00:00.000Z' },
+      ]);
+      expect(results[0]?.status).toBe('created');
+      const row = await prisma.capturedNotification.findFirstOrThrow({ where: { householdId, dedupKey: results[0]!.dedupKey } });
+      expect(row.status).toBe('CONFIRMED');
+      const movement = await prisma.investmentMovement.findFirstOrThrow({ where: { householdId, sourceRef: `notif:${row.dedupKey}` } });
+      expect(movement.type).toBe('BUY');
+      expect(Number(movement.quantity)).toBe(3);
+    });
   });
 
   it('a Pix received on a linked account is not a yield and stays pending', async () => {

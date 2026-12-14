@@ -304,7 +304,7 @@ export async function openFinanceRoutes(app: FastifyInstance) {
    */
   app.get('/balances', {
     schema: {
-      description: 'Bank balance of the last Open Finance import against the Prumo balance of each linked account; alert when the difference passes the tolerance (1 cent, or R$ 1 when the bank balance has an estimated part)',
+      description: 'Bank balance of the last Open Finance import against the Prumo balance of each linked account; alert when the difference passes the tolerance (1 cent, or R$ 5 when the bank balance has an estimated part)',
       tags: ['Open Finance'],
       security: [{ bearerAuth: [] }],
       response: objectResponse,

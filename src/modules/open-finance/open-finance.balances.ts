@@ -3,10 +3,10 @@
  * current balance of the Prumo account. Reads only the database (no Pluggy call), so the Início can ask it freely.
  *
  * Tolerance (decision of 27/11/2026): an exact bank balance warns from 1 cent of difference; one with an estimated part
- * (the savings of a wallet) only above R$ 1,00. The cards are left for a later lot.
+ * (the savings of a wallet) only above R$ 5,00 (raised from R$ 1,00 on 14/12/2026: with 1 real it would diverge almost every day). The cards are left for a later lot.
  */
 export const EXACT_TOLERANCE_CENTS = 0;
-export const ESTIMATED_TOLERANCE_CENTS = 100;
+export const ESTIMATED_TOLERANCE_CENTS = 500;
 
 export interface BalancesDb {
   openFinanceLink: {
