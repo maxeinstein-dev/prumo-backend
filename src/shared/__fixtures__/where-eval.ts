@@ -25,7 +25,8 @@ export function matchesWhere(row: Row, where: Record<string, unknown> | undefine
       if (list.some((w) => matchesWhere(row, w as Record<string, unknown>))) return false;
       continue;
     }
-    const value = row[key];
+    // A fake row does not carry every column: this one counts as its database default (false) when absent
+    const value = key === 'isBalanceAdjustment' ? (row[key] ?? false) : row[key];
     if (condition === null) {
       if (value !== null && value !== undefined) return false;
       continue;

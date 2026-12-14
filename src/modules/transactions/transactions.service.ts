@@ -48,6 +48,7 @@ export {
   payCreditCardInvoice,
   undoCreditCardPayment,
 } from './credit-card-invoice.service.js';
+import { NOT_BALANCE_ADJUSTMENT_WHERE } from './balance-adjustment.js';
 
 /** A refund is an income row that cancels an expense: no other type carries the marker. */
 export function assertValidRefund(isRefund: boolean, type: string): void {
@@ -1858,6 +1859,7 @@ export async function getTransactionSummary(query: TransactionSummaryQuery) {
     where: {
       householdId,
       ...periodWhere,
+      ...NOT_BALANCE_ADJUSTMENT_WHERE, // a balance adjustment is not income or expense
     },
     include: {
       account: {
@@ -1937,7 +1939,7 @@ export async function getSpendingByCategory(query: TransactionSummaryQuery) {
   // A refund (income marked isRefund, in the category of the purchase) takes its amount off that category.
   const refunds = await prisma.transaction.groupBy({
     by: ['categoryName'],
-    where: { householdId, ...periodWhere, categoryName: { in: expenseCategoryNames }, type: TransactionType.INCOME, isRefund: true },
+    where: { householdId, ...periodWhere, categoryName: { in: expenseCategoryNames }, type: TransactionType.INCOME, isRefund: true, ...NOT_BALANCE_ADJUSTMENT_WHERE },
     _sum: { amount: true },
   });
   const refundOf = new Map(refunds.map((r) => [r.categoryName, r._sum?.amount?.toNumber() || 0]));
@@ -1948,6 +1950,7 @@ export async function getSpendingByCategory(query: TransactionSummaryQuery) {
       householdId,
       ...periodWhere,
       categoryName: { in: expenseCategoryNames },
+      ...NOT_BALANCE_ADJUSTMENT_WHERE,
       // Not the refunds (counted apart above) nor the Pix paid to a person to settle a debt (P44 L3); NOT keeps the period's own AND
       NOT: [{ type: TransactionType.INCOME, isRefund: true }, { type: TransactionType.EXPENSE, settlement: { isNot: null } }],
     },
@@ -1999,6 +2002,7 @@ export async function getMonthlyRecap(query: { householdId: string; month?: stri
     where: {
       householdId,
       AND: [monthWhere],
+      ...NOT_BALANCE_ADJUSTMENT_WHERE,
     },
     include: {
       account: {
@@ -2016,6 +2020,7 @@ export async function getMonthlyRecap(query: { householdId: string; month?: stri
     where: {
       householdId,
       AND: [prevMonthWhere],
+      ...NOT_BALANCE_ADJUSTMENT_WHERE,
     },
     include: {
       account: {
@@ -2237,6 +2242,7 @@ export async function getSpendingHeatmap(householdId: string, month?: string) {
       AND date >= ${utcDayString(monthStart)}::date
       AND date <= ${utcDayString(monthEnd)}::date
       AND type = 'EXPENSE'
+      AND "is_balance_adjustment" = false
       AND NOT EXISTS (SELECT 1 FROM "settlements" s WHERE s."transaction_id" = "transactions"."id")
       AND (
         "account_id" IS NULL 

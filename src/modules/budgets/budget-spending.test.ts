@@ -147,14 +147,16 @@ describe('budget spending: the alert and the screen use one definition', () => {
     // ...and never the Pix I paid a person to settle a debt (P44 L3): the expense it settles already counted
     const notPaidSettlement = { NOT: { type: 'EXPENSE', settlement: { isNot: null } } };
     // ...and never the money a person paid back (P37 L1)
+    // ...and never a balance adjustment: it corrects the balance of the account, it is neither spending nor income
+    const notAdjustment = { isBalanceAdjustment: false };
     const incomeNotRefund = [{ type: 'INCOME' }, { NOT: { isRefund: true } }, { NOT: { type: 'INCOME', settlement: { isNot: null } } }];
-    expect(budgetSpendingWhere({ householdId: HH, categoryName: 'GENERAL', type: 'EXPENSE' }, period)).toEqual({ householdId: HH, AND: [expenseOrRefund, notPaidSettlement, notPayment] });
-    expect(budgetSpendingWhere({ householdId: HH, categoryName: 'GROCERIES', type: 'INCOME' }, period)).toEqual({ householdId: HH, categoryName: 'GROCERIES', AND: [...incomeNotRefund, notPayment] });
+    expect(budgetSpendingWhere({ householdId: HH, categoryName: 'GENERAL', type: 'EXPENSE' }, period)).toEqual({ householdId: HH, AND: [expenseOrRefund, notPaidSettlement, notPayment, notAdjustment] });
+    expect(budgetSpendingWhere({ householdId: HH, categoryName: 'GROCERIES', type: 'INCOME' }, period)).toEqual({ householdId: HH, categoryName: 'GROCERIES', AND: [...incomeNotRefund, notPayment, notAdjustment] });
     // the period filter is kept: its conditions and the exclusion are both under AND
     const month = { AND: [{ OR: [{ competenceMonth: '2026-10' }] }] };
-    expect(budgetSpendingWhere({ householdId: HH, categoryName: 'GENERAL', type: 'EXPENSE' }, month).AND).toEqual([{ OR: [{ competenceMonth: '2026-10' }] }, expenseOrRefund, notPaidSettlement, notPayment]);
+    expect(budgetSpendingWhere({ householdId: HH, categoryName: 'GENERAL', type: 'EXPENSE' }, month).AND).toEqual([{ OR: [{ competenceMonth: '2026-10' }] }, expenseOrRefund, notPaidSettlement, notPayment, notAdjustment]);
     const range = { date: { gte: new Date('2026-10-01'), lte: new Date('2026-10-31') } };
-    expect(budgetSpendingWhere({ householdId: HH, categoryName: 'GENERAL', type: 'EXPENSE' }, range)).toMatchObject({ date: range.date, AND: [expenseOrRefund, notPaidSettlement, notPayment] });
+    expect(budgetSpendingWhere({ householdId: HH, categoryName: 'GENERAL', type: 'EXPENSE' }, range)).toMatchObject({ date: range.date, AND: [expenseOrRefund, notPaidSettlement, notPayment, notAdjustment] });
     expect(sumSpending([{ amount: dec(-0.1) }, { amount: dec(0.2) }])).toBe(0.3);
     // a refund comes off the sum
     expect(sumSpending([{ amount: dec(-100) }, { amount: dec(30), isRefund: true }])).toBe(70);
