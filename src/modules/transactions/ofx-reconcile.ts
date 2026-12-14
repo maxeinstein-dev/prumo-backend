@@ -19,7 +19,9 @@
  *     line's amount, the others are absorbed into it); more than one combination makes the proposal ambiguous;
  *  5. stored future installment (sheet or earlier OFX), same N/M, amount within 1 cent: the real line consumes it;
  *     a prepayment's lines N+1..N+K consume the futures with those numbers (its discount is left to step 7);
- *  6. reversal: a purchase and a refund of the same amount and a similar merchant (unselected);
+ *  6. reversal: a purchase and a refund of the same amount and a similar merchant (unselected); when the bank gave the
+ *     refund the purchase's FITID and the stored purchase came back under another ref (changed day), that stored row
+ *     takes the purchase line (enrich-exact) and the refund is left to be recorded alone;
  *  6b. neighbour: a left-over purchase line and an unlinked sheet row of the adjacent invoice month (+-1) with the
  *     same type and amount, a word in common (fuzzy) and dates within 10 days: the sheet typed it in the wrong month;
  *     selected only when each side has no other candidate;
@@ -979,6 +981,7 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
   }
 
   // 6. Reversals: a purchase and a refund of the same amount and a similar merchant.
+  const takenVanished = new Set<string>();
   for (const refund of lines) {
     if (refund.status !== 'free' || refund.line.kind !== 'refund') continue;
     const ranked = lines
@@ -991,7 +994,22 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
       .filter((c) => c.sameFitid === 1 || c.shared > 0)
       .sort((a, b) => b.sameFitid - a.sameFitid || b.shared - a.shared || a.state.index - b.state.index);
     const purchase = ranked[0]?.state;
-    if (purchase) propose('reversal', [purchase, refund], null, { defaultSelected: false });
+    if (!purchase) continue;
+    // The bank gave the credit the FITID of the purchase, and the purchase itself came back with another ref (it changed day, say):
+    // the stored row is that purchase, not a missing one. It takes the line (the credit is then recorded alone, in step 7), so
+    // the pair is not imported on top of it.
+    if (purchase.line.fitid === refund.line.fitid) {
+      const changed = (input.vanished ?? []).find((v) => !takenVanished.has(v.row.id) && isChangedCopy(v, purchase));
+      const row = changed ? (sheet.find((r) => r.row.id === changed.row.id) ?? rowStates([changed.row])[0]!) : null;
+      if (changed && row && !row.used) {
+        takenVanished.add(changed.row.id);
+        propose('enrich-exact', [purchase], row, {
+          result: { date: purchase.line.date, description: purchase.line.memo, notesAppend: null },
+        });
+        continue;
+      }
+    }
+    propose('reversal', [purchase, refund], null, { defaultSelected: false });
   }
 
   // 6b. Neighbour months: the same purchase typed in the adjacent invoice month of the sheet.

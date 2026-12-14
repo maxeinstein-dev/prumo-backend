@@ -74,6 +74,7 @@ export const cardOfxConfirmBodySchema = z.object({
   /** Possible pairs (reason 'value-differs') kept apart: the line is created as a new purchase. */
   monthSource: z.enum(['statement', 'override']).optional(),
   periodEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  periodStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   createInstead: z.array(z.string().min(1).max(MAX_GROUP_ID_LENGTH)).max(MAX_CARD_OFX_LINES).optional(),
   categoryMap: z
     .array(z.object({ key: z.string().max(255), type: typeSchema, target: categoryTargetSchema }))

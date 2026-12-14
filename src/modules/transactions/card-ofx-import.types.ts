@@ -239,6 +239,11 @@ export interface CardOfxConfirmRequest {
    * one the preview used; without it the window comes from the invoice month (right for a card due after its closing day).
    */
   periodEnd?: string;
+  /**
+   * The preview's `period.start`, echoed. The confirm looks for rows the file no longer lists as they were (a purchase the bank re-dated) inside
+   * the period; without it the period starts one month before the closing date (or before the first line), a superset of the usual one.
+   */
+  periodStart?: string;
   /** The preview's `monthSource`, echoed: with 'override' (a month chosen by hand) the window and the previous invoice follow the month, not the file's closing date. */
   monthSource?: 'statement' | 'override';
   /** For the create proposals. */
