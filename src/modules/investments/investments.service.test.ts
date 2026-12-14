@@ -25,6 +25,7 @@ import {
   loadAccount,
   updatePosition,
 } from './investments.service.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
 // Invented data only.
 const HH = '00000000-0000-4000-8000-0000000000f0';
@@ -116,7 +117,7 @@ describe('account checks', () => {
 
 describe('listPositions: figures and the account summary', () => {
   it('quantity, average price, cost, 12-month income and the cash at the broker', async () => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = saoPauloToday(); // the service reads the day in Sao Paulo, not in UTC (after 21h they differ)
     db.investmentMovement.findMany.mockResolvedValue([
       movement('OPENING', '2026-01-10', 10, 1000),
       movement('BUY', '2026-02-10', 1, 120),
