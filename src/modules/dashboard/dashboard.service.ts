@@ -34,6 +34,30 @@ import type {
 /** Accounts whose money is cash (the invoice of a card leaves one of them when it is paid). */
 const CASH_ACCOUNT_TYPES = ['CHECKING', 'SAVINGS', 'CASH'] as const;
 
+/** A row of one of the cash accounts: the cash view of a month holds only those (card purchases ride on the invoice). */
+const isCashAccountRow = (t: { account?: { type: string } | null }): boolean => (CASH_ACCOUNT_TYPES as readonly string[]).includes(t.account?.type ?? '');
+
+/**
+ * P45 L3: the cash summary (`cashSummary` of the overview: income and expense by the day the money moved, in the cash
+ * accounts) of several months in one read, in reais. The same rows and the same sums the Início starts from.
+ */
+export async function loadCashSummaryByMonth(householdId: string, months: readonly string[]): Promise<Map<string, { income: number; expense: number }>> {
+  const result = new Map<string, { income: number; expense: number }>();
+  if (months.length === 0) return result;
+  const first = parseMonthFilter(months.reduce((a, b) => (a < b ? a : b))).start;
+  const last = parseMonthFilter(months.reduce((a, b) => (a > b ? a : b))).end;
+  const rows = await prisma.transaction.findMany({
+    where: { householdId, date: { gte: first, lte: last }, account: { type: { in: [...CASH_ACCOUNT_TYPES] } } },
+    include: { account: { select: { type: true } }, ...SETTLEMENT_LINK },
+  });
+  for (const month of months) {
+    const { start, end } = parseMonthFilter(month);
+    const summary = calculateSummary(rows.filter((t) => t.date >= start && t.date <= end && isCashAccountRow(t)));
+    result.set(month, { income: summary.totalIncome, expense: summary.totalExpense });
+  }
+  return result;
+}
+
 export async function getDashboardOverview(query: DashboardOverviewQuery, locale: AppLocale = DEFAULT_LOCALE): Promise<DashboardOverviewResponse> {
   const { householdId, month } = query;
   const { start: monthStart, end: monthEnd } = parseMonthFilter(month);
@@ -105,9 +129,7 @@ export async function getDashboardOverview(query: DashboardOverviewQuery, locale
   // Accrual: the planning month, without invoice payments (the purchases already counted)
   const currentMonthTransactions = monthRows.filter((t) => effectiveMonth(t) === month && !isInvoicePayment(t));
   // Cash: the days of the month in the cash accounts, invoice payments included (card purchases ride on the invoice)
-  const cashMonthTransactions = monthRows.filter(
-    (t) => t.date >= monthStart && t.date <= monthEnd && (CASH_ACCOUNT_TYPES as readonly string[]).includes(t.account?.type ?? ''),
-  );
+  const cashMonthTransactions = monthRows.filter((t) => t.date >= monthStart && t.date <= monthEnd && isCashAccountRow(t));
 
   // Infer transaction type from category for recurring transactions
   const incomeCategories = getCategoriesByType(CategoryType.INCOME);

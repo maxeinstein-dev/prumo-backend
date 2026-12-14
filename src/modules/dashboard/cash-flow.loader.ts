@@ -140,6 +140,15 @@ export interface CollectedCashFlow {
   allocatedCents: number;
   events: CashFlowEventInput[];
   unassignedInvoices: UnassignedInvoiceInput[];
+  /** Only with `include.outsideCash`: benefits that are not available cash (listed by the month forecast, never summed). */
+  outsideCashEvents: CashFlowEventInput[];
+  /** Only with `include.paidByOthers`: expenses another person pays (P44), apart from the events: they leave no account. */
+  paidByOthersEvents: CashFlowEventInput[];
+}
+
+export interface CollectInclude {
+  outsideCash?: boolean;
+  paidByOthers?: boolean;
 }
 
 /**
@@ -151,7 +160,7 @@ export interface CollectedCashFlow {
  * the last payment of each card, and one invoice calculation per card and month of the period. It is the one source of
  * events: the cash flow and the month-by-month forecast are both built on it.
  */
-export async function collectCashFlowEvents(params: { householdId: string; accountId?: string; today: string; end: string; locale?: AppLocale }): Promise<CollectedCashFlow> {
+export async function collectCashFlowEvents(params: { householdId: string; accountId?: string; today: string; end: string; locale?: AppLocale; include?: CollectInclude }): Promise<CollectedCashFlow> {
   const { householdId, today, end } = params;
   const endUtc = new Date(Date.UTC(Number(end.slice(0, 4)), Number(end.slice(5, 7)) - 1, Number(end.slice(8, 10))));
 
@@ -185,6 +194,8 @@ export async function collectCashFlowEvents(params: { householdId: string; accou
 
   const events: CashFlowEventInput[] = [];
   const unassignedInvoices: UnassignedInvoiceInput[] = [];
+  const outsideCashEvents: CashFlowEventInput[] = [];
+  const paidByOthersEvents: CashFlowEventInput[] = [];
 
   if (scope.length > 0) {
     // Employments feeding a salary recurrence set the value of its occurrences and add the 13th, vacation and FGTS
@@ -197,10 +208,15 @@ export async function collectCashFlowEvents(params: { householdId: string; accou
     events.push(...invoices.events);
     unassignedInvoices.push(...invoices.unassigned);
     events.push(...(await reserveEvents(householdId, goals, today, end)));
+    if (params.include?.outsideCash) outsideCashEvents.push(...outsideCashBenefitEvents(payroll, today, end));
+    if (params.include?.paidByOthers) {
+      paidByOthersEvents.push(...(await recurrenceEvents(householdId, [...scopeIds], today, end, [], { paidBy: 'only' })));
+      paidByOthersEvents.push(...(await pendingPaidByOthers(householdId, endUtc, today)));
+    }
   }
 
   // The goal contributions are planned by whole months: what falls after the end is not part of the period
-  return { currency: scope[0]?.currency ?? null, startingBalanceCents, allocatedCents, events: events.filter((e) => e.date <= end), unassignedInvoices };
+  return { currency: scope[0]?.currency ?? null, startingBalanceCents, allocatedCents, events: events.filter((e) => e.date <= end), unassignedInvoices, outsideCashEvents, paidByOthersEvents };
 }
 
 /**
@@ -346,10 +362,13 @@ export async function recurrenceEvents(
    * another path entered counts as covered only when that entry counts for the occurrence's own month; the cash flow
    * itself leaves the option off, because the money already left whatever month the entry counts for.
    */
-  options: { monthCoverage?: boolean } = {},
+  options: { monthCoverage?: boolean; paidBy?: 'none' | 'only' } = {},
 ): Promise<CashFlowEventInput[]> {
-  // P44 L4: a recurrence with a payer never takes money from its reference account (its occurrence has no account)
-  const rows = await prisma.recurringTransaction.findMany({ where: { householdId, isActive: true, accountId: { in: accountIds }, paidByPersonId: null } });
+  // P44 L4: a recurrence with a payer never takes money from its reference account (its occurrence has no account).
+  // P45 L3: the month forecast lists those apart (`paidBy: 'only'`), never in the cash flow.
+  const rows = await prisma.recurringTransaction.findMany({
+    where: { householdId, isActive: true, accountId: { in: accountIds }, paidByPersonId: options.paidBy === 'only' ? { not: null } : null },
+  });
   if (rows.length === 0) return [];
   const batch = await forecastBatch(prisma, rows);
 
@@ -427,6 +446,8 @@ export async function recurrenceEvents(
         overdue: item.date < today || (staleNext && index === 0),
         sourceId: r.id,
         accountId: r.accountId,
+        ...(calc && { payrollKind: 'salary' as const }),
+        ...(benefitCalc && { payrollKind: 'benefit' as const }),
         ...(earlyDiscount && { earlyDiscount }),
       });
     });
@@ -460,6 +481,7 @@ export function payrollEvents(
           overdue: false,
           sourceId: e.employmentId,
           accountId: receiving,
+          payrollKind: e.kind === 'vacation' ? 'vacation' : e.kind === 'fgts_birthday' ? 'fgts' : 'thirteenth',
         });
       }
     }
@@ -477,10 +499,61 @@ export function payrollEvents(
         overdue: false,
         sourceId: link.employmentId,
         accountId,
+        payrollKind: 'benefit',
       });
     }
   }
   return events;
+}
+
+/**
+ * P45 L3: the benefits paid per business day that are NOT available cash (a food card, say), with no recurrence of their
+ * own. The cash flow leaves them out of the balance; the month forecast lists them apart, outside its totals.
+ */
+export function outsideCashBenefitEvents(links: readonly PayrollLink[], today: string, end: string): CashFlowEventInput[] {
+  const events: CashFlowEventInput[] = [];
+  for (const link of links) {
+    for (const b of benefitEvents(link.data, today, end, (x) => !x.recurringTransactionId && !x.isAvailableCash)) {
+      if (b.amountCents === 0) continue;
+      events.push({
+        date: b.paymentDate,
+        description: b.name,
+        amountCents: b.amountCents,
+        source: 'payroll',
+        certainty: 'estimated',
+        overdue: false,
+        sourceId: link.employmentId,
+        accountId: b.accountId ?? link.data.accountId ?? '',
+        payrollKind: 'benefit',
+        outsideCash: true,
+      });
+    }
+  }
+  return events;
+}
+
+/**
+ * P45 L3 + P44: pending expenses another person pays. They have no account (nothing leaves a cash account), so the cash
+ * flow never sees them; the month forecast lists them apart. Dated before today they count today, as the flow does.
+ */
+async function pendingPaidByOthers(householdId: string, endUtc: Date, today: string): Promise<CashFlowEventInput[]> {
+  const rows = await prisma.transaction.findMany({
+    where: { householdId, paid: false, accountId: null, paidByPersonId: { not: null }, type: 'EXPENSE', date: { lte: endUtc } },
+    orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
+  });
+  return rows.map((t) => {
+    const date = dayString(t.date);
+    return {
+      date,
+      description: t.description?.trim() || t.categoryName || '',
+      amountCents: -toCents(t.amount.toNumber()),
+      source: 'pending' as const,
+      certainty: 'confirmed' as const,
+      overdue: date < today,
+      sourceId: t.id,
+      accountId: '',
+    };
+  });
 }
 
 /**

@@ -113,6 +113,15 @@ export const cashFlowQuerySchema = z.object({
 
 export type CashFlowQuery = z.infer<typeof cashFlowQuerySchema>;
 
+/** P45 L3: month by month forecast. `from` is the first month ('YYYY-MM', the current one when absent); `months` is 1 to 12 (default 12). */
+export const monthForecastQuerySchema = z.object({
+  householdId: z.string().uuid().optional(),
+  from: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'from must be YYYY-MM').optional(),
+  months: z.coerce.number().int().min(1).max(12).default(12),
+});
+
+export type MonthForecastQuery = z.infer<typeof monthForecastQuerySchema>;
+
 /** Month close query: the month to check, 'YYYY-MM'. */
 export const monthCloseQuerySchema = z.object({
   householdId: z.string().uuid().optional(),

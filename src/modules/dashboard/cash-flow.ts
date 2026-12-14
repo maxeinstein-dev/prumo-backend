@@ -41,6 +41,10 @@ export interface CashFlowEventInput {
   invoiceMonth?: string | null;
   /** Recurrences with an early-payment discount that can still be had: the amount above is the discounted one. */
   earlyDiscount?: CashFlowEarlyDiscount;
+  /** P45 L3: what an income is, for the month-by-month forecast. The projection below ignores it. */
+  payrollKind?: 'salary' | 'benefit' | 'thirteenth' | 'vacation' | 'fgts';
+  /** P45 L3: a benefit that is not available cash; only the month-by-month forecast lists it, never the projection. */
+  outsideCash?: boolean;
 }
 
 /** An unpaid invoice with nobody to pay it: it is listed apart and never enters the balance. */
