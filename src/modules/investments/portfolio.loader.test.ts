@@ -120,7 +120,7 @@ describe('loadPortfolio by owner (carteira L2b)', () => {
     const mine = await loadPortfolio({ householdId: HH, ownerUserId: ANA, asOf: ASOF });
     expect(mine.ownerUserId).toBe(ANA);
     expect(mine.summary.valueCents).toBe(471000 + 110000);
-    expect(mine.summary.cashCents).toBe(50000 - 91000 + 105000 + 30000 + 162000);
+    expect(mine.summary.cashCents).toBe(50000);
     const hers = await loadPortfolio({ householdId: HH, ownerUserId: BIA, asOf: ASOF });
     expect(hers.summary).toMatchObject({ valueCents: 20000, positionsCount: 1, cashCents: 1000 });
     // the shares of one portfolio do not depend on the other
@@ -190,13 +190,13 @@ describe('loadPortfolio', () => {
     db.investmentMovement.findMany.mockResolvedValue([...movements(), { ...movement(FII, 'INCOME', '2026-05-10', null, 77), outsideCash: true }]);
     const p = await loadPortfolio({ householdId: HH, asOf: ASOF });
     expect(p.summary.incomeCents).toBe(30000 + 7700);
-    expect(p.summary.cashCents).toBe(50000 - 91000 + 105000 + 30000 + 162000);
+    expect(p.summary.cashCents).toBe(50000);
   });
 
-  it('cash at the broker = balance - buys + sells + income, apart from the value', async () => {
+  it('cash at the broker = the balance of the account (it already is net of buys, sells and income)', async () => {
     const p = await loadPortfolio({ householdId: HH, asOf: ASOF });
-    // 500,00 - 910,00 + 1.050,00 + 300,00 + 1.620,00
-    expect(p.summary.cashCents).toBe(50000 - 91000 + 105000 + 30000 + 162000);
+    // 500,00 of the account; the movements are not summed again
+    expect(p.summary.cashCents).toBe(50000);
   });
 
   it('LOCK: value, cost and cash are exactly the ones of the account summary that already exists', async () => {
@@ -229,7 +229,7 @@ describe('loadPortfolio', () => {
     expect(p.summary.hasNoQuote).toBe(true);
     const stock = p.groups.flatMap((g) => g.classes).find((c) => c.assetClass === 'STOCK')!.positions[0]!;
     expect(stock).toMatchObject({ accountId: ACC2, accountName: 'Outra Corretora' });
-    expect(p.summary.cashCents).toBe(50000 - 91000 + 105000 + 30000 + 162000 + 1000);
+    expect(p.summary.cashCents).toBe(50000 + 1000);
   });
 
   it('narrows to one account when asked, and refuses one that is not an active investment account of the household', async () => {

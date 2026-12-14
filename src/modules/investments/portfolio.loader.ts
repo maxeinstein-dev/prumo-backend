@@ -1,7 +1,7 @@
 import { prisma } from '../../shared/db/prisma.js';
 import { NotFoundError } from '../../shared/errors/index.js';
 import { effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
-import { computePosition, movementCashCents, type CalcMovement, type MovementType, type PositionKind } from './investments.calc.js';
+import { computePosition, type CalcMovement, type MovementType, type PositionKind } from './investments.calc.js';
 import { loadMarketData, valuePosition, type ValuablePosition } from './investments.valuation.js';
 import { planOf } from './allocation.js';
 import { ownersOf, resolveOwner, type OwnerMember } from './portfolio-owner.js';
@@ -139,11 +139,10 @@ export async function readPortfolioRows(opts: PortfolioScope) {
 
   const accountOf = new Map(accounts.map((a) => [a.id, a]));
   const byPosition = new Map<string, CalcMovement[]>();
-  // Every movement counts in the cash, those of closed positions too.
-  let cashCents = accounts.reduce((s, a) => s + cents(a.balance), 0);
+  // The balance of an investment account already is its cash at the broker (movements move it when written).
+  const cashCents = accounts.reduce((s, a) => s + cents(a.balance), 0);
   for (const m of movements) {
     const amountCents = cents(m.amount);
-    cashCents += movementCashCents({ type: m.type, amountCents, outsideCash: m.outsideCash });
     const calc: CalcMovement = {
       id: m.id,
       type: m.type,

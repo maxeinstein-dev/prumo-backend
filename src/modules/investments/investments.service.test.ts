@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-// The mock has NO `transaction` model and NO `account.update`: any code path that tried to create a lançamento or move
-// the stored balance would throw. That is the "never count twice" rule (P21 risk 1), pinned in the test double itself.
+// The mock has NO `transaction` model: any code path that tried to create a lançamento would throw. That is the "never
+// count twice" rule (P21 risk 1), pinned in the test double itself. The stored balance of the account follows the cash
+// (14/12/2026): a movement moves it through `account.update`, once, and the reads never sum the movements again.
 const db = vi.hoisted(() => {
   const d: Record<string, any> = {
-    account: { findUnique: vi.fn() },
+    account: { findUnique: vi.fn(), update: vi.fn() },
     savingsGoal: { findFirst: vi.fn() },
     investmentPosition: { findMany: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     investmentMovement: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), delete: vi.fn() },
@@ -42,6 +43,8 @@ const account = (over: Record<string, unknown> = {}) => ({
   type: 'INVESTMENT',
   isActive: true,
   balance: dec(1000),
+  availableBalance: dec(1000),
+  allocatedBalance: dec(0),
   ...over,
 });
 const position = (over: Record<string, unknown> = {}) => ({
@@ -126,18 +129,18 @@ describe('listPositions: figures and the account summary', () => {
     const res = await listPositions(account({ balance: dec(1000) }) as never, {});
     const p = res.positions[0]!;
     expect(p).toMatchObject({ quantity: 11, avgPrice: 101.818182, costAmount: 1120, incomeLast12Months: 9.5 });
-    // 1000,00 in the account - 120,00 bought + 9,50 income; the OPENING takes nothing
+    // the balance of the account already is the cash at the broker: the movements are not summed again
     expect(res.summary.accountBalance).toBe(1000);
-    expect(res.summary.cashBalance).toBe(889.5);
+    expect(res.summary.cashBalance).toBe(1000);
     expect(res.summary.positionsCost).toBe(1120);
-    expect(res.summary.totalAtCost).toBe(2009.5);
+    expect(res.summary.totalAtCost).toBe(2120);
   });
 
   it('closed positions leave the cost but their movements still count in the cash', async () => {
     db.investmentPosition.findMany.mockResolvedValue([position({ closedAt: day('2026-06-01') })]);
     db.investmentMovement.findMany.mockResolvedValue([movement('OPENING', '2026-01-10', 2, 200), movement('SELL', '2026-05-01', 2, 250)]);
     const res = await listPositions(account({ balance: dec(100) }) as never, { includeClosed: true });
-    expect(res.summary.cashBalance).toBe(350);
+    expect(res.summary.cashBalance).toBe(100);
     expect(res.summary.positionsCost).toBe(0);
     expect(res.positions[0]!.closedAt).toBe('2026-06-01');
   });
@@ -151,14 +154,14 @@ describe('listPositions: figures and the account summary', () => {
     ]);
     const res = await listPositions(account({ balance: dec(1000) }) as never, {});
     expect(res.positions[0]).toMatchObject({ quantity: 11, costAmount: 1120 });
-    // 1000,00 + only the unmarked income of 2,00
-    expect(res.summary.cashBalance).toBe(1002);
+    // the cash is the balance, marked or not
+    expect(res.summary.cashBalance).toBe(1000);
   });
 
-  it('sums cents, not floats (0.1 + 0.2)', async () => {
+  it('the cash read does not move with the movements (no double count)', async () => {
     db.investmentMovement.findMany.mockResolvedValue([movement('INCOME', '2026-02-10', null, 0.1), movement('INCOME', '2026-02-11', null, 0.2)]);
     const res = await listPositions(account({ balance: dec(0) }) as never, {});
-    expect(res.summary.cashBalance).toBe(0.3);
+    expect(res.summary.cashBalance).toBe(0);
   });
 });
 
@@ -356,15 +359,18 @@ describe('updatePosition', () => {
 });
 
 describe('never counts twice (P21 risk 1)', () => {
-  it('every movement type leaves the stored balance and the transactions untouched', async () => {
+  it('every movement type leaves the transactions untouched and moves the balance of the account once, by its cash effect', async () => {
     db.investmentMovement.findMany.mockResolvedValue([movement('OPENING', '2026-01-10', 10, 1000)]);
     await createMovement(position() as never, { type: 'BUY', date: '2026-02-10', quantity: 1, amount: 120 });
     await createMovement(position() as never, { type: 'SELL', date: '2026-02-11', quantity: 1, amount: 130 });
     await createMovement(position() as never, { type: 'INCOME', date: '2026-02-12', amount: 9.5 });
     await createMovement(position() as never, { type: 'OPENING', date: '2026-02-12', quantity: 1, amount: 100 });
-    expect(db.investmentMovement.create).toHaveBeenCalledTimes(4);
-    // no `transaction` model and no `account.update` exist in the double: reaching them would have thrown
+    await createMovement(position() as never, { type: 'BUY', date: '2026-02-13', quantity: 1, amount: 50, outsideCash: true });
+    expect(db.investmentMovement.create).toHaveBeenCalledTimes(5);
+    // no `transaction` model exists in the double: reaching it would have thrown
     expect(db.transaction).toBeUndefined();
-    expect(db.account.update).toBeUndefined();
+    // -120 (buy), +130 (sale), +9,50 (income); the opening and the buy outside the cash move nothing
+    const moved = db.account.update.mock.calls.map((c: any[]) => c[0].data.balance.increment);
+    expect(moved).toEqual([-120, 130, 9.5]);
   });
 });

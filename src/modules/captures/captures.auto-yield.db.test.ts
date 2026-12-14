@@ -242,7 +242,8 @@ describe.skipIf(!adminUrl)('yields confirm themselves (Rendimentos), on a real d
       expect(Number(movement.amount)).toBe(300);
       expect(movement.date.toISOString().slice(0, 10)).toBe('2026-12-14');
       expect(await prisma.transaction.count({ where: { householdId } })).toBe(txBefore);
-      expect(await balanceOf(broker)).toBe(balanceBefore);
+      // o reinvestimento baixa o saldo da conta, e o caixa é o próprio saldo (não abate duas vezes)
+      expect(await balanceOf(broker)).toBeCloseTo(balanceBefore - 300, 2);
       expect(await cashAtBroker()).toBeCloseTo(cashBefore - 300, 2);
     });
 

@@ -3,7 +3,6 @@ import { prisma } from '../../shared/db/prisma.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
 import { AccountType } from '../../shared/enums/index.js';
 import {
-  movementCashCents,
   computePosition,
   deriveAmounts,
   incomeLast12MonthsCents,
@@ -14,6 +13,7 @@ import {
 } from './investments.calc.js';
 import { assertAssetClassFitsKind, effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
 import { COIN_CODE } from './crypto.js';
+import { applyCashDelta, cashDeltaCents } from './investments.cash.js';
 import { loadMarketData, valuePosition, type MarketData } from './investments.valuation.js';
 import type { CreateMovementInput, CreatePositionInput, UpdatePositionInput } from './investments.schema.js';
 import { lookupSectorSuggestion } from './sector-suggestions.loader.js';
@@ -22,9 +22,11 @@ import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 /**
  * Investment positions inside an INVESTMENT account (P21 L1).
  *
- * A movement is a record of its own. It NEVER creates a Transaction and NEVER changes accounts.balance: the aporte is a
- * transfer (already in the balance), a BUY consumes that balance only in the calculation below, and an INCOME is not
- * the revenue of the month. See investments.no-double-count.test.ts, which pins this in the source.
+ * A movement is a record of its own. It NEVER creates a Transaction: the aporte is a transfer (already in the balance)
+ * and an INCOME is not the revenue of the month. What it does move is the stored balance of the account, which is the
+ * cash at the broker (14/12/2026): a BUY takes from it, a SELL or an INCOME puts into it, once, in the same database
+ * transaction, through investments.cash.ts (the only file allowed to). Reads take the balance as it is. See
+ * investments.no-double-count.test.ts, which pins this in the source.
  *
  * Money is integer cents in every sum; the API speaks reais (numbers with at most two decimals), like the rest of Prumo.
  */
@@ -204,16 +206,14 @@ export async function listPositions(account: AccountRow, opts: { includeClosed?:
     orderBy: [{ createdAt: 'asc' }],
     include: { account: true },
   })) as unknown as PositionRow[];
-  // Every movement of the account counts in the cash, closed positions included.
+  // Every movement of the account is read, closed positions included (the figures; the cash is the balance).
   const all = (await prisma.investmentMovement.findMany({
     where: { position: { accountId: account.id } },
     orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
   })) as unknown as MovementRow[];
 
   const byPosition = new Map<string, MovementRow[]>();
-  let cashEffect = 0;
   for (const m of all) {
-    cashEffect += movementCashCents({ type: m.type, amountCents: cents(m.amount), outsideCash: m.outsideCash });
     byPosition.set(m.positionId, [...(byPosition.get(m.positionId) ?? []), m]);
   }
 
@@ -226,7 +226,8 @@ export async function listPositions(account: AccountRow, opts: { includeClosed?:
   const positionsResultCents = openValued.reduce((s, v) => s + v.valuation.valueCents - v.valuation.costCents, 0);
   const positionsCostCents = views.filter((v) => v.closedAt === null).reduce((s, v) => s + Math.round(v.costAmount * 100), 0);
   const accountBalanceCents = cents(account.balance);
-  const cashCents = accountBalanceCents + cashEffect;
+  // The balance of the account already is the cash at the broker (movements move it when written): never summed again.
+  const cashCents = accountBalanceCents;
   return {
     summary: {
       accountId: account.id,
@@ -432,6 +433,8 @@ async function insertMovement(tx: Db, position: PositionRow, built: MovementData
   // Carteira L20: the first movement of an asset of the study list (Registrar compras, a capture, one typed) makes it held;
   // its rating, answers and sector stay.
   await tx.investmentPosition.updateMany({ where: { id: position.id, study: true }, data: { study: false } });
+  // The balance of the account is the cash at the broker: the buy takes from it, the sale and the income put into it.
+  await applyCashDelta(tx, position.accountId, cashDeltaCents(created));
   return { movement: movementView(created), position: positionView(position, [...existing, created]) };
 }
 
@@ -516,6 +519,27 @@ export async function deleteMovement(position: PositionRow, movementId: string) 
       throw new BadRequestError('Deleting this movement would leave a later sale without the holding it needs');
     }
     await tx.investmentMovement.delete({ where: { id: movementId } });
+    // Undoes what the movement did to the balance of the account.
+    await applyCashDelta(tx, position.accountId, -cashDeltaCents(existing.find((m) => m.id === movementId)!));
     return { position: positionView(position, rest) };
   });
+}
+
+/**
+ * Changes the executed amount of a movement already written (the capture that takes over a registered purchase, carteira
+ * L16b), inside the caller's transaction: the balance of the account moves by the difference, never twice.
+ */
+export async function reviseMovementInTx(
+  tx: Db,
+  movementId: string,
+  patch: { sourceRef: string; amount: number; unitPrice: number },
+): Promise<void> {
+  const before = (await tx.investmentMovement.findUniqueOrThrow({ where: { id: movementId }, include: { position: { select: { accountId: true } } } })) as unknown as MovementRow & {
+    position: { accountId: string };
+  };
+  const after = await tx.investmentMovement.update({
+    where: { id: movementId },
+    data: { sourceRef: patch.sourceRef, amount: new Prisma.Decimal(patch.amount), unitPrice: new Prisma.Decimal(patch.unitPrice) },
+  });
+  await applyCashDelta(tx, before.position.accountId, cashDeltaCents(after as unknown as MovementRow) - cashDeltaCents(before));
 }
