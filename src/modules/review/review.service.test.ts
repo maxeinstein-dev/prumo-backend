@@ -102,6 +102,14 @@ describe('getReview reads the household and feeds the rules', () => {
     expect(where).toContain('"isRefund":true');
   });
 
+  it('the Pix paid to a person to settle a debt is not read as spending, like the bill it settles already is (P44 L3)', async () => {
+    const { db, transactionFind } = fakeDb({});
+    await getReview(db, { householdId: HH, month: '2026-11' }, NOW);
+    const calls = transactionFind.mock.calls as unknown as Array<[{ where: { AND: unknown[] } }]>;
+    const reviewCall = calls.find(([arg]) => JSON.stringify(arg.where).includes('competenceMonth'))!;
+    expect(reviewCall[0].where.AND).toContainEqual({ NOT: { type: 'EXPENSE', settlement: { isNot: null } } });
+  });
+
   it('a reference month moves a row; people and invoice payments are passed on', async () => {
     const rows = [
       tx({ id: 'a', date: '2026-08-10', amount: dec(-200), categoryName: 'GROCERIES' }),

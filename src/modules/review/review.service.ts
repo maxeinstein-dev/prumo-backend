@@ -13,6 +13,7 @@ import { runDetection } from '../recurring-transactions/recurring-detect.service
 import { dayString } from '../recurring-transactions/recurring-dates.js';
 import { isIncomeCategory } from '../recurring-transactions/recurring-forecast.js';
 import { isInvoicePayment } from '../transactions/invoice-payment-link.js';
+import { NOT_PAID_SETTLEMENT_WHERE } from '../transactions/settlement-income.js';
 import { loadEssentialNames } from '../categories/categories.essential.service.js';
 import { DEFAULT_GROUPS, defaultAssignments } from '../category-groups/category-groups.defaults.js';
 import { BadRequestError, NotFoundError } from '../../shared/errors/app-error.js';
@@ -114,7 +115,7 @@ async function collect(db: ReviewDb, householdId: string, month: string, now: Da
   const txRows = await db.transaction.findMany({
     where: {
       householdId,
-      AND: [periodWhere, { OR: [{ type: 'EXPENSE' }, { type: 'INCOME', isRefund: true }] }],
+      AND: [periodWhere, { OR: [{ type: 'EXPENSE' }, { type: 'INCOME', isRefund: true }] }, NOT_PAID_SETTLEMENT_WHERE],
     },
     select: {
       id: true,

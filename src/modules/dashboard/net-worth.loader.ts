@@ -6,7 +6,7 @@ import { dayString } from '../recurring-transactions/recurring-dates.js';
 import { buildFgtsForecast, fgtsBalanceOfMonth } from '../payroll/payroll-events.js';
 import { employmentInclude, toEmploymentData } from '../payroll/payroll.links.js';
 import { saoPauloToday, saoPauloTodayDate } from '../../shared/utils/sao-paulo-today.js';
-import { SETTLEMENT_LINK, isSettlement } from '../transactions/settlement-income.js';
+import { SETTLEMENT_LINK, isPaidSettlement, isSettlement } from '../transactions/settlement-income.js';
 import { listPositions, loadAccount } from '../investments/investments.service.js';
 import {
   buildNetWorth,
@@ -266,6 +266,8 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
     if (r.type === TransactionType.INCOME && r.isRefund) flowOf(month).expenseCents -= cents(r.amount);
     // A settlement with a person moved the balance but is not income (P37 L1)
     else if (isSettlement(r)) continue;
+    // The Pix paid to a person to settle a debt moved the balance but is not spending either (P44 L3)
+    else if (isPaidSettlement(r)) continue;
     else if (r.type === TransactionType.INCOME) flowOf(month).incomeCents += cents(r.amount);
     else flowOf(month).expenseCents += cents(r.amount);
   }

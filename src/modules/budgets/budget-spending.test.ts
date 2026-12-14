@@ -118,6 +118,18 @@ describe('budget spending: the alert and the screen use one definition', () => {
     expect(summary.budgets.find((b) => b.categoryName === 'GENERAL')!.spending).toBe(250);
   });
 
+  it('the Pix paid to settle with a person is not spending, on neither side nor on the General budget (P44 L3)', async () => {
+    budget({ monthlyLimit: 70 });
+    budget({ categoryName: 'GENERAL', monthlyLimit: 1000 });
+    tx({ amount: -60 });
+    // the same category, paid to a person and linked to a settlement: the expense it settles already counted
+    tx({ amount: -60, settlement: { id: 's1' } });
+    tx({ amount: -25, categoryName: 'OTHER_EXPENSES', settlement: { id: 's2' } });
+    expect(await both()).toEqual({ screen: 60, alert: 60 });
+    const summary = (await getBudgetSummary({ householdId: HH, month: '2026-10' } as never)) as { budgets: Array<{ categoryName: string; spending: number }> };
+    expect(summary.budgets.find((b) => b.categoryName === 'GENERAL')!.spending).toBe(60);
+  });
+
   it('cents add up without float noise', async () => {
     budget({ monthlyLimit: 0.4 });
     tx({ amount: -0.1 });
@@ -132,15 +144,17 @@ describe('budget spending: the alert and the screen use one definition', () => {
     // ...and the aportes (P24): a transfer from an account that is not an investment account into one that is
     const aporte = { type: 'TRANSFER', toAccount: { is: { type: 'INVESTMENT' } }, fromAccount: { is: { type: { not: 'INVESTMENT' } } } };
     const expenseOrRefund = { OR: [{ type: 'EXPENSE' }, { type: 'INCOME', isRefund: true }, aporte] };
+    // ...and never the Pix I paid a person to settle a debt (P44 L3): the expense it settles already counted
+    const notPaidSettlement = { NOT: { type: 'EXPENSE', settlement: { isNot: null } } };
     // ...and never the money a person paid back (P37 L1)
     const incomeNotRefund = [{ type: 'INCOME' }, { NOT: { isRefund: true } }, { NOT: { type: 'INCOME', settlement: { isNot: null } } }];
-    expect(budgetSpendingWhere({ householdId: HH, categoryName: 'GENERAL', type: 'EXPENSE' }, period)).toEqual({ householdId: HH, AND: [expenseOrRefund, notPayment] });
+    expect(budgetSpendingWhere({ householdId: HH, categoryName: 'GENERAL', type: 'EXPENSE' }, period)).toEqual({ householdId: HH, AND: [expenseOrRefund, notPaidSettlement, notPayment] });
     expect(budgetSpendingWhere({ householdId: HH, categoryName: 'GROCERIES', type: 'INCOME' }, period)).toEqual({ householdId: HH, categoryName: 'GROCERIES', AND: [...incomeNotRefund, notPayment] });
     // the period filter is kept: its conditions and the exclusion are both under AND
     const month = { AND: [{ OR: [{ competenceMonth: '2026-10' }] }] };
-    expect(budgetSpendingWhere({ householdId: HH, categoryName: 'GENERAL', type: 'EXPENSE' }, month).AND).toEqual([{ OR: [{ competenceMonth: '2026-10' }] }, expenseOrRefund, notPayment]);
+    expect(budgetSpendingWhere({ householdId: HH, categoryName: 'GENERAL', type: 'EXPENSE' }, month).AND).toEqual([{ OR: [{ competenceMonth: '2026-10' }] }, expenseOrRefund, notPaidSettlement, notPayment]);
     const range = { date: { gte: new Date('2026-10-01'), lte: new Date('2026-10-31') } };
-    expect(budgetSpendingWhere({ householdId: HH, categoryName: 'GENERAL', type: 'EXPENSE' }, range)).toMatchObject({ date: range.date, AND: [expenseOrRefund, notPayment] });
+    expect(budgetSpendingWhere({ householdId: HH, categoryName: 'GENERAL', type: 'EXPENSE' }, range)).toMatchObject({ date: range.date, AND: [expenseOrRefund, notPaidSettlement, notPayment] });
     expect(sumSpending([{ amount: dec(-0.1) }, { amount: dec(0.2) }])).toBe(0.3);
     // a refund comes off the sum
     expect(sumSpending([{ amount: dec(-100) }, { amount: dec(30), isRefund: true }])).toBe(70);

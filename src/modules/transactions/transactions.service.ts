@@ -19,7 +19,7 @@ import { executeRecurringTransaction } from '../recurring-transactions/recurring
 import { invoicePaymentCardId, invoicePaymentColumnsFromTag, isInvoicePayment } from './invoice-payment-link.js';
 import { reverseInvoicePayment, updateInvoicePayment, PAYMENT_ONLY_BY_PAY_ROUTE } from './credit-card-invoice.service.js';
 import { isInvestmentContribution } from '../budgets/budget-spending.js';
-import { SETTLEMENT_LINK, isSettlement } from '../transactions/settlement-income.js';
+import { SETTLEMENT_LINK, isPaidSettlement, isSettlement } from '../transactions/settlement-income.js';
 import { applyTransfer, applyDeallocation, recalculateCreditCardLimit, updateBalanceForNormalTransaction } from '../../shared/services/balance.service.js';
 import type {
   CreateTransactionInput,
@@ -1894,7 +1894,8 @@ export async function getTransactionSummary(query: TransactionSummaryQuery) {
     } else if (t.type === TransactionType.INCOME) {
       if (!isSettlement(t)) income += amount;
     } else if (t.type === TransactionType.EXPENSE) {
-      expenses += Math.abs(amount);
+      // The Pix paid to a person to settle a debt is not spending: the bill it pays already counted (P44 L3)
+      if (!isPaidSettlement(t)) expenses += Math.abs(amount);
     } else if (t.categoryName) {
       // Fallback to category-based detection (legacy)
       if (incomeCategories.includes(t.categoryName as any)) {
@@ -1947,7 +1948,8 @@ export async function getSpendingByCategory(query: TransactionSummaryQuery) {
       householdId,
       ...periodWhere,
       categoryName: { in: expenseCategoryNames },
-      NOT: { type: TransactionType.INCOME, isRefund: true },
+      // Not the refunds (counted apart above) nor the Pix paid to a person to settle a debt (P44 L3); NOT keeps the period's own AND
+      NOT: [{ type: TransactionType.INCOME, isRefund: true }, { type: TransactionType.EXPENSE, settlement: { isNot: null } }],
     },
     _sum: {
       amount: true,
@@ -2054,6 +2056,8 @@ export async function getMonthlyRecap(query: { householdId: string; month?: stri
     } else if (t.type === TransactionType.INCOME) {
       if (!isSettlement(t)) income += amount;
     } else if (t.type === TransactionType.EXPENSE) {
+      // The Pix paid to a person to settle a debt is not spending: the bill it pays already counted (P44 L3)
+      if (isPaidSettlement(t)) continue;
       const absAmount = Math.abs(amount);
       expenses += absAmount;
       
@@ -2100,7 +2104,7 @@ export async function getMonthlyRecap(query: { householdId: string; month?: stri
     } else if (t.type === TransactionType.INCOME) {
       if (!isSettlement(t)) prevIncome += amount;
     } else if (t.type === TransactionType.EXPENSE) {
-      prevExpenses += Math.abs(amount);
+      if (!isPaidSettlement(t)) prevExpenses += Math.abs(amount);
     }
   }
 
@@ -2233,6 +2237,7 @@ export async function getSpendingHeatmap(householdId: string, month?: string) {
       AND date >= ${utcDayString(monthStart)}::date
       AND date <= ${utcDayString(monthEnd)}::date
       AND type = 'EXPENSE'
+      AND NOT EXISTS (SELECT 1 FROM "settlements" s WHERE s."transaction_id" = "transactions"."id")
       AND (
         "account_id" IS NULL 
         OR "account_id" NOT IN (SELECT unnest(${creditCardIds}::uuid[]))

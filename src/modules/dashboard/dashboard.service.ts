@@ -11,7 +11,7 @@ import { budgetStatusOf } from '../budgets/budget-status.js';
 import { pickEffectiveBudgets } from '../budgets/budget-effective.js';
 import { effectiveLimit } from '../budgets/budget-income-share.js';
 import { loadIncomeBasesFor } from '../budgets/income-base.loader.js';
-import { SETTLEMENT_LINK, isSettlement } from '../transactions/settlement-income.js';
+import { SETTLEMENT_LINK, isPaidSettlement, isSettlement } from '../transactions/settlement-income.js';
 import { isInvoicePayment } from '../transactions/invoice-payment-link.js';
 import { NOT_INVOICE_PAYMENT, expenseDelta, incomeDelta, isInvestmentContribution, isRefundRow } from '../budgets/budget-spending.js';
 import type {
@@ -352,7 +352,7 @@ function calculateCategoryBreakdown(
 
     const cat = categoryMap.get(t.categoryName)!;
     cat.income += incomeDelta(t);
-    if (t.type === TransactionType.EXPENSE || isRefundRow(t)) {
+    if ((t.type === TransactionType.EXPENSE && !isPaidSettlement(t)) || isRefundRow(t)) {
       cat.expense += expenseDelta(t);
       cat.ownExpense += ownExpenseOf(t, amount, theirShares);
     }
@@ -533,7 +533,7 @@ function calculateBudgetVsRealized(
     const amount = Math.abs(typeof t.amount === 'number' ? t.amount : t.amount.toNumber());
 
     // A refund lowers the spending of its category (negative expense) and is never income
-    if (t.type === TransactionType.EXPENSE || isRefundRow(t)) {
+    if ((t.type === TransactionType.EXPENSE && !isPaidSettlement(t)) || isRefundRow(t)) {
       categorySpending.set(t.categoryName, (categorySpending.get(t.categoryName) || 0) + expenseDelta(t));
       const own = ownExpenseOf(t, amount, theirShares);
       categoryOwnSpending.set(t.categoryName, (categoryOwnSpending.get(t.categoryName) || 0) + own);

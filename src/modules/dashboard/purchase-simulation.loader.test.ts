@@ -224,6 +224,13 @@ describe('loadPurchaseSimulation: tightest month, budgets and the average', () =
     const r = await sim();
     expect(r.averageExpense).toEqual({ months: 6, amount: 700 });
   });
+
+  it('the Pix paid to a person to settle a debt is not in the average: the bill it pays already counted (P44 L3)', async () => {
+    for (const d of ['2026-05-10', '2026-06-10', '2026-07-10', '2026-08-10', '2026-09-10', '2026-10-10']) tx({ amount: -600, date: d });
+    tx({ amount: -600, date: '2026-10-12', settlement: { id: 's1' } });
+    const r = await sim();
+    expect(r.averageExpense).toEqual({ months: 6, amount: 600 });
+  });
 });
 
 describe('loadPurchaseSimulation: read only, and the same figures as the dashboard', () => {
