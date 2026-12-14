@@ -105,7 +105,7 @@ describe('listPositions with market values', () => {
     expect(res.summary.hasNoQuote).toBe(true);
   });
 
-  it('the cash at the broker is added to the total (buy and income move it)', async () => {
+  it('the cash at the broker is the balance of the account, added to the total (the movements are not summed again)', async () => {
     db.investmentMovement.findMany.mockResolvedValue([
       movement(STOCK, 'OPENING', '2026-10-01', 10, 100),
       movement(STOCK, 'BUY', '2026-11-03', 1, 11), // -11,00 of cash, 11 units now
@@ -113,10 +113,10 @@ describe('listPositions with market values', () => {
       movement(CDB, 'OPENING', '2026-11-02', null, 500),
     ]);
     const res = await listPositions(account() as never, {});
-    // stock: 11 x 12,34 = 135,74; cash 1000 - 11 + 8,5 = 997,5; cdb 501,25
-    expect(res.summary.cashBalance).toBe(997.5);
+    // stock: 11 x 12,34 = 135,74; cash = the 1000 of the account (already net of buys); cdb 501,25
+    expect(res.summary.cashBalance).toBe(1000);
     expect(res.summary.positionsValue).toBe(636.99);
-    expect(res.summary.totalValue).toBe(1634.49);
+    expect(res.summary.totalValue).toBe(1636.99);
   });
 
   it('a closed position is worth zero and is out of the total', async () => {
@@ -129,8 +129,8 @@ describe('listPositions with market values', () => {
     const res = await listPositions(account() as never, { includeClosed: true });
     expect(res.positions.find((p) => p.id === STOCK)).toMatchObject({ currentValue: 0, valueMark: 'CLOSED' });
     expect(res.summary.positionsValue).toBe(501.25);
-    expect(res.summary.cashBalance).toBe(1120); // 1000 + 120 of the sale
-    expect(res.summary.totalValue).toBe(1621.25);
+    expect(res.summary.cashBalance).toBe(1000); // the sale is already in the balance
+    expect(res.summary.totalValue).toBe(1501.25);
   });
 
   it('a manual anchor on the day is the value, not an estimate', async () => {

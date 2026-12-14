@@ -2,8 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Row = Record<string, any>;
 
-// An in-memory stand-in for the tables the XP flow touches. It has NO `transaction` model and NO `account.update`:
-// a path that tried to create a lançamento or move a balance would throw ("never count twice", P21 risk 1).
+// An in-memory stand-in for the tables the XP flow touches. It has NO `transaction` model: a path that tried to create a
+// lançamento would throw ("never count twice", P21 risk 1). The balance of the investment account is the cash at the
+// broker (14/12/2026), so a purchase takes from it through `account.update`, once.
 // `$transaction` runs one callback at a time (a row lock, like Postgres) and rolls the rows back when it throws.
 const db = vi.hoisted(() => {
   const s = {
@@ -72,7 +73,18 @@ const db = vi.hoisted(() => {
     captureAccountRule: { findMany: vi.fn(async () => []) },
     captureCardRule: { findMany: vi.fn(async () => []) },
     transaction: undefined,
-    account: { findUnique: vi.fn(async ({ where }: Row) => s.accounts.find((a) => a.id === where.id) ?? null), findMany: vi.fn(async () => []) },
+    account: {
+      findUnique: vi.fn(async ({ where }: Row) => s.accounts.find((a) => a.id === where.id) ?? null),
+      findMany: vi.fn(async () => []),
+      update: vi.fn(async ({ where, data }: Row) => {
+        const a = s.accounts.find((x) => x.id === where.id)!;
+        const num = (v: any) => (typeof v === 'number' ? v : v.toNumber());
+        a.balance = { toNumber: () => num(a.balance) + (data.balance?.increment ?? 0), toString: () => '' };
+        a.availableBalance = { toNumber: () => num(data.availableBalance), toString: () => '' };
+        a.totalBalance = { toNumber: () => num(data.totalBalance), toString: () => '' };
+        return a;
+      }),
+    },
     savingsGoal: { findFirst: vi.fn(async ({ where }: Row) => s.goals.find((g) => matches(g, where)) ?? null) },
     investmentPosition: {
       findUnique: vi.fn(async ({ where, include }: Row) => {
@@ -175,7 +187,7 @@ function capture(kind: string, over: Row = {}, parsedOver: Row = {}): Row {
 }
 
 function account(over: Row = {}): Row {
-  const row = { id: ACC, householdId: HH, name: 'Corretora Exemplo', type: 'INVESTMENT', isActive: true, balance: dec(1000), ...over };
+  const row = { id: ACC, householdId: HH, name: 'Corretora Exemplo', type: 'INVESTMENT', isActive: true, balance: dec(1000), availableBalance: dec(1000), allocatedBalance: dec(0), ...over };
   db.s.accounts.push(row);
   return row;
 }

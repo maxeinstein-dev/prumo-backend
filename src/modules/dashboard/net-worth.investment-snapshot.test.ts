@@ -84,16 +84,16 @@ describe('net worth and the daily picture of an investment account', () => {
   it('on the day of the picture, the account in the net worth equals the total of the account summary, to the cent', async () => {
     const { summary } = await listPositions((await loadAccount(BRK)) as never, { asOf: TODAY });
     // stock 11 x 12,34 = 135,74; cdb 500 x 1,0005^5 = 501,25; cash 1000 - 11 + 8,5 = 997,5
-    expect(summary.totalValue).toBe(1634.49);
+    expect(summary.totalValue).toBe(1636.99);
 
     const r = await recordAccountSnapshots(TODAY);
-    expect(r.recorded).toEqual([{ accountId: BRK, totalCents: 163449 }]);
+    expect(r.recorded).toEqual([{ accountId: BRK, totalCents: 163699 }]);
 
     const w = await worth();
     expect(investmentLine(w, BRK).amount).toBe(summary.totalValue);
-    expect(investmentLine(w, BRK).amount).toBe(1634.49);
+    expect(investmentLine(w, BRK).amount).toBe(1636.99);
     // the month column of the current month carries the same two accounts: picture + the typed one
-    expect(w.months[w.months.length - 1]!.investments).toBe(1634.49 + 300);
+    expect(w.months[w.months.length - 1]!.investments).toBe(1636.99 + 300);
   });
 
   it('months before the picture, with typed values, do not change', async () => {
@@ -110,8 +110,8 @@ describe('net worth and the daily picture of an investment account', () => {
 
   it('before the picture of the day is recorded, the current month already shows the positions, not an old typed value', async () => {
     const w = await worth();
-    expect(investmentLine(w, BRK).amount).toBe(1634.49);
-    expect(w.months[w.months.length - 1]!.investments).toBe(1634.49 + 300);
+    expect(investmentLine(w, BRK).amount).toBe(1636.99);
+    expect(w.months[w.months.length - 1]!.investments).toBe(1636.99 + 300);
     // reading never writes the picture
     expect(db.accountValuation.upsert).not.toHaveBeenCalled();
   });
@@ -119,7 +119,7 @@ describe('net worth and the daily picture of an investment account', () => {
   it('an account with positions and no value ever recorded is not zero (carteira L6)', async () => {
     store.valuations = store.valuations.filter((v) => v.accountId !== BRK);
     const w = await worth();
-    expect(investmentLine(w, BRK).amount).toBe(1634.49);
+    expect(investmentLine(w, BRK).amount).toBe(1636.99);
   });
 
   it('an investment account with no position keeps its typed value: the picture never touches it', async () => {

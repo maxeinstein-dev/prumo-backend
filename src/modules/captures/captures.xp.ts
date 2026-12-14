@@ -5,6 +5,7 @@ import { BadRequestError, ConflictError, NotFoundError } from '../../shared/erro
 import { buildPaginationArgs, createPaginatedResponse } from '../../shared/utils/pagination.js';
 import {
   createMovementInTx,
+  reviseMovementInTx,
   createStockPositionInTx,
   findMovementBySourceRef,
   loadPosition,
@@ -177,9 +178,11 @@ async function adoptRegisteredPurchase(
     select: { id: true },
   });
   if (!registered) return false;
-  await tx.investmentMovement.update({
-    where: { id: registered.id },
-    data: { sourceRef: bought.sourceRef, amount: new Prisma.Decimal(bought.amount), unitPrice: new Prisma.Decimal(Math.round((bought.amount / bought.quantity) * 1e6) / 1e6) },
+  // The investments service moves the balance of the account by the difference of the executed amount.
+  await reviseMovementInTx(tx, registered.id, {
+    sourceRef: bought.sourceRef,
+    amount: bought.amount,
+    unitPrice: Math.round((bought.amount / bought.quantity) * 1e6) / 1e6,
   });
   return true;
 }
