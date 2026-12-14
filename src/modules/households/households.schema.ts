@@ -20,6 +20,7 @@ export type CreateHouseholdInput = z.infer<typeof createHouseholdSchema>;
  */
 export const updateHouseholdSchema = z.object({
   name: z.string().min(1).max(100).trim().optional(),
+  autoConfirmYields: z.boolean().optional(),
 });
 
 export type UpdateHouseholdInput = z.infer<typeof updateHouseholdSchema>;

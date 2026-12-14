@@ -131,7 +131,7 @@ export async function householdRoutes(app: FastifyInstance) {
             type: 'object',
             properties: {
               success: { type: 'boolean' },
-              data: { type: 'object' },
+              data: { type: 'object', additionalProperties: true },
             },
           },
         },
@@ -172,6 +172,7 @@ export async function householdRoutes(app: FastifyInstance) {
           type: 'object',
           properties: {
             name: { type: 'string', minLength: 1, maxLength: 100 },
+            autoConfirmYields: { type: 'boolean' },
           },
         },
         response: {
@@ -179,7 +180,7 @@ export async function householdRoutes(app: FastifyInstance) {
             type: 'object',
             properties: {
               success: { type: 'boolean' },
-              data: { type: 'object' },
+              data: { type: 'object', additionalProperties: true },
             },
           },
         },
