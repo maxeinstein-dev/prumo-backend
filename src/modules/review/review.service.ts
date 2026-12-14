@@ -34,6 +34,7 @@ import {
   type Suggestion,
 } from './review.rules.js';
 import { checkDecisions, type DecisionCheck, type SavingsDecision } from './review.savings.js';
+import { NOT_BALANCE_ADJUSTMENT_WHERE } from '../transactions/balance-adjustment.js';
 
 /** Months of history before the reviewed one (the averages use 3; "new place" looks at all of them, so a place last seen
  * longer ago than this counts as new again). */
@@ -115,7 +116,7 @@ async function collect(db: ReviewDb, householdId: string, month: string, now: Da
   const txRows = await db.transaction.findMany({
     where: {
       householdId,
-      AND: [periodWhere, { OR: [{ type: 'EXPENSE' }, { type: 'INCOME', isRefund: true }] }, NOT_PAID_SETTLEMENT_WHERE],
+      AND: [periodWhere, { OR: [{ type: 'EXPENSE' }, { type: 'INCOME', isRefund: true }] }, NOT_PAID_SETTLEMENT_WHERE, NOT_BALANCE_ADJUSTMENT_WHERE],
     },
     select: {
       id: true,

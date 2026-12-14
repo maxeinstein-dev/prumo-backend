@@ -62,7 +62,7 @@ export async function runDetection(
   const windowStart = new Date(Date.UTC(Math.floor(startIdx / 12), startIdx % 12, 1));
 
   const rows = await client.transaction.findMany({
-    where: { householdId, type: 'EXPENSE', accountId: { in: [...nameById.keys()] }, date: { gte: windowStart } },
+    where: { householdId, type: 'EXPENSE', isBalanceAdjustment: false, accountId: { in: [...nameById.keys()] }, date: { gte: windowStart } },
     select: {
       id: true,
       accountId: true,

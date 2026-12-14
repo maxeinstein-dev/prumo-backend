@@ -825,6 +825,7 @@ export async function adjustBalance(
         date,
         notes: `Previous balance: ${account.totalBalance.toFixed(2)}, New balance: ${target.toFixed(2)}`,
         paid: true, // Ajustes são sempre considerados pagos
+        isBalanceAdjustment: true, // corrige o saldo; não é gasto nem receita (balance-adjustment.ts)
       },
     });
 

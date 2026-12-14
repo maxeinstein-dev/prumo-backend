@@ -14,6 +14,7 @@ import { loadIncomeBasesFor } from '../budgets/income-base.loader.js';
 import { SETTLEMENT_LINK, isPaidSettlement, isSettlement } from '../transactions/settlement-income.js';
 import { isInvoicePayment } from '../transactions/invoice-payment-link.js';
 import { NOT_INVOICE_PAYMENT, expenseDelta, incomeDelta, isInvestmentContribution, isRefundRow } from '../budgets/budget-spending.js';
+import { NOT_BALANCE_ADJUSTMENT_WHERE } from '../transactions/balance-adjustment.js';
 import type {
   DashboardOverviewQuery,
   DashboardOverviewResponse,
@@ -47,7 +48,7 @@ export async function loadCashSummaryByMonth(householdId: string, months: readon
   const first = parseMonthFilter(months.reduce((a, b) => (a < b ? a : b))).start;
   const last = parseMonthFilter(months.reduce((a, b) => (a > b ? a : b))).end;
   const rows = await prisma.transaction.findMany({
-    where: { householdId, date: { gte: first, lte: last }, account: { type: { in: [...CASH_ACCOUNT_TYPES] } } },
+    where: { householdId, date: { gte: first, lte: last }, account: { type: { in: [...CASH_ACCOUNT_TYPES] } }, ...NOT_BALANCE_ADJUSTMENT_WHERE },
     include: { account: { select: { type: true } }, ...SETTLEMENT_LINK },
   });
   for (const month of months) {
@@ -85,6 +86,7 @@ export async function getDashboardOverview(query: DashboardOverviewQuery, locale
       where: {
         householdId,
         OR: [effectiveMonthWhere(month), { date: { gte: monthStart, lte: monthEnd } }],
+        ...NOT_BALANCE_ADJUSTMENT_WHERE,
       },
       include: {
         account: { select: { type: true } },
@@ -100,6 +102,7 @@ export async function getDashboardOverview(query: DashboardOverviewQuery, locale
       where: {
         householdId,
         AND: [effectiveMonthWhere(prevMonth), NOT_INVOICE_PAYMENT],
+        ...NOT_BALANCE_ADJUSTMENT_WHERE,
       },
       include: {
         account: { select: { type: true } },
@@ -409,6 +412,7 @@ async function getMonthlyAggregates(
     where: {
       householdId,
       AND: [effectiveMonthRangeWhere(monthList[0]!, currentMonth), NOT_INVOICE_PAYMENT],
+      ...NOT_BALANCE_ADJUSTMENT_WHERE,
     },
     select: { type: true, amount: true, isRefund: true, date: true, competenceMonth: true, ...SETTLEMENT_LINK },
   });

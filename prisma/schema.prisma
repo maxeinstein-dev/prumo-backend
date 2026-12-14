@@ -429,6 +429,9 @@ model Transaction {
   // A refund (estorno): an INCOME row that cancels an expense. It is not income: the dashboard and the budgets take it
   // off the spending of its category (budget-spending.ts). Only INCOME rows carry it; the balance of the account is untouched.
   isRefund               Boolean         @default(false) @map("is_refund")
+  // Ajuste de saldo: o lançamento que corrige o saldo da conta ("Ajustar saldo"). Fica no saldo e no extrato, mas não é gasto
+  // nem receita: todo leitor de gasto e de receita o deixa de fora (balance-adjustment.ts).
+  isBalanceAdjustment    Boolean         @default(false) @map("is_balance_adjustment")
   createdAt              DateTime        @default(now()) @map("created_at")
   updatedAt              DateTime        @updatedAt @map("updated_at")
 

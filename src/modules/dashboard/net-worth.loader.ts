@@ -21,9 +21,7 @@ import {
   type MonthFlows,
   type NetWorthResponse,
 } from './net-worth.js';
-
-/** Opening-balance and manual-adjustment entries (see accounts.service adjustBalance): not income or expense of the month. */
-const ADJUSTMENT_NOTE_PREFIX = 'Previous balance:';
+import { isBalanceAdjustment } from '../transactions/balance-adjustment.js';
 
 const cents = (d: { toNumber(): number }): number => Math.round(d.toNumber() * 100);
 
@@ -248,7 +246,7 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
       date: { gte: windowStart, lte: windowEnd },
       type: { in: [TransactionType.INCOME, TransactionType.EXPENSE, TransactionType.TRANSFER] },
     },
-    select: { type: true, isRefund: true, amount: true, date: true, accountId: true, fromAccountId: true, toAccountId: true, attachmentUrl: true, invoicePaymentAccountId: true, notes: true, categoryName: true, isSplit: true, ...SETTLEMENT_LINK },
+    select: { type: true, isRefund: true, amount: true, date: true, accountId: true, fromAccountId: true, toAccountId: true, attachmentUrl: true, invoicePaymentAccountId: true, notes: true, categoryName: true, isSplit: true, isBalanceAdjustment: true, ...SETTLEMENT_LINK },
   });
   const investIds = new Set(invest.map((a) => a.id));
   for (const r of flowRows) {
@@ -261,7 +259,7 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
       continue;
     }
     if (isInvoicePayment(r)) continue; // the purchases already count on their own dates
-    if (r.notes?.startsWith(ADJUSTMENT_NOTE_PREFIX)) continue; // a balance adjustment is not income or expense
+    if (isBalanceAdjustment(r)) continue; // a balance adjustment is not income or expense
     // A refund is not income: it takes its amount off the expense (budget-spending.ts), so the saving rate does not rise
     if (r.type === TransactionType.INCOME && r.isRefund) flowOf(month).expenseCents -= cents(r.amount);
     // A settlement with a person moved the balance but is not income (P37 L1)

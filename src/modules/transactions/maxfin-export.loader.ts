@@ -91,6 +91,7 @@ export async function loadMaxFinExport(db: MaxFinExportDb, args: { householdId: 
       where: {
         householdId,
         type: { in: ['INCOME', 'EXPENSE'] },
+        isBalanceAdjustment: false, // an adjustment corrects the balance: it is not a line of the sheet
         OR: [
           { competenceMonth: month },
           { date: { gte: new Date(Date.UTC(year, monthIndex - 1, 1)), lte: new Date(Date.UTC(year, monthIndex + 1, 0)) } },

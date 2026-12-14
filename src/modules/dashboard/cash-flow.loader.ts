@@ -279,6 +279,7 @@ async function withoutReceivedPayroll(householdId: string, events: CashFlowEvent
       householdId,
       type: 'INCOME',
       isRefund: false,
+      isBalanceAdjustment: false, // an adjustment is not a salary that arrived
       recurringTransactionId: null,
       accountId: { in: [...new Set(events.map((e) => e.accountId))] },
       date: { gte: new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1, 1)), lte: endUtc },

@@ -3,6 +3,7 @@ import { CategoryType, GENERAL_BUDGET_CATEGORY } from '../../shared/enums/index.
 import { deductionCents, type TheirShare } from '../people/own-share.js';
 import { NOT_PAID_SETTLEMENT_WHERE, NOT_SETTLEMENT_INCOME_WHERE, isPaidSettlement, isSettlement } from '../transactions/settlement-income.js';
 import { notInvoicePaymentWhere } from '../transactions/invoice-payment-link.js';
+import { NOT_BALANCE_ADJUSTMENT_WHERE } from '../transactions/balance-adjustment.js';
 
 /**
  * The ONE definition of "what counts as the realized amount of a budget", shared by the budget summary (what the
@@ -61,7 +62,7 @@ export function budgetSpendingWhere(
     householdId: budget.householdId,
     ...(budget.categoryName === GENERAL_BUDGET_CATEGORY ? {} : { categoryName: budget.categoryName }),
     ...period,
-    AND: [...periodConditions, ...typeConditions, NOT_INVOICE_PAYMENT],
+    AND: [...periodConditions, ...typeConditions, NOT_INVOICE_PAYMENT, NOT_BALANCE_ADJUSTMENT_WHERE],
   } as Prisma.TransactionWhereInput;
 }
 
