@@ -325,3 +325,45 @@ describe('loadMonthForecast: one account, the same one of the cash flow and of t
     expect(inicio).toBe(292000 - 100000 - 20000 + 30800); // 3000 - 80 posted, - rent - invoice + 22 days of meal voucher
   });
 });
+
+describe('loadMonthForecast: settlements with people are cash that moved (decision of 14/12/2026)', () => {
+  const SETTLED = { id: 'st' };
+  const posted = () => [
+    postedRow({ id: 'a', type: 'INCOME', amount: dec(3000), date: utc('2026-11-05') }),
+    postedRow({ id: 'b', amount: dec(80), date: utc('2026-11-03') }),
+    postedRow({ id: 'r', type: 'INCOME', isRefund: true, amount: dec(20), date: utc('2026-11-04') }), // refund in a cash account: reduces the expense
+    postedRow({ id: 's1', type: 'INCOME', amount: dec(700), date: utc('2026-11-06'), settlement: SETTLED }), // a person paid me back
+    postedRow({ id: 's2', type: 'INCOME', amount: dec(50.5), date: utc('2026-11-07'), settlement: SETTLED }),
+    postedRow({ id: 's3', amount: dec(120), date: utc('2026-11-08'), settlement: SETTLED }), // I paid a person
+    postedRow({ id: 'tr', type: 'TRANSFER', amount: dec(999), date: utc('2026-11-09') }), // between own accounts: never
+  ];
+
+  it('the posted lines hold the settlements apart: received in "receive", paid in "pay"', async () => {
+    setup({ employments: [], recurrences: [], goals: [], posted: posted() });
+    const nov = month(await forecast({ from: '2026-11', months: 1 }), '2026-11');
+    expect(nov.receive.lines.map((l) => [l.kind, cents(l.amount)])).toEqual([
+      ['posted', 300000],
+      ['settlement', 75050],
+    ]);
+    expect(nov.pay.lines.map((l) => [l.kind, cents(l.amount)])).toEqual([
+      ['posted', 6000], // 80 expense - 20 refund
+      ['settlement', 12000],
+    ]);
+    expect(cents(nov.leftover)).toBe(300000 + 75050 - 6000 - 12000);
+  });
+
+  it('the Início summary of the same month does not change: a settlement is neither income nor expense there', async () => {
+    setup({ employments: [], recurrences: [], goals: [], posted: posted() });
+    const summary = (await loadCashSummaryByMonth(HH, ['2026-11'])).get('2026-11')!;
+    expect(summary).toEqual({ income: 3000, expense: 60 });
+    expect((month(await forecast({ from: '2026-11', months: 1 }), '2026-11')).posted).toEqual({ income: 3000, expense: 60 });
+  });
+
+  it('a pending settlement dated in the month is counted once (the pending event of the month stays inside the posted rows)', async () => {
+    const pending = { id: 'tx-p', accountId: CHK, type: 'INCOME', amount: dec(90), description: 'Acerto', categoryName: 'OTHER_INCOME', date: utc('2026-12-20'), attachmentUrl: null };
+    setup({ employments: [], recurrences: [], goals: [], pending: [pending], posted: [postedRow({ id: 'sp', type: 'INCOME', amount: dec(90), date: utc('2026-12-20'), settlement: SETTLED })] });
+    const dec26 = month(await forecast({ from: '2026-12', months: 1 }), '2026-12');
+    expect(dec26.receive.lines.map((l) => [l.kind, l.amount])).toEqual([['settlement', 90]]);
+  });
+});
+

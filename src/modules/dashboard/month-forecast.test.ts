@@ -91,6 +91,33 @@ describe('buildMonthForecast', () => {
     expect(m!.posted).toEqual({ income: 5000, expense: 1200.5 });
   });
 
+  it('the settlements with people are money that moved: received is a line of "receive", paid a line of "pay", each on its own', () => {
+    const [m] = build([ev({ date: '2026-12-20', amountCents: 200000, source: 'payroll', payrollKind: 'thirteenth' })], {
+      from: '2026-12',
+      posted: new Map([['2026-12', { income: 5000, expense: 1200.5 }]]),
+      settlements: new Map([['2026-12', { received: 300.25, paid: 80 }]]),
+    }).months;
+    expect(m!.receive.lines.map((l) => [l.kind, l.amount])).toEqual([
+      ['posted', 5000],
+      ['settlement', 300.25],
+      ['thirteenth', 2000],
+    ]);
+    expect(m!.receive.total).toBe(7300.25);
+    expect(m!.pay.lines.map((l) => [l.kind, l.amount])).toEqual([
+      ['posted', 1200.5],
+      ['settlement', 80],
+    ]);
+    expect(m!.pay.total).toBe(1280.5);
+    expect(m!.leftover).toBe(6019.75);
+    // the posted figure is still the cash summary of the Início: a settlement is neither income nor expense there
+    expect(m!.posted).toEqual({ income: 5000, expense: 1200.5 });
+  });
+
+  it('a month without settlements has no settlement line', () => {
+    const [m] = build([], { from: '2026-12', settlements: new Map([['2026-11', { received: 10, paid: 5 }]]) }).months;
+    expect([...m!.receive.lines, ...m!.pay.lines]).toEqual([]);
+  });
+
   it('a benefit that is not available cash stays in the list and out of the total', () => {
     const [m] = build([ev({ date: '2027-04-05', amountCents: 300000, source: 'recurrence', payrollKind: 'salary' })], {
       outsideCash: [ev({ date: '2027-04-01', amountCents: 25000, source: 'payroll', payrollKind: 'benefit', description: 'Food card', outsideCash: true })],
