@@ -2,7 +2,7 @@ import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 import { dayString } from '../recurring-transactions/recurring-dates.js';
 import type { AppLocale } from '../../shared/i18n/locale.js';
 import { collectCashFlowEvents } from './cash-flow.loader.js';
-import { loadCashSummaryByMonth } from './dashboard.service.js';
+import { loadCashMonthData } from './dashboard.service.js';
 import { addMonthKey, buildMonthForecast, monthsFrom, type MonthForecast } from './month-forecast.js';
 
 export const MAX_FORECAST_MONTHS = 12;
@@ -39,13 +39,14 @@ export async function loadMonthForecast(params: MonthForecastParams): Promise<{ 
     locale: params.locale,
     include: { outsideCash: true, paidByOthers: true },
   });
-  const posted = await loadCashSummaryByMonth(params.householdId, keys);
+  const { summary: posted, settlements } = await loadCashMonthData(params.householdId, keys);
   const { months } = buildMonthForecast({
     from,
     months: params.months,
     today,
     events: collected.events,
     posted,
+    settlements,
     outsideCash: collected.outsideCashEvents,
     paidByOthers: collected.paidByOthersEvents,
     unassignedInvoices: collected.unassignedInvoices,

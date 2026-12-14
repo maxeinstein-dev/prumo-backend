@@ -43,8 +43,20 @@ const isCashAccountRow = (t: { account?: { type: string } | null }): boolean => 
  * accounts) of several months in one read, in reais. The same rows and the same sums the Início starts from.
  */
 export async function loadCashSummaryByMonth(householdId: string, months: readonly string[]): Promise<Map<string, { income: number; expense: number }>> {
-  const result = new Map<string, { income: number; expense: number }>();
-  if (months.length === 0) return result;
+  return (await loadCashMonthData(householdId, months)).summary;
+}
+
+/**
+ * The same read, plus the settlements with people of each month (received and paid, in reais). The summary leaves them out
+ * (neither income nor spending of the household); the "Mês a mês" counts them, because they are money that moved.
+ */
+export async function loadCashMonthData(
+  householdId: string,
+  months: readonly string[],
+): Promise<{ summary: Map<string, { income: number; expense: number }>; settlements: Map<string, { received: number; paid: number }> }> {
+  const summaryByMonth = new Map<string, { income: number; expense: number }>();
+  const settlementsByMonth = new Map<string, { received: number; paid: number }>();
+  if (months.length === 0) return { summary: summaryByMonth, settlements: settlementsByMonth };
   const first = parseMonthFilter(months.reduce((a, b) => (a < b ? a : b))).start;
   const last = parseMonthFilter(months.reduce((a, b) => (a > b ? a : b))).end;
   const rows = await prisma.transaction.findMany({
@@ -53,10 +65,18 @@ export async function loadCashSummaryByMonth(householdId: string, months: readon
   });
   for (const month of months) {
     const { start, end } = parseMonthFilter(month);
-    const summary = calculateSummary(rows.filter((t) => t.date >= start && t.date <= end && isCashAccountRow(t)));
-    result.set(month, { income: summary.totalIncome, expense: summary.totalExpense });
+    const monthRows = rows.filter((t) => t.date >= start && t.date <= end && isCashAccountRow(t));
+    const summary = calculateSummary(monthRows);
+    summaryByMonth.set(month, { income: summary.totalIncome, expense: summary.totalExpense });
+    let received = 0;
+    let paid = 0;
+    for (const t of monthRows) {
+      if (isSettlement(t)) received += Math.round(Math.abs(t.amount.toNumber()) * 100);
+      else if (isPaidSettlement(t)) paid += Math.round(Math.abs(t.amount.toNumber()) * 100);
+    }
+    settlementsByMonth.set(month, { received: received / 100, paid: paid / 100 });
   }
-  return result;
+  return { summary: summaryByMonth, settlements: settlementsByMonth };
 }
 
 export async function getDashboardOverview(query: DashboardOverviewQuery, locale: AppLocale = DEFAULT_LOCALE): Promise<DashboardOverviewResponse> {

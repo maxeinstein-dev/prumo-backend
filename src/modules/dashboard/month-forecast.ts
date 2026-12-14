@@ -12,11 +12,15 @@
  * - what was already entered in the month (the cash summary of the month, the same figure the Início starts from) is the
  *   "posted" line. The pending entries of the month are inside it, so the pending events do not count again, except a
  *   pending one of an EARLIER month still unpaid: the cash flow brings it to today, and it is not in this month's summary.
+ * - the settlements with people (decision of 14/12/2026) are money that moved, though the Início leaves them out of income and
+ *   spending: the one received is a line "settlement" of "receive", the one paid a line "settlement" of "pay". The `posted`
+ *   figure stays the one of the Início. A balance adjustment and a transfer between own accounts are never in (the same rows).
  */
 import type { CashFlowEventInput, UnassignedInvoiceInput } from './cash-flow.js';
 
 export type ForecastLineKind =
   | 'posted'
+  | 'settlement'
   | 'salary'
   | 'benefit'
   | 'thirteenth'
@@ -75,6 +79,8 @@ export interface MonthForecastInput {
   events: readonly CashFlowEventInput[];
   /** Cash summary by month, in reais (what is already entered). */
   posted: ReadonlyMap<string, { income: number; expense: number }>;
+  /** Settlements with people by month, in reais: received (money in) and paid (money out), not in `posted`. */
+  settlements?: ReadonlyMap<string, { received: number; paid: number }>;
   /** Events shown but outside the totals. */
   outsideCash: readonly CashFlowEventInput[];
   paidByOthers: readonly CashFlowEventInput[];
@@ -117,8 +123,11 @@ function lineOf(e: CashFlowEventInput, today: string, inTotal = true): ForecastL
 
 const byDate = (a: ForecastLine, b: ForecastLine): number => (a.date ?? '').localeCompare(b.date ?? '') || a.description.localeCompare(b.description) || (a.sourceId ?? '').localeCompare(b.sourceId ?? '');
 
+/** The lines without a date come first: the posted one, then the settlements. */
+const rank = (l: ForecastLine): number => (l.kind === 'posted' ? 0 : l.kind === 'settlement' ? 1 : 2);
+
 function blockOf(lines: ForecastLine[]): ForecastBlock {
-  const sorted = [...lines].sort((a, b) => (a.kind === 'posted' ? -1 : 0) - (b.kind === 'posted' ? -1 : 0) || byDate(a, b));
+  const sorted = [...lines].sort((a, b) => rank(a) - rank(b) || byDate(a, b));
   const cents = sorted.filter((l) => l.inTotal).reduce((sum, l) => sum + toCents(l.amount), 0);
   return { total: fromCents(cents), lines: sorted };
 }
@@ -151,10 +160,14 @@ export function buildMonthForecast(input: MonthForecastInput): { months: MonthFo
   const months = keys.map((month): MonthForecast => {
     const posted = input.posted.get(month) ?? { income: 0, expense: 0 };
     const postedLine = (amount: number): ForecastLine => ({ kind: 'posted', description: '', date: null, amount, certainty: 'confirmed', sourceId: null, invoiceMonth: null, inTotal: true });
+    const settled = input.settlements?.get(month) ?? { received: 0, paid: 0 };
+    const settlementLine = (amount: number): ForecastLine => ({ ...postedLine(amount), kind: 'settlement' });
     const receiveLines = [...receive.get(month)!];
     const payLines = [...pay.get(month)!];
     if (toCents(posted.income) !== 0) receiveLines.push(postedLine(posted.income));
     if (toCents(posted.expense) !== 0) payLines.push(postedLine(posted.expense));
+    if (toCents(settled.received) !== 0) receiveLines.push(settlementLine(settled.received));
+    if (toCents(settled.paid) !== 0) payLines.push(settlementLine(settled.paid));
     const r = blockOf(receiveLines);
     const p = blockOf(payLines);
     const s = blockOf(save.get(month)!);
