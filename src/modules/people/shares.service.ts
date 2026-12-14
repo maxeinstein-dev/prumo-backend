@@ -5,12 +5,17 @@ import type { PutSharesInput } from './people.schema.js';
 import type { SharePreviewResponse, TransactionShareDto, TransactionSharesResponse } from './people.types.js';
 import { fromCents, storedToCents } from './money.js';
 import { computeSplit, type SplitResult } from './split-strategies.js';
+import { PAYER_SHARE_SOURCE } from '../transactions/payer-expense.js';
 
 interface TransactionFacts {
   id: string;
   type: string;
   amountCents: number;
+  /** An expense paid by another person (P44): its only share is managed by the server. */
+  paidByPersonId: string | null;
 }
+
+const PAYER_EXPENSE_SHARES_LOCKED = 'This expense was paid by another person: its split is kept by the app. Change who paid, or delete the expense';
 
 /** Household that owns a transaction, to authorize routes keyed by the transaction id alone; null when there is none. */
 export async function findTransactionHousehold(transactionId: string): Promise<string | null> {
@@ -22,13 +27,13 @@ export async function findTransactionHousehold(transactionId: string): Promise<s
 async function loadTransaction(db: Db, householdId: string, transactionId: string): Promise<TransactionFacts> {
   const transaction = await db.transaction.findFirst({
     where: { id: transactionId, householdId },
-    select: { id: true, type: true, amount: true },
+    select: { id: true, type: true, amount: true, paidByPersonId: true },
   });
   if (!transaction) throw new NotFoundError('Transaction');
   if (transaction.type !== 'INCOME' && transaction.type !== 'EXPENSE') {
     throw new BadRequestError('Only income and expense transactions can be shared');
   }
-  return { id: transaction.id, type: transaction.type, amountCents: storedToCents(transaction.amount) };
+  return { id: transaction.id, type: transaction.type, amountCents: storedToCents(transaction.amount), paidByPersonId: transaction.paidByPersonId };
 }
 
 /**
@@ -77,7 +82,7 @@ async function buildResponse(db: Db, householdId: string, transaction: Transacti
     direction: row.direction,
     amount: fromCents(storedToCents(row.amount)),
     note: row.note,
-    source: row.source === 'import' ? 'import' : 'manual',
+    source: row.source === 'import' ? 'import' : row.source === PAYER_SHARE_SOURCE ? 'payer' : 'manual',
   }));
   const theirs = rows.filter((r) => r.direction === 'THEY_OWE_ME').reduce((sum, r) => sum + storedToCents(r.amount), 0);
   return {
@@ -101,6 +106,7 @@ export async function previewTransactionShares(
   userId?: string,
 ): Promise<SharePreviewResponse> {
   const transaction = await loadTransaction(prisma, householdId, transactionId);
+  if (transaction.paidByPersonId) throw new BadRequestError(PAYER_EXPENSE_SHARES_LOCKED);
   const result = await resolveSplit(prisma, householdId, transaction, input, userId);
   return {
     shares: result.parts.map((part) => ({ personId: part.personId, amount: fromCents(part.amountCents) })),
@@ -120,6 +126,7 @@ export async function putTransactionShares(
 ): Promise<TransactionSharesResponse> {
   // Early answers (404, inactive person, "you", bad split) without opening a transaction
   const first = await loadTransaction(prisma, householdId, transactionId);
+  if (first.paidByPersonId) throw new BadRequestError(PAYER_EXPENSE_SHARES_LOCKED);
   await resolveSplit(prisma, householdId, first, input, userId);
 
   const { transaction, installmentsUpdated } = await conflictOnUnique('The shares of this transaction changed meanwhile; try again', () =>
@@ -166,13 +173,15 @@ async function replaceSharesOf(
   /** What to remember as the way the split was typed (default: the strategy of `input`). */
   typedAs: PutSharesInput['strategy'] = input.strategy,
 ): Promise<{ facts: TransactionFacts; parts: SplitResult['parts'] }> {
-  const locked = await tx.$queryRaw<Array<{ amount: { toString(): string }; type: string }>>`SELECT amount, type::text AS type FROM transactions WHERE id = ${transactionId}::uuid FOR UPDATE`;
+  const locked = await tx.$queryRaw<Array<{ amount: { toString(): string }; type: string; paid_by_person_id: string | null }>>`SELECT amount, type::text AS type, paid_by_person_id FROM transactions WHERE id = ${transactionId}::uuid FOR UPDATE`;
   const row = locked[0];
   if (!row) throw new NotFoundError('Transaction');
   if (row.type !== 'INCOME' && row.type !== 'EXPENSE') {
     throw new BadRequestError('Only income and expense transactions can be shared');
   }
-  const facts: TransactionFacts = { id: transactionId, type: row.type, amountCents: storedToCents(Number(row.amount.toString())) };
+  // Re-checked under the lock: the payer may have been set after the early answer
+  if (row.paid_by_person_id) throw new BadRequestError(PAYER_EXPENSE_SHARES_LOCKED);
+  const facts: TransactionFacts = { id: transactionId, type: row.type, amountCents: storedToCents(Number(row.amount.toString())), paidByPersonId: null };
   const result = await resolveSplit(tx, householdId, facts, input, userId);
 
   await tx.transactionShare.deleteMany({ where: { transactionId, direction: input.direction } });
@@ -263,9 +272,11 @@ function formatReais(cents: number): string {
 export async function assertUpdateKeepsShares(
   householdId: string,
   transactionId: string,
-  current: { type: string; amount?: { toString(): string } | number },
+  current: { type: string; amount?: { toString(): string } | number; paidByPersonId?: string | null },
   change: { amount?: number; type?: string },
 ): Promise<void> {
+  // The only share of an expense paid by another person follows the amount by itself (syncPayerShareInTx)
+  if (current.paidByPersonId) return;
   const amountChanges = change.amount !== undefined;
   const typeChanges = change.type !== undefined && change.type !== current.type;
   if (!amountChanges && !typeChanges) return;
@@ -364,6 +375,9 @@ export async function recalculateSharesOnAmountEdit(
   const oldCents = Math.abs(Math.round(oldAmount * 100));
   const newCents = Math.abs(Math.round(newAmount * 100));
   if (oldCents === newCents || newCents < 1 || oldCents < 1) return {};
+  // An expense paid by another person keeps its share by itself (syncPayerShareInTx), never by this recalculation
+  const paidBy = await tx.transaction.findFirst({ where: { id: transactionId, householdId }, select: { paidByPersonId: true } });
+  if (paidBy?.paidByPersonId) return {};
   const rows = await tx.transactionShare.findMany({ where: { householdId, transactionId }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
   if (rows.length === 0) return {};
 

@@ -45,6 +45,7 @@ export const createTransactionSchema = z.object({
   householdId: z.string().uuid().optional(), // Optional - will create personal household if not provided
   type: writableTypeSchema, // Optional - will be inferred from category if not provided
   accountId: uuidOrEmpty, // Optional for TRANSFER/ALLOCATION, required for INCOME/EXPENSE
+  paidByPersonId: uuidOrEmpty, // P44: another person paid this expense: no account, the share "I owe them" is kept by the server
   categoryName: categoryNameSchema.optional(), // Optional for TRANSFER/ALLOCATION, required for INCOME/EXPENSE. Enum or "CUSTOM:uuid"
   amount: z.coerce.number().refine((val) => val !== 0, 'Amount cannot be zero'),
   description: z.string().max(255).optional(),
@@ -68,6 +69,10 @@ export const createTransactionSchema = z.object({
   isSplit: z.boolean().optional().default(false),
   splits: z.array(transactionSplitInputSchema).optional(), // Array of splits when isSplit is true
 }).refine((data) => {
+  // An expense paid by another person has no account (the service checks the rest and answers with the reason)
+  if (data.paidByPersonId) {
+    return !!data.categoryName && data.type !== TransactionType.TRANSFER && data.type !== TransactionType.ALLOCATION;
+  }
   // If type is TRANSFER, fromAccountId and toAccountId are required
   if (data.type === TransactionType.TRANSFER) {
     return !!data.fromAccountId && !!data.toAccountId;

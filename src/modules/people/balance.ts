@@ -65,7 +65,7 @@ export interface LedgerShareSource {
   transactionId: string;
   transactionAmountCents: number;
   note: string | null;
-  source: 'manual' | 'import';
+  source: 'manual' | 'import' | 'payer';
 }
 
 export interface LedgerSettlementSource {
@@ -94,7 +94,7 @@ export interface LedgerRow {
   transactionId: string | null;
   transactionAmountCents: number | null;
   note: string | null;
-  source: 'manual' | 'import' | null;
+  source: 'manual' | 'import' | 'payer' | null;
   /** Ordering keys */
   createdAt: number;
 }

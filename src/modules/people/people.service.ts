@@ -233,12 +233,15 @@ async function deletePersonLocked(householdId: string, personId: string, viewerU
     const employments = await tx.employment.count({ where: { personId } });
     if (employments > 0) throw new ConflictError('This person owns an employment: move or delete it first (or deactivate the person)');
     // A person in the default split of a recurrence (P19) is kept too: deleting would cascade the rule away in silence
-    const [shares, settlements, defaultSplitRules] = await Promise.all([
+    // P44: a pending expense they paid has no share yet, but points at them (foreign key): the person is kept as well
+    const [shares, settlements, defaultSplitRules, paidExpenses, paidRecurrences] = await Promise.all([
       tx.transactionShare.count({ where: { personId } }),
       tx.settlement.count({ where: { personId } }),
       tx.recurringTransactionShare.count({ where: { personId } }),
+      tx.transaction.count({ where: { paidByPersonId: personId } }),
+      tx.recurringTransaction.count({ where: { paidByPersonId: personId } }),
     ]);
-    if (shares + settlements + defaultSplitRules > 0) {
+    if (shares + settlements + defaultSplitRules + paidExpenses + paidRecurrences > 0) {
       const updated = await tx.person.update({ where: { id: personId }, data: { isActive: false } });
       const aliases = (await loadAliasRows(tx, householdId)).filter((a) => a.personId === personId);
       return { deleted: false as const, person: toPersonDto(updated, aliases, viewerUserId) };
@@ -355,7 +358,7 @@ export async function getLedger(
           transactionId: s.transactionId,
           transactionAmountCents: storedToCents(tx.amount),
           note: s.note,
-          source: s.source === 'import' ? ('import' as const) : ('manual' as const),
+          source: s.source === 'import' ? ('import' as const) : s.source === 'payer' ? ('payer' as const) : ('manual' as const),
         },
       ];
     }),

@@ -130,9 +130,11 @@ export async function createSettlement(
   if (input.transactionId) {
     const transaction = await prisma.transaction.findFirst({
       where: { id: input.transactionId, householdId },
-      select: { id: true, type: true },
+      select: { id: true, type: true, paidByPersonId: true },
     });
     if (!transaction) throw new NotFoundError('Transaction');
+    // An expense another person paid is settled by the person's balance, never by a payment linked to it (P44)
+    if (transaction.paidByPersonId) throw new BadRequestError('That expense was paid by another person: it cannot be linked to a settlement');
     if (transaction.type !== type) {
       throw new BadRequestError(
         `A ${input.direction === 'RECEIVED' ? 'received' : 'paid'} settlement links an ${type.toLowerCase()} transaction`,

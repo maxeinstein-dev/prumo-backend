@@ -375,14 +375,16 @@ describe.skipIf(!adminUrl)('own employment: owner and salary recurrence (P40 L1)
 
   describe('a salary already entered this month', () => {
     it('the job adopts it instead of creating another, when the pay day is still ahead', async () => {
-      const day = new Date().getDate();
+      // The service reads today in UTC: the local calendar day differs from it in the evening (after 21h in Sao Paulo)
+      const utc = new Date().toISOString();
+      const day = Number(utc.slice(8, 10));
       if (day > 26) return; // no room for a pay day after today in this month
       const entered = await prisma.transaction.create({
-        data: { householdId, type: 'INCOME', accountId: account, categoryName: 'SALARY', amount: 2700, description: 'Salario Acme', date: new Date(Date.UTC(new Date().getFullYear(), new Date().getMonth(), day)), paid: true },
+        data: { householdId, type: 'INCOME', accountId: account, categoryName: 'SALARY', amount: 2700, description: 'Salario Acme', date: new Date(Date.UTC(Number(utc.slice(0, 4)), Number(utc.slice(5, 7)) - 1, day)), paid: true },
       });
       const out = await service.createEmployment(input({ payDay: day + 1 }), ctx());
       const rec = await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: out.recurringTransactionId! } });
-      expect(iso(rec.nextRunAt).slice(0, 7)).toBe(todayIso().slice(0, 7));
+      expect(iso(rec.nextRunAt).slice(0, 7)).toBe(utc.slice(0, 7));
       const recurring = await import('../recurring-transactions/recurring-transactions.service.js');
       await recurring.executeRecurringTransaction(rec.id, householdId, {});
       const rows = await prisma.transaction.findMany({ where: { householdId } });

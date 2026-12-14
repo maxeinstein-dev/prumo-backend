@@ -32,6 +32,8 @@ const SPECS: Record<string, TableSpec> = {
   employment: { unique: [], parents: {}, defaults: () => ({ personId: null }) },
   // P19: the default split of a recurrence (cascades with the person, like the real foreign key)
   recurringTransactionShare: { unique: [['recurringTransactionId', 'personId']], parents: {}, defaults: () => ({ percent: null, amount: null }) },
+  // P44: only the payer column is read (deletePerson keeps a person that pays the bills of a recurrence)
+  recurringTransaction: { unique: [], parents: {}, defaults: () => ({ paidByPersonId: null }) },
   account: { unique: [], parents: {}, defaults: () => ({ balance: 0, isActive: true, type: 'CHECKING' }) },
   category: { unique: [], parents: {}, defaults: () => ({}) },
 };
@@ -256,6 +258,7 @@ export const fakePrisma = {
   settlement: table('settlement'),
   employment: table('employment'),
   recurringTransactionShare: table('recurringTransactionShare'),
+  recurringTransaction: table('recurringTransaction'),
   account: table('account'),
   category: table('category'),
   /** The two row-lock reads the module makes (`SELECT ... FOR UPDATE`); no real locking, tests hook the call. */
