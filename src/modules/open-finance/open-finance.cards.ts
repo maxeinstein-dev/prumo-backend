@@ -93,7 +93,7 @@ export interface CardsDb {
   };
   transaction: {
     findMany(args: unknown): Promise<
-      Array<{ id: string; description: string | null; date: Date; amount: unknown; installmentNumber: number | null; totalInstallments: number | null }>
+      Array<{ id: string; description: string | null; date: Date; amount: unknown; installmentNumber: number | null; totalInstallments: number | null; sourceRef?: string | null; createdAt?: Date | null }>
     >;
   };
 }
@@ -216,7 +216,7 @@ async function checkInstallments(
       installmentNumber: { not: null },
       date: { gte: new Date(`${range.from}T00:00:00.000Z`), lte: new Date(`${range.to}T00:00:00.000Z`) },
     },
-    select: { id: true, description: true, date: true, amount: true, installmentNumber: true, totalInstallments: true },
+    select: { id: true, description: true, date: true, amount: true, installmentNumber: true, totalInstallments: true, sourceRef: true, createdAt: true },
     orderBy: [{ date: 'asc' }, { id: 'asc' }],
   });
   return compareInstallments({
@@ -227,6 +227,8 @@ async function checkInstallments(
       amountCents: Math.abs(Math.round(Number(r.amount) * 100)),
       number: r.installmentNumber!,
       total: r.totalInstallments!,
+      sourceRef: r.sourceRef ?? null,
+      createdAt: r.createdAt ? r.createdAt.toISOString() : null,
     })),
     bank: bankRows
       .filter((t) => t.type === 'DEBIT' && t.installment)
@@ -240,6 +242,10 @@ async function checkInstallments(
         status: t.status,
         date: t.date,
       })),
+    // The credits of the bank (refunds): the installments of a cancelled purchase may still be listed by the bank.
+    bankRefunds: bankRows
+      .filter((t) => t.type === 'CREDIT' && t.amount > 0)
+      .map((t) => ({ id: t.id, description: t.description, amountCents: Math.round(t.amount * 100), date: t.date })),
     closingDay,
     dueDay: account.dueDay ?? null,
     today,
