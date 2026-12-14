@@ -1260,7 +1260,9 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
     );
   }
   const heldIds = new Set(held.map((p) => p.counterpart!.id));
-  const gone = context.gone.filter((v) => !heldIds.has(v.row.id));
+  // A row that a proposal takes (an enrich of the same line under a new ref) is not gone.
+  const takenIds = new Set(result.proposals.flatMap((p) => (p.target ? [p.target.id] : [])));
+  const gone = context.gone.filter((v) => !heldIds.has(v.row.id) && !takenIds.has(v.row.id));
   if (gone.length > 0) {
     const sum = netCents(gone.map((v) => ({ type: v.row.type, amount: v.row.amount }))) / 100;
     warnings.push(
@@ -2204,6 +2206,25 @@ export function confirmClosingDate(
   return undefined;
 }
 
+/**
+ * The statement period the confirm looks for re-dated rows in (the rows a changed line leaves behind, see ReconcileInput.vanished): the
+ * preview's own when the client echoes it, else from one month before the closing date (or the last line) to it, never later than the first line.
+ */
+function confirmPeriod(
+  request: Pick<CardOfxConfirmRequest, 'periodStart' | 'periodEnd'>,
+  closingDate: string | undefined,
+  lines: ReadonlyArray<{ date: string }>,
+): { start: string; end: string } | undefined {
+  if (lines.length === 0) return undefined;
+  const days = lines.map((l) => l.date).sort();
+  const end = request.periodEnd ?? closingDate ?? days[days.length - 1]!;
+  const monthBefore = utcDay(end);
+  monthBefore.setUTCMonth(monthBefore.getUTCMonth() - 1);
+  const fallback = monthBefore.toISOString().slice(0, 10);
+  const start = request.periodStart ?? (fallback < days[0]! ? fallback : days[0]!);
+  return { start, end: end < days[days.length - 1]! ? days[days.length - 1]! : end };
+}
+
 export interface ConfirmCardOfxParams {
   request: CardOfxConfirmRequest;
   /** Resolved (and authorized) by the route. */
@@ -2222,7 +2243,8 @@ export async function confirmCardOfxImport(params: ConfirmCardOfxParams): Promis
   const selected = new Set(parseSelectedGroups(request.selectedGroups, new Set(lineByRef.keys())));
 
   // Recompute on what is stored now; apply only the selected groups that still exist.
-  const context = await loadCardContext(account, month, lines, undefined, request.ledgerBalance ?? null, confirmClosingDate(request, month, account, lines));
+  const closingDate = confirmClosingDate(request, month, account, lines);
+  const context = await loadCardContext(account, month, lines, confirmPeriod(request, closingDate, lines), request.ledgerBalance ?? null, closingDate);
   const invoiceMonth = context.previousKey;
   const result = reconcileCardOfx(context.input);
   const ticked = result.proposals.filter((p) => selected.has(p.group));

@@ -2218,3 +2218,86 @@ describe('card OFX import: recurrence occurrences', () => {
     expect(gone).toMatchObject({ enriched: 0, skipped: 1 });
   });
 });
+
+describe('card OFX import: estorno com o mesmo FITID da compra', () => {
+  const opts = { start: '20261002', end: '20261102' };
+
+  async function importOnce(buffer: Buffer, card: ResolvedCardAccount, pick?: (p: CardOfxPreviewResponse) => string[]) {
+    const preview = await buildCardOfxPreview({ account: card, buffer });
+    const result = await confirmCardOfxImport({
+      request: confirmRequest(preview, { selectedGroups: pick ? pick(preview) : preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group), payment: null }),
+      account: card,
+    });
+    return { preview, result };
+  }
+
+  const purchase = (date: string) => ({ fitid: 'rf1', date, amount: '-37.40', memo: 'Loja Zeta Online' });
+  const refund = { fitid: 'rf1', date: '20261014', amount: '37.40', memo: 'Estorno de compra (Loja Zeta Online)' };
+  const net = () =>
+    store.transactions.reduce((total, t) => total + (t.type === 'EXPENSE' ? 1 : -1) * Math.round(Number(t.amount) * 100), 0);
+
+  it('A: a compra mudou de dia e o estorno traz o mesmo FITID: a compra antiga é a mesma linha, nada duplica', async () => {
+    const card = seedCard();
+    await importOnce(ofx([purchase('20261011')], opts), card);
+    expect(store.transactions).toHaveLength(1);
+    const original = store.transactions[0]!;
+
+    const updated = ofx([purchase('20261012'), refund], opts);
+    const preview = await buildCardOfxPreview({ account: card, buffer: updated });
+
+    expect(preview.warnings.filter((w) => w.includes('não aparece(m) mais neste arquivo'))).toEqual([]);
+    expect(preview.proposals.some((p) => p.kind === 'reversal')).toBe(false);
+    expect(preview.proposals.filter((p) => !p.defaultSelected)).toEqual([]);
+
+    const result = await confirmCardOfxImport({ request: confirmRequest(preview, { payment: null }), account: card });
+
+    expect(result).toMatchObject({ enriched: 1, created: 1, reversalsImported: 0 });
+    expect(store.transactions).toHaveLength(2);
+    const kept = store.transactions.find((t) => t.id === original.id)!;
+    expect(String(kept.date).slice(0, 10)).toBe('2026-10-12');
+    const credit = store.transactions.find((t) => t.type === 'INCOME')!;
+    expect(credit.isRefund).toBe(true);
+    // A fatura (compra menos estorno) fecha com o OFX: zero.
+    expect(net()).toBe(0);
+
+    // Confirmar de novo não cria nem enriquece nada.
+    const again = await importOnce(updated, card, (p) => p.proposals.map((x) => x.group));
+    expect(again.preview.proposals).toEqual([]);
+    expect(again.preview.warnings.filter((w) => w.includes('não aparece(m) mais neste arquivo'))).toEqual([]);
+    expect(again.result).toMatchObject({ enriched: 0, created: 0, reversalsImported: 0 });
+    expect(store.transactions).toHaveLength(2);
+  });
+
+  it('B: o mesmo caso sem mudança de dia: só o estorno entra, uma vez', async () => {
+    const card = seedCard();
+    await importOnce(ofx([purchase('20261011')], opts), card);
+
+    const updated = ofx([purchase('20261011'), refund], opts);
+    const first = await importOnce(updated, card);
+
+    expect(first.preview.warnings.filter((w) => w.includes('não aparece(m) mais neste arquivo'))).toEqual([]);
+    expect(first.result).toMatchObject({ enriched: 0, created: 1, reversalsImported: 0 });
+    expect(store.transactions).toHaveLength(2);
+    expect(net()).toBe(0);
+
+    const again = await importOnce(updated, card, (p) => p.proposals.map((x) => x.group));
+    expect(again.preview.proposals).toEqual([]);
+    expect(again.result).toMatchObject({ enriched: 0, created: 0 });
+    expect(store.transactions).toHaveLength(2);
+  });
+
+  it('C: estorno com FITID próprio continua um par de estorno desmarcado', async () => {
+    const card = seedCard();
+    const own = { ...refund, fitid: 'rf2' };
+
+    const preview = await buildCardOfxPreview({ account: card, buffer: ofx([purchase('20261011'), own], opts) });
+
+    expect(preview.proposals.map((p) => [p.kind, p.defaultSelected])).toEqual([['reversal', false]]);
+    const result = await confirmCardOfxImport({
+      request: confirmRequest(preview, { selectedGroups: preview.proposals.map((p) => p.group), payment: null }),
+      account: card,
+    });
+    expect(result).toMatchObject({ reversalsImported: 2, created: 0, enriched: 0 });
+    expect(net()).toBe(0);
+  });
+});
