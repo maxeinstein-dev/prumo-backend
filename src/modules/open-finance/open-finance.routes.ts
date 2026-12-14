@@ -3,12 +3,13 @@ import { autoConfirmYieldsQuietly } from '../captures/capture-yield.js';
 import { z } from 'zod';
 
 import { prisma } from '../../shared/db/prisma.js';
-import { AppError } from '../../shared/errors/app-error.js';
+import { AppError, NotFoundError } from '../../shared/errors/app-error.js';
 import { authMiddleware } from '../../shared/middleware/auth.middleware.js';
 import { ensurePersonalHousehold, requireEditor, requireHouseholdMember } from '../../shared/middleware/authorization.middleware.js';
 import { balanceChecks, type BalancesDb } from './open-finance.balances.js';
 import { checkOpenFinance, type CheckDb } from './open-finance.check.js';
 import { checkCards, type CardsDb } from './open-finance.cards.js';
+import { ignoreSeries, unignoreSeries, type IgnoresDb } from './installment-ignores.js';
 import { recordInstallmentCheck, type InstallmentLogDb } from './installment-check-log.js';
 import { calculateCreditCardInvoice } from '../transactions/credit-card-invoice.service.js';
 import { checkInvestments, type InvestmentsDb, type PrumoPortfolio } from './open-finance.investments.js';
@@ -58,6 +59,14 @@ const launchIncomeSchema = z.object({ transactionIds: z.array(z.string().trim().
 function todayString(): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
 }
+
+const ignoreSeriesSchema = z.object({
+  accountId: z.string().uuid(),
+  description: z.string().trim().min(1).max(200),
+  total: z.number().int().min(2).max(120),
+  amountCents: z.number().int().min(1).max(100_000_000),
+});
+const ignoreParamsSchema = z.object({ id: z.string().uuid() });
 
 const objectResponse = {
   200: { type: 'object', properties: { success: { type: 'boolean' }, data: { type: 'object', additionalProperties: true } } },
@@ -454,5 +463,45 @@ export async function openFinanceRoutes(app: FastifyInstance) {
       select: { id: true, accountId: true, checkedAt: true, matched: true, waiting: true, divergences: true },
     });
     return reply.send({ success: true, data: { records } });
+  });
+
+  /**
+   * POST /open-finance/cards/installment-ignores : "Ignorar esta diferença" of a series of installments of a card. The
+   * series leaves the differences and the Início warning until the bank's amount or plan size changes.
+   */
+  app.post('/cards/installment-ignores', {
+    schema: {
+      description: 'Ignore a series of the card installment check (normalized shop name, plan size and amount of one installment); it comes back when the bank amount or the number of installments changes',
+      tags: ['Open Finance'],
+      security: [{ bearerAuth: [] }],
+      response: { 201: objectResponse[200] },
+    },
+  }, async (request, reply) => {
+    const query = householdQuerySchema.parse(request.query);
+    const body = ignoreSeriesSchema.parse(request.body ?? {});
+    const householdId = query.householdId ?? await ensurePersonalHousehold(request);
+    await requireEditor(request, householdId);
+    const card = await prisma.account.findFirst({ where: { id: body.accountId, householdId, type: 'CREDIT' }, select: { id: true } });
+    if (!card) throw new NotFoundError('Card');
+    const saved = await ignoreSeries(prisma as unknown as IgnoresDb, { householdId, ...body });
+    return reply.status(201).send({ success: true, data: { id: saved.id } });
+  });
+
+  /** DELETE /open-finance/cards/installment-ignores/:id : go back to considering the series. */
+  app.delete('/cards/installment-ignores/:id', {
+    schema: {
+      description: 'Stop ignoring a series of the card installment check',
+      tags: ['Open Finance'],
+      security: [{ bearerAuth: [] }],
+      response: objectResponse,
+    },
+  }, async (request, reply) => {
+    const query = householdQuerySchema.parse(request.query);
+    const { id } = ignoreParamsSchema.parse(request.params);
+    const householdId = query.householdId ?? await ensurePersonalHousehold(request);
+    await requireEditor(request, householdId);
+    const count = await unignoreSeries(prisma as unknown as IgnoresDb, { householdId, id });
+    if (count === 0) throw new NotFoundError('Ignored series');
+    return reply.send({ success: true, data: { id } });
   });
 }

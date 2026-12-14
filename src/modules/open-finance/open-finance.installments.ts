@@ -10,6 +10,7 @@
  * before it closes is due the month after its label.
  */
 import { creditCardInvoiceWindow } from '../transactions/credit-card-invoice.service.js';
+import { normalizeShop } from './installment-ignores.js';
 
 /** Installments 1 cent apart still match: the bank and the OFX already differed by cents on the same purchase. */
 export const AMOUNT_TOLERANCE_CENTS = 1;
@@ -140,8 +141,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const dayNumber = (date: string): number => Date.parse(`${date.slice(0, 10)}T00:00:00.000Z`) / DAY_MS;
 
 /** Lower case, no accents, only letters and digits: "Estorno de \"Mercado*Loja\"" holds "mercado loja". */
-const normalizeText = (text: string): string =>
-  text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const normalizeText = normalizeShop;
 
 /**
  * The Pluggy refund line is a CREDIT whose description names the shop ("Estorno de <shop>"); we assume it carries no
@@ -149,7 +149,19 @@ const normalizeText = (text: string): string =>
  */
 function refundNamesShop(refundDescription: string, shopDescription: string): boolean {
   const shop = normalizeText(shopDescription);
-  return shop !== '' && normalizeText(refundDescription).includes(shop);
+  if (shop === '') return false;
+  const refund = normalizeText(refundDescription);
+  if (refund.includes(shop)) return true;
+  // The refund line may write the shop in another order or punctuation: every word of the shop is in the refund line
+  const words = new Set(refund.split(' '));
+  return shop.split(' ').every((word) => words.has(word));
+}
+
+/** The same refund seen by the bank and by Prumo (the OFX brought it): same amount (1 cent) and dates up to 3 days apart. */
+function sameRefund(a: BankRefund, b: BankRefund): boolean {
+  if (Math.abs(a.amountCents - b.amountCents) > AMOUNT_TOLERANCE_CENTS) return false;
+  if (!a.date || !b.date) return true;
+  return Math.abs(dayNumber(a.date) - dayNumber(b.date)) <= 3;
 }
 
 /** The bank dates a future installment the day before the closing day, but charges it on the closing day (next bill). */
@@ -163,6 +175,8 @@ export function compareInstallments(input: {
   bank: readonly BankInstallment[];
   /** Credits of the bank (refunds) of the same period. */
   bankRefunds?: readonly BankRefund[];
+  /** Refunds Prumo already has on the card (`isRefund`): the same proof, from Prumo's side. */
+  prumoRefunds?: readonly BankRefund[];
   closingDay: number | null;
   dueDay: number | null;
   /** 'YYYY-MM-DD' */
@@ -255,7 +269,9 @@ export function compareInstallments(input: {
   // A refund of the bank cancels one series of the purchase it names: its installments (one per number) that nobody paired
   // are left over from the cancelled charge, not a purchase Prumo forgot.
   const cancelled = new Set<string>();
-  for (const refund of input.bankRefunds ?? []) {
+  const bankRefunds = input.bankRefunds ?? [];
+  const allRefunds = [...bankRefunds, ...(input.prumoRefunds ?? []).filter((r) => !bankRefunds.some((b) => sameRefund(b, r)))];
+  for (const refund of allRefunds) {
     const left = bank.filter(
       (b) =>
         !used.has(b.id) &&
@@ -300,4 +316,19 @@ export function compareInstallments(input: {
   const monthOf = (d: InstallmentDivergence) => d.prumoMonth ?? d.bankMonth ?? '';
   divergences.sort((x, y) => monthOf(x).localeCompare(monthOf(y)) || x.description.localeCompare(y.description) || x.number - y.number);
   return { matched, waiting, awaitingBank, refunded, divergences };
+}
+
+/** What the user marked "ignorar" for a card: the normalized shop name, the plan size and the amount of one installment. */
+export interface IgnoredSeries {
+  description: string;
+  total: number;
+  amountCents: number;
+}
+
+/** The check without the divergences of the series the user ignored (every installment of it). */
+export function applyIgnores(check: InstallmentCheck, ignored: readonly IgnoredSeries[]): InstallmentCheck {
+  if (ignored.length === 0) return check;
+  const isIgnored = (d: InstallmentDivergence) =>
+    ignored.some((i) => i.total === d.total && Math.abs(i.amountCents - d.amountCents) <= AMOUNT_TOLERANCE_CENTS && i.description === normalizeShop(d.description));
+  return { ...check, divergences: check.divergences.filter((d) => !isIgnored(d)) };
 }

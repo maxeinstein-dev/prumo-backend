@@ -41,6 +41,7 @@ describe('checkCards', () => {
     },
     account: { findMany: async () => [{ id: 'acc-card', name: 'Cartão Exemplo', type: 'CREDIT', totalBalance: '1500.00', creditLimit: '5000.00' }] },
     transaction: { findMany: async () => [] },
+    installmentIgnore: { findMany: async () => [] },
   };
   const client = (status = 'UPDATED'): PluggyClient =>
     ({
@@ -115,7 +116,7 @@ describe('checkCards', () => {
       ...db,
       account: { findMany: async () => [{ id: 'acc-card', name: 'Cartão Exemplo', type: 'CREDIT', totalBalance: '0', creditLimit: '0', closingDay: 2, dueDay: 9 }] },
       transaction: {
-        findMany: async () => [
+        findMany: async (args: { where: { type: string } }) => args.where.type === 'INCOME' ? [] : [
           { id: 'p-n', description: 'Loja Recente', date: new Date('2026-12-13T00:00:00Z'), amount: '44.00', installmentNumber: 1, totalInstallments: 3, sourceRef: 'notif:abc', createdAt: new Date('2026-12-14T12:55:00Z') },
           { id: 'p-s', description: 'Loja Antiga', date: new Date('2026-12-13T00:00:00Z'), amount: '70.00', installmentNumber: 1, totalInstallments: 3, sourceRef: 'maxfin:2026-12:credit:3', createdAt: new Date('2026-12-14T12:55:00Z') },
         ],
@@ -169,5 +170,79 @@ describe('checkCards', () => {
   it('an expired authorization is reported in the language of the account asking (fase 5 do inglês)', async () => {
     const result = await checkCards({ householdId: 'hh', db: db as never, client: client('LOGIN_ERROR'), loadInvoice: async () => { throw new Error('no'); }, locale: 'en-US' });
     expect(result).toEqual([{ prumoAccountId: 'acc-card', accountName: 'Cartão Exemplo', blocked: "This bank's authorization expired: reconnect it in Meu Pluggy." }]);
+  });
+});
+
+
+describe('checkCards: refunds outside the old window, refunds Prumo has, ignored series (14/12/2026)', () => {
+  const link = { findMany: async () => [{ pluggyItemId: 'item-n', pluggyAccountId: 'pc', accountId: 'acc-card' }] };
+  const account = { findMany: async () => [{ id: 'acc-card', name: 'Cartão Exemplo', type: 'CREDIT', totalBalance: '0', creditLimit: '0', closingDay: 2, dueDay: 9 }] };
+  const base = (over: Record<string, unknown> = {}) => ({
+    openFinanceLink: link,
+    account,
+    transaction: { findMany: async () => [] },
+    installmentIgnore: { findMany: async () => [] },
+    ...over,
+  });
+  // Series of 6 at the bank: this is installment 3, due 2026-12, so installment 1 was bought around September.
+  const leftover = { id: 'b-1', accountId: 'pc', date: '2026-12-01', description: 'LOJA TESTE', amount: 90, type: 'DEBIT', status: 'POSTED', installment: { number: 3, total: 6, billMonth: '2026-12' } };
+  const oldRefund = { id: 'b-2', accountId: 'pc', date: '2026-09-10', description: 'Estorno de LOJA TESTE', amount: 90, type: 'CREDIT', status: 'POSTED' };
+  const clientWith = (listTransactions: (id: string, q: { from: string; to: string }) => Promise<unknown[]>) =>
+    ({
+      getItem: async (id: string) => ({ id, status: 'UPDATED', executionStatus: 'SUCCESS', consentExpiresAt: null, connectorName: null }),
+      listCards: async () => [],
+      listBills: async () => [],
+      listTransactions,
+    }) as unknown as PluggyClient;
+  const run = (db: unknown, client: PluggyClient) =>
+    checkCards({ householdId: 'hh', db: db as never, client, loadInvoice: async () => ({ dueDate: '2026-12-09', statementTotal: 0, state: 'open' }), today: '2026-12-14' });
+
+  it('a refund older than the usual window is found: the window goes back to the purchase of the series', async () => {
+    const calls: Array<{ from: string; to: string }> = [];
+    const client = clientWith(async (_id, q) => {
+      calls.push(q);
+      return q.from <= '2026-09-10' ? [leftover, oldRefund] : [leftover];
+    });
+    const [check] = await run(base(), client);
+    expect(check).toMatchObject({ installments: { refunded: 1, divergences: [] } });
+    expect(calls.length).toBe(2);
+    expect(calls[1].from <= '2026-09-01').toBe(true);
+  });
+
+  it('control: with no refund anywhere the series stays a divergence, and the bank is asked only for the older credits once', async () => {
+    const calls: Array<{ from: string; to: string }> = [];
+    const client = clientWith(async (_id, q) => {
+      calls.push(q);
+      return [leftover];
+    });
+    const [check] = await run(base(), client);
+    expect(check).toMatchObject({ installments: { refunded: 0, divergences: [{ kind: 'ONLY_BANK' }] } });
+    expect(calls.length).toBe(2);
+  });
+
+  it('control: when nothing is only at the bank the older window is not asked for', async () => {
+    const calls: unknown[] = [];
+    const [check] = await run(base(), clientWith(async (...args) => { calls.push(args); return []; }));
+    expect(check).toMatchObject({ installments: { divergences: [] } });
+    expect(calls.length).toBe(1);
+  });
+
+  it('a refund Prumo has on the card (isRefund) cancels the series even when the bank does not list the refund', async () => {
+    const db = base({
+      transaction: {
+        findMany: async (args: { where: { type: string; isRefund?: boolean } }) =>
+          args.where.type === 'INCOME' && args.where.isRefund ? [{ id: 'p-r', description: 'Loja Teste', date: new Date('2026-09-10T00:00:00Z'), amount: '90.00' }] : [],
+      },
+    });
+    const [check] = await run(db, clientWith(async () => [leftover]));
+    expect(check).toMatchObject({ installments: { refunded: 1, divergences: [] } });
+  });
+
+  it('a series the user ignored leaves the divergences; with another amount at the bank it comes back', async () => {
+    const ignored = base({ installmentIgnore: { findMany: async () => [{ description: 'loja teste', total: 6, amountCents: 9000 }] } });
+    const [gone] = await run(ignored, clientWith(async () => [leftover]));
+    expect(gone).toMatchObject({ installments: { divergences: [] } });
+    const [back] = await run(ignored, clientWith(async () => [{ ...leftover, amount: 95 }]));
+    expect(back).toMatchObject({ installments: { divergences: [{ kind: 'ONLY_BANK', amountCents: 9500 }] } });
   });
 });

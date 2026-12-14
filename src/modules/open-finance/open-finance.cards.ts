@@ -10,7 +10,7 @@
  */
 import { effectiveClosingDay } from '../accounts/closing-day.js';
 import { blockedText } from './open-finance.analyze.js';
-import { compareInstallments, invoiceMonthOf, invoiceRange, type InstallmentCheck } from './open-finance.installments.js';
+import { applyIgnores, compareInstallments, invoiceMonthOf, invoiceRange, type BankRefund, type InstallmentCheck } from './open-finance.installments.js';
 import { PluggyError, type PluggyBill, type PluggyClient } from './pluggy.client.js';
 import type { AppLocale } from '../../shared/i18n/locale.js';
 import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
@@ -27,6 +27,8 @@ const INSTALLMENT_MONTHS_AHEAD = 11;
  * so an installment dated before its bill's window still comes (on the real card each date fell inside its window).
  */
 const BANK_EXTRA_DAYS_BACK = 31;
+/** How far before the window the refunds of an old series are looked for (months). */
+const MAX_REFUND_MONTHS_BACK = 24;
 
 export const BILLS_SHOWN = 4;
 const DUE_SLACK_DAYS = 5;
@@ -91,6 +93,8 @@ export interface CardsDb {
       Array<{ id: string; name: string; type: string; totalBalance: unknown; creditLimit: unknown; closingDay?: number | null; dueDay?: number | null }>
     >;
   };
+  /** The series the user ignored ("Ignorar esta diferença"). */
+  installmentIgnore: { findMany(args: unknown): Promise<Array<{ description: string; total: number; amountCents: number }>> };
   transaction: {
     findMany(args: unknown): Promise<
       Array<{ id: string; description: string | null; date: Date; amount: unknown; installmentNumber: number | null; totalInstallments: number | null; sourceRef?: string | null; createdAt?: Date | null }>
@@ -219,37 +223,82 @@ async function checkInstallments(
     select: { id: true, description: true, date: true, amount: true, installmentNumber: true, totalInstallments: true, sourceRef: true, createdAt: true },
     orderBy: [{ date: 'asc' }, { id: 'asc' }],
   });
-  return compareInstallments({
-    prumo: rows.map((r) => ({
+  const prumo = rows.map((r) => ({
+    id: r.id,
+    description: r.description ?? '',
+    date: r.date.toISOString().slice(0, 10),
+    amountCents: Math.abs(Math.round(Number(r.amount) * 100)),
+    number: r.installmentNumber!,
+    total: r.totalInstallments!,
+    sourceRef: r.sourceRef ?? null,
+    createdAt: r.createdAt ? r.createdAt.toISOString() : null,
+  }));
+  const bank = bankRows
+    .filter((t) => t.type === 'DEBIT' && t.installment)
+    .map((t) => ({
+      id: t.id,
+      description: t.description,
+      amountCents: Math.abs(Math.round(t.amount * 100)),
+      number: t.installment!.number,
+      total: t.installment!.total,
+      billMonth: t.installment!.billMonth,
+      status: t.status,
+      date: t.date,
+    }));
+  // The credits of the bank (refunds): the installments of a cancelled purchase may still be listed by the bank.
+  const toRefunds = (rowsOf: typeof bankRows): BankRefund[] =>
+    rowsOf
+      .filter((t) => t.type === 'CREDIT' && t.amount > 0)
+      .map((t) => ({ id: t.id, description: t.description, amountCents: Math.round(t.amount * 100), date: t.date }));
+  const compare = (bankRefunds: BankRefund[], prumoRefunds: BankRefund[]) =>
+    compareInstallments({
+      prumo,
+      bank,
+      bankRefunds,
+      prumoRefunds,
+      closingDay,
+      dueDay: account.dueDay ?? null,
+      today,
+      fromMonth,
+      toMonth,
+    });
+  let bankRefunds = toRefunds(bankRows);
+  let prumoRefunds: BankRefund[] = [];
+  let check = compare(bankRefunds, prumoRefunds);
+
+  // An installment only at the bank may come from a purchase older than the window (a refund of it is older too): look
+  // for the refunds from the month the series started, at the bank and in Prumo (isRefund rows with the same amount).
+  const onlyBank = check.divergences.filter((d) => d.kind === 'ONLY_BANK' && d.bankMonth);
+  if (onlyBank.length > 0) {
+    const earliestMonth = onlyBank
+      .map((d) => shiftMonth(d.bankMonth!, -(d.number - 1) - 1))
+      .sort()[0];
+    const floor = shiftMonth(fromMonth, -MAX_REFUND_MONTHS_BACK);
+    const startDay = `${(earliestMonth < floor ? floor : earliestMonth)}-01`;
+    if (startDay < bankFrom) {
+      try {
+        const older = await client.listTransactions(pluggyAccountId, { from: startDay, to: bankFrom });
+        bankRefunds = [...bankRefunds, ...toRefunds(older)];
+      } catch (error) {
+        if (!(error instanceof PluggyError)) throw error; // the older credits are a help: without them the first answer stands
+      }
+    }
+    const own = await db.transaction.findMany({
+      where: { householdId, accountId: account.id, type: 'INCOME', isRefund: true, date: { gte: new Date(`${startDay < bankFrom ? startDay : bankFrom}T00:00:00.000Z`) } },
+      select: { id: true, description: true, date: true, amount: true },
+      orderBy: [{ date: 'asc' }, { id: 'asc' }],
+    });
+    prumoRefunds = own.map((r) => ({
       id: r.id,
       description: r.description ?? '',
-      date: r.date.toISOString().slice(0, 10),
       amountCents: Math.abs(Math.round(Number(r.amount) * 100)),
-      number: r.installmentNumber!,
-      total: r.totalInstallments!,
-      sourceRef: r.sourceRef ?? null,
-      createdAt: r.createdAt ? r.createdAt.toISOString() : null,
-    })),
-    bank: bankRows
-      .filter((t) => t.type === 'DEBIT' && t.installment)
-      .map((t) => ({
-        id: t.id,
-        description: t.description,
-        amountCents: Math.abs(Math.round(t.amount * 100)),
-        number: t.installment!.number,
-        total: t.installment!.total,
-        billMonth: t.installment!.billMonth,
-        status: t.status,
-        date: t.date,
-      })),
-    // The credits of the bank (refunds): the installments of a cancelled purchase may still be listed by the bank.
-    bankRefunds: bankRows
-      .filter((t) => t.type === 'CREDIT' && t.amount > 0)
-      .map((t) => ({ id: t.id, description: t.description, amountCents: Math.round(t.amount * 100), date: t.date })),
-    closingDay,
-    dueDay: account.dueDay ?? null,
-    today,
-    fromMonth,
-    toMonth,
+      date: r.date.toISOString().slice(0, 10),
+    }));
+    check = compare(bankRefunds, prumoRefunds);
+  }
+  const ignored = await db.installmentIgnore.findMany({
+    where: { householdId, accountId: account.id },
+    select: { description: true, total: true, amountCents: true },
   });
+  return applyIgnores(check, ignored);
 }

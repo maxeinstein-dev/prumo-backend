@@ -95,6 +95,7 @@ model Household {
   settlements           Settlement[]
   capturedNotifications CapturedNotification[]
   installmentCheckRecords InstallmentCheckRecord[]
+  installmentIgnores      InstallmentIgnore[]
   capturePayments       CapturePayment[]
   deviceTokens          DeviceToken[]
   captureAccountRules   CaptureAccountRule[]
@@ -217,6 +218,7 @@ model Account {
   investmentOwner       User?                  @relation("AccountInvestmentOwner", fields: [investmentOwnerUserId], references: [id], onDelete: SetNull)
   linkedCreditCards     Account[]              @relation("LinkedAccount") // Cartões vinculados a esta conta
   installmentCheckRecords InstallmentCheckRecord[]
+  installmentIgnores      InstallmentIgnore[]
   transactions          Transaction[]          @relation("TransactionAccount")
   fromTransactions      Transaction[]          @relation("TransactionFromAccount")
   toTransactions        Transaction[]          @relation("TransactionToAccount")
@@ -1025,6 +1027,26 @@ model InstallmentCheckRecord {
 
   @@index([householdId, accountId, checkedAt])
   @@map("installment_check_records")
+}
+
+// "Ignorar esta diferença" of the card installment check: a series (normalized shop name, plan size, amount of one
+// installment) the user decided is not a difference. It is compared with the bank's rows, so it stops matching, and the
+// divergence comes back, when the bank's amount or number of installments changes.
+model InstallmentIgnore {
+  id          String   @id @default(uuid()) @db.Uuid
+  householdId String   @map("household_id") @db.Uuid
+  accountId   String   @map("account_id") @db.Uuid
+  description String   @db.VarChar(200)
+  total       Int
+  amountCents Int      @map("amount_cents")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  account   Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@unique([accountId, description, total, amountCents], map: "installment_ignores_series_key")
+  @@index([householdId])
+  @@map("installment_ignores")
 }
 
 // A capture confirmed as the payment of bills (a card invoice, occurrences of recurrences, rows already paid): one row per
