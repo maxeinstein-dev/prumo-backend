@@ -6,6 +6,7 @@ import { createMovementInTx } from '../investments/investments.service.js';
 import { createTransaction } from '../transactions/transactions.service.js';
 import type { CreateTransactionInput } from '../transactions/transactions.schema.js';
 import { XP_PACKAGE, saoPauloDay } from './capture-xp.js';
+import { autoConfirmReinvestment } from './captures.xp.js';
 import { OPEN_FINANCE_PACKAGE } from './open-finance-package.js';
 
 /**
@@ -133,6 +134,16 @@ export async function autoConfirmYields(householdId: string, options: { dedupKey
 
   let categoryId: string | null = null;
   for (const capture of pending) {
+    if (capture.package === XP_PACKAGE && field(capture.parsed, 'kind') === 'XP_REINVEST_DONE') {
+      try {
+        const outcome = await autoConfirmReinvestment({ householdId, userId: capture.userId }, capture);
+        if (outcome === 'confirmed') result.confirmed++;
+        else if (outcome === 'skipped') result.skipped++;
+      } catch (error) {
+        if ((error as { code?: unknown })?.code !== 'P2002' && !(error instanceof ConflictError)) result.skipped++;
+      }
+      continue;
+    }
     const reading = yieldReadingOf(capture);
     if (!reading) continue;
     try {

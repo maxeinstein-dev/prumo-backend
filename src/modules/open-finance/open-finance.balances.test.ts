@@ -15,7 +15,7 @@ function fakeDb(links: Array<Record<string, unknown>>, accounts: Array<Record<st
 }
 
 describe('balanceChecks', () => {
-  it('compares the bank balance of the last import with Prumo\'s balance: exact accounts warn from 1 cent, estimated ones above R$ 1', async () => {
+  it('compares the bank balance of the last import with Prumo\'s balance: exact accounts warn from 1 cent, estimated ones above R$ 5', async () => {
     const db = fakeDb(
       [
         { accountId: 'acc-w', bankBalance: '512.30', bankBalanceAt: AT, bankBalanceEstimated: true },
@@ -31,13 +31,35 @@ describe('balanceChecks', () => {
     );
 
     expect(await balanceChecks({ db, householdId: HH })).toEqual([
-      { prumoAccountId: 'acc-w', accountName: 'Carteira Exemplo', bankCents: 51230, prumoCents: 51180, diffCents: 50, estimated: true, toleranceCents: 100, alert: false, at: AT.toISOString(), pendingCents: 0 },
+      { prumoAccountId: 'acc-w', accountName: 'Carteira Exemplo', bankCents: 51230, prumoCents: 51180, diffCents: 50, estimated: true, toleranceCents: 500, alert: false, at: AT.toISOString(), pendingCents: 0 },
       { prumoAccountId: 'acc-b', accountName: 'Banco Exemplo', bankCents: 0, prumoCents: -1, diffCents: 1, estimated: false, toleranceCents: 0, alert: true, at: AT.toISOString(), pendingCents: 0 },
       { prumoAccountId: 'acc-c', accountName: 'Outro Banco', bankCents: 1200, prumoCents: 1200, diffCents: 0, estimated: false, toleranceCents: 0, alert: false, at: AT.toISOString(), pendingCents: 0 },
     ]);
   });
 
-  it('an estimated account warns above R$ 1 of difference', async () => {
+  it('the margin of an estimated account is R$ 5,00 (14/12/2026): 4,00 and 5,00 do not warn, 5,01 does; an exact account keeps 1 cent', async () => {
+    const diffs = [
+      { bank: '504.00', warns: false },
+      { bank: '505.00', warns: false },
+      { bank: '505.01', warns: true },
+      { bank: '494.99', warns: true },
+      { bank: '495.00', warns: false },
+    ];
+    for (const { bank, warns } of diffs) {
+      const db = fakeDb(
+        [{ accountId: 'acc-w', bankBalance: bank, bankBalanceAt: AT, bankBalanceEstimated: true }],
+        [{ id: 'acc-w', name: 'Carteira Exemplo', totalBalance: '500.00' }],
+      );
+      expect((await balanceChecks({ db, householdId: HH }))[0], bank).toMatchObject({ toleranceCents: 500, alert: warns });
+    }
+    const exact = fakeDb(
+      [{ accountId: 'acc-b', bankBalance: '500.04', bankBalanceAt: AT, bankBalanceEstimated: false }],
+      [{ id: 'acc-b', name: 'Banco Exemplo', totalBalance: '500.00' }],
+    );
+    expect((await balanceChecks({ db: exact, householdId: HH }))[0]).toMatchObject({ toleranceCents: 0, alert: true });
+  });
+
+  it('an estimated account warns above R$ 5 of difference', async () => {
     const db = fakeDb(
       [{ accountId: 'acc-w', bankBalance: '512.30', bankBalanceAt: AT, bankBalanceEstimated: true }],
       [{ id: 'acc-w', name: 'Carteira Exemplo', totalBalance: '502.30' }],

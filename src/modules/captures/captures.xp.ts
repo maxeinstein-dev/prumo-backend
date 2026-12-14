@@ -15,6 +15,7 @@ import {
   XP_PACKAGE,
   investmentSourceRef,
   isInvestmentDraftKind,
+  reinvestQuantity,
   saoPauloDay,
   studyCutoff,
   studyExpiry,
@@ -200,6 +201,8 @@ export async function confirmInvestmentCapture(
   scope: { householdId: string; userId: string },
   captureId: string,
   input: ConfirmInvestmentCaptureInput,
+  /** Set by the automatic reinvestment: kept in the reading of the capture (`autoConfirmed`), for audit. */
+  autoMark?: Record<string, unknown>,
 ): Promise<ConfirmInvestmentResult> {
   const { householdId } = scope;
   const capture = await prisma.capturedNotification.findFirst({
@@ -250,7 +253,10 @@ export async function confirmInvestmentCapture(
     const result = await prisma.$transaction(async (tx) => {
       const claimed = await tx.capturedNotification.updateMany({
         where: { id: capture.id, householdId, status: 'PENDING' },
-        data: { status: 'CONFIRMED' },
+        data: {
+          status: 'CONFIRMED',
+          ...(autoMark ? { parsed: { ...((capture.parsed ?? {}) as Prisma.InputJsonObject), autoConfirmed: autoMark as Prisma.InputJsonObject } } : {}),
+        },
       });
       if (claimed.count !== 1) throw new ConflictError('The capture is no longer pending');
       const position =
@@ -280,4 +286,44 @@ export async function confirmInvestmentCapture(
     if (done) return done;
     throw error;
   }
+}
+
+// ------------------------------------------------------------------------------------------------ auto reinvestment
+
+/**
+ * The executed reinvestment of the XP confirms itself (decision of 14/12/2026): it is always the purchase of the same fund
+ * with the money at the broker, so it goes through `confirmInvestmentCapture` (movement BUY of the position; no
+ * lançamento, no expense; the cash at the broker goes down). Only when it is safe:
+ * - exactly one open position of the ticker (a fund the portfolio does not have, or has twice, stays for the screen);
+ * - a quantity: the one the capture brings or, without it, derived from the quote of the day (`reinvestQuantity`);
+ *   without a safe quantity the draft stays pending (a purchase "only by value" is not possible: the position needs it).
+ * Returns 'confirmed', 'already' (nothing created by this call) or 'skipped' (left pending).
+ */
+export async function autoConfirmReinvestment(
+  scope: { householdId: string; userId: string },
+  capture: { id: string; postedAt: Date; parsed: unknown },
+): Promise<'confirmed' | 'already' | 'skipped'> {
+  const f = fieldsOf(capture.parsed) as ParsedFields & { quantity?: unknown };
+  const cents = f.amountCents;
+  if (f.kind !== 'XP_REINVEST_DONE' || typeof f.ticker !== 'string' || typeof cents !== 'number' || !Number.isSafeInteger(cents) || cents <= 0) return 'skipped';
+
+  const positions = (await prisma.investmentPosition.findMany({
+    where: { householdId: scope.householdId, kind: 'STOCK_EXCHANGE', ticker: f.ticker, closedAt: null, study: false },
+    select: { id: true },
+    take: 2,
+  })) as Array<{ id: string }>;
+  if (positions.length !== 1) return 'skipped';
+
+  const date = saoPauloDay(capture.postedAt);
+  const found = (await prisma.assetQuote.findFirst({ where: { ticker: f.ticker, date: { lte: dayDate(date) } }, orderBy: { date: 'desc' } })) as { close: { toNumber(): number } } | null;
+  const quantity = reinvestQuantity({ amountCents: cents, capturedQuantity: f.quantity, price: found ? found.close.toNumber() : null });
+  if (quantity === null) return 'skipped';
+
+  const result = await confirmInvestmentCapture(
+    scope,
+    capture.id,
+    { positionId: positions[0]!.id, date, amount: cents / 100, quantity },
+    { rule: 'reinvest', at: new Date().toISOString(), positionId: positions[0]!.id, quantity, derived: f.quantity === undefined || f.quantity === null },
+  );
+  return result.created ? 'confirmed' : 'already';
 }
