@@ -660,6 +660,26 @@ describe('POST /captures keeps where the phone was (P46)', () => {
     for (const row of store.captures) expect(row.latitude ?? null).toBeNull();
   });
 
+  it('keeps the short address the phone resolved next to the point (ticket 02)', async () => {
+    const token = await newToken();
+    await post(token, { items: [item({ ...purchase, location: { ...location, address: ' Rua Ficticia, Bairro Inventado ' } })] });
+
+    expect(store.captures[0]).toMatchObject({ latitude: -10.123456, locationAddress: 'Rua Ficticia, Bairro Inventado' });
+  });
+
+  it('a bad address never costs the point: too long, blank or not text is dropped and the point is kept (ticket 02)', async () => {
+    const token = await newToken();
+    const bad: unknown[] = ['R'.repeat(121), '   ', 42];
+    // Three purchases told apart by the amount (a suffix would make the text unreadable, dropping the point for another reason)
+    await post(token, { items: bad.map((address, i) => item({ ...purchase, text: purchase.text.replace('37,50', `37,5${i}`), location: { ...location, address } })) });
+
+    expect(store.captures).toHaveLength(3);
+    for (const row of store.captures) {
+      expect(row.latitude).toBe(-10.123456);
+      expect(row.locationAddress ?? null).toBeNull();
+    }
+  });
+
   it('keeps a point that came without accuracy or reading time (the phone may not know them)', async () => {
     const token = await newToken();
     await post(token, { items: [item({ ...purchase, location: { latitude: location.latitude, longitude: location.longitude } })] });

@@ -16,7 +16,7 @@ export async function captureLocationOfTransaction(transactionId: string, househ
       OR: [{ transactionId }, { payments: { some: { transactionId } } }],
     },
     orderBy: { postedAt: 'asc' },
-    select: { latitude: true, longitude: true, locationAccuracyM: true, locatedAt: true },
+    select: { latitude: true, longitude: true, locationAccuracyM: true, locatedAt: true, locationAddress: true },
   });
   return row ? captureLocationOf(row) : null;
 }
