@@ -627,20 +627,30 @@ describe('POST /captures keeps where the phone was (P46)', () => {
     expect(store.captures).toHaveLength(1);
   });
 
-  it('refuses a point off the globe, a negative accuracy, a time without zone and a partial location (400)', async () => {
+  it('a broken location never costs the capture: a point off the globe, a bad accuracy or time are dropped, the notice is kept', async () => {
     const token = await newToken();
     const bad = [
       { ...location, latitude: 90.5 },
       { ...location, longitude: -180.5 },
       { ...location, accuracyMeters: -1 },
       { ...location, locatedAt: '2026-11-09T14:03:25' },
-      { latitude: location.latitude },
+      { longitude: location.longitude },
+      'nowhere',
     ];
-    for (const loc of bad) {
-      const res = await post(token, { items: [item({ ...purchase, location: loc })] });
-      expect(res.statusCode).toBe(400);
-    }
-    expect(store.captures).toHaveLength(0);
+    const res = await post(token, { items: bad.map((loc, i) => item({ ...purchase, text: `${purchase.text} #${i}`, location: loc })) });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.results.map((r: { status: string }) => r.status)).toEqual(bad.map(() => 'created'));
+    for (const row of store.captures) expect(row.latitude ?? null).toBeNull();
+  });
+
+  it('keeps a point that came without accuracy or reading time (the phone may not know them)', async () => {
+    const token = await newToken();
+    await post(token, { items: [item({ ...purchase, location: { latitude: location.latitude, longitude: location.longitude } })] });
+
+    expect(store.captures[0]).toMatchObject({ latitude: -10.123456, longitude: -30.654321 });
+    expect(store.captures[0]!.locationAccuracyM ?? null).toBeNull();
+    expect(store.captures[0]!.locatedAt ?? null).toBeNull();
   });
 
   it('a phone that sends no location gets the same answer as before', async () => {

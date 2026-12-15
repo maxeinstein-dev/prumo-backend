@@ -10,6 +10,7 @@ import { buildCategoryHints, type CategoryHints } from './capture-category.js';
 import { buildSuggestion, parsedKind, suggestedPlace, type SuggestionCardRule, type SuggestionRule } from './capture-suggestion.js';
 import { quickConfirmBody, type QuickConfirmBody, type QuickRefusal } from './capture-quick.js';
 import { PARSED_PACKAGES, PARSER_VERSION, parseCapture, type ParsedCapture } from './parsers/index.js';
+import { captureLocationOf, locationColumns } from './capture-location.js';
 import { isAllowedGmailSender } from './parsers/gmail.js';
 import { DUPLICATE_WINDOW_MS, GMAIL_PACKAGE, duplicatesToDismiss, isAppOutflow, isEmailOutflow } from './capture-duplicates.js';
 import { confirmCaptureSchema, type AccountRuleInput, type CaptureItemInput, type CaptureStatusValue, type CardRuleInput, type ConfirmCaptureInput, type ConfirmTransferInput } from './captures.schema.js';
@@ -122,45 +123,6 @@ export function computeDedupKey(item: { package: string; title?: string | null; 
   return createHash('sha1')
     .update([item.package, postedAtToMinuteIso(item.postedAt), item.title ?? '', item.text].join('|'))
     .digest('hex');
-}
-
-/**
- * P46: the location columns of a capture. Only an outflow keeps where the phone was (a card or debit purchase, a Pix
- * sent): the reading says so (an EXPENSE that is not a notice). An income, a notice and a text no reader understood drop
- * it, so the place is never stored for nothing. The accuracy is kept in whole meters.
- */
-function locationColumns(item: CaptureItemInput, parsed: ParsedCapture | null) {
-  const location = item.location;
-  if (!location || !parsed || parsed.ignore || parsed.type !== 'EXPENSE') return {};
-  return {
-    latitude: location.latitude,
-    longitude: location.longitude,
-    locationAccuracyM: Math.round(location.accuracyMeters),
-    locatedAt: new Date(location.locatedAt),
-  };
-}
-
-/** P46: where the phone was, as the API answers it, or null when the capture has no location. */
-export interface CaptureLocationDto {
-  latitude: number;
-  longitude: number;
-  accuracyMeters: number | null;
-  locatedAt: string | null;
-}
-
-export function captureLocationOf(row: {
-  latitude?: number | null;
-  longitude?: number | null;
-  locationAccuracyM?: number | null;
-  locatedAt?: Date | null;
-}): CaptureLocationDto | null {
-  if (row.latitude == null || row.longitude == null) return null;
-  return {
-    latitude: row.latitude,
-    longitude: row.longitude,
-    accuracyMeters: row.locationAccuracyM ?? null,
-    locatedAt: row.locatedAt ? row.locatedAt.toISOString() : null,
-  };
 }
 
 /**
