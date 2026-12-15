@@ -618,6 +618,22 @@ describe('POST /captures keeps where the phone was (P46)', () => {
     }
   });
 
+  it('a Pix sent keeps its location like a purchase; a Pix received does not (ticket 03)', async () => {
+    const token = await newToken();
+    await post(token, { items: [
+      item({ package: 'com.mercadopago.wallet', title: 'Seu Pix foi enviado', text: 'O Pix de R$ 10.00 foi feito para ZELINDA FICTICIA DA TROVOADA, CPF: ∗∗∗.123.456-∗∗.', location }),
+      item({ package: NU, title: 'Transferência recebida', text: 'Você recebeu uma transferência de R$ 15,00 de Fulano Ficticio.', location }),
+    ] });
+
+    expect(store.captures).toHaveLength(2);
+    const [sent, received] = store.captures;
+    expect(sent).toMatchObject({ latitude: -10.123456, longitude: -30.654321 });
+    // Understood as an income (not dropped for being unreadable): the place goes away because it is not an outflow
+    expect(received).toMatchObject({ parsed: { type: 'INCOME' } });
+    expect(received!.latitude ?? null).toBeNull();
+    expect(received!.longitude ?? null).toBeNull();
+  });
+
   it('the location is not part of the notification identity: with or without it, the same notice is a duplicate', async () => {
     const token = await newToken();
     const first = await post(token, { items: [item(purchase)] });
