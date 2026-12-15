@@ -36,6 +36,7 @@ import * as transactionSplitsService from './transaction-splits.service.js';
 import { assertPayerExpenseUpdate, syncPayerShareInTx } from './payer-expense.js';
 import { convertPayer } from './payer-conversion.js';
 import { settlePayer } from './payer-settle.js';
+import { entryCaptureLocation } from '../captures/capture-location.query.js';
 
 export async function transactionRoutes(app: FastifyInstance) {
   // All routes require authentication
@@ -498,10 +499,12 @@ export async function transactionRoutes(app: FastifyInstance) {
 
       // Verify user has access to the household
       await requireHouseholdMember(request, transaction.householdId);
+      // P46: an entry born from a capture keeps where the phone was (the detail shows it; the list does not)
+      const captureLocation = await entryCaptureLocation(transaction.id, transaction.householdId);
 
       return reply.send({
         success: true,
-        data: transaction,
+        data: { ...transaction, captureLocation },
       });
     }
   );
