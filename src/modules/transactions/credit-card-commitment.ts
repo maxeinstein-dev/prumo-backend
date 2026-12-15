@@ -62,8 +62,34 @@ export interface CommitmentCore {
   totals: CommitmentTotals;
 }
 
+/** P47 #02: an invoice before the current one, with its closed value (the whole statement). */
+export interface PastInvoice {
+  month: string;
+  closingDate: string;
+  dueDate: string | null;
+  state: InvoiceState;
+  total: number;
+  past: true;
+}
+
 export interface CardCommitment extends CommitmentCore {
   installments: InstallmentsLeft;
+  /** Only when asked (`past` > 0): the invoices before the first month, oldest first. */
+  past?: PastInvoice[];
+}
+
+/** Pure: the invoices before the current one that exist (an empty month is no invoice), oldest first. */
+export function buildPastInvoices(invoices: readonly CommitmentInput[]): PastInvoice[] {
+  return invoices
+    .filter((invoice) => invoice.postedCents !== 0)
+    .map((invoice) => ({
+      month: invoice.month,
+      closingDate: invoice.closingDate,
+      dueDate: invoice.dueDate,
+      state: invoice.state,
+      total: fromCents(invoice.postedCents),
+      past: true as const,
+    }));
 }
 
 export interface CommitmentInput {
@@ -417,7 +443,7 @@ export async function getCardDebt(
 export async function getCreditCardCommitment(
   accountId: string,
   householdId: string,
-  options: { months?: number; from?: string; today?: Date; personId?: string } = {},
+  options: { months?: number; from?: string; today?: Date; personId?: string; past?: number } = {},
 ): Promise<CardCommitment> {
   if (options.personId) await requirePerson(householdId, options.personId);
   const count = Math.min(12, Math.max(1, options.months ?? 6));
@@ -431,5 +457,9 @@ export async function getCreditCardCommitment(
   for (const month of keys) invoices.push(await invoiceOf(month));
   const installments = buildInstallmentsLeft(await unpaidInstallmentInvoices(accountId, householdId, dayString(today).slice(0, 7), invoiceOf));
   const core = buildCommitment(accountId, invoices, await expectedIncomeByMonth(householdId, keys, { personId: options.personId }));
-  return { ...core, installments };
+  const pastCount = Math.min(6, Math.max(0, options.past ?? 0));
+  if (pastCount === 0) return { ...core, installments };
+  const earlier: CommitmentInput[] = [];
+  for (let i = pastCount; i >= 1; i--) earlier.push(await invoiceOf(addMonthKey(from, -i)));
+  return { ...core, installments, past: buildPastInvoices(earlier) };
 }

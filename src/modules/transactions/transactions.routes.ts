@@ -839,6 +839,7 @@ export async function transactionRoutes(app: FastifyInstance) {
             personId: { type: 'string', format: 'uuid' },
             months: { type: 'integer', minimum: 1, maximum: 12 },
             from: { type: 'string', pattern: '^\\d{4}-(0[1-9]|1[0-2])$' },
+            past: { type: 'integer', minimum: 0, maximum: 6 },
           },
         },
         response: {
@@ -858,7 +859,7 @@ export async function transactionRoutes(app: FastifyInstance) {
       const householdId = query.householdId || (await ensurePersonalHousehold(request));
       await requireHouseholdMember(request, householdId);
 
-      const data = await getCreditCardCommitment(accountId, householdId, { months: query.months, from: query.from, personId: query.personId });
+      const data = await getCreditCardCommitment(accountId, householdId, { months: query.months, from: query.from, personId: query.personId, past: query.past });
       return reply.send({ success: true, data });
     }
   );
