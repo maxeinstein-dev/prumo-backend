@@ -581,6 +581,77 @@ describe('POST /captures reads the notification', () => {
   });
 });
 
+describe('POST /captures keeps where the phone was (P46)', () => {
+  const NU = 'com.nu.production';
+  const purchase = { package: NU, title: 'Compra no crédito aprovada', text: 'Compra de R$ 37,50 APROVADA em PADARIA ZETA para o cartão com final 1234.' };
+  const income = { package: 'com.mercadopago.wallet', title: 'Seu dinheiro já está disponível', text: 'Você depositou R$ 10,00 via Pix e o valor já está rendendo na sua conta.' };
+  // A fictitious point (the middle of the Atlantic): never a real place.
+  const location = { latitude: -10.123456, longitude: -30.654321, accuracyMeters: 12.4, locatedAt: '2026-11-09T14:03:25.000Z' };
+
+  it('stores the location of an outflow next to the capture', async () => {
+    const token = await newToken();
+    const res = await post(token, { items: [item({ ...purchase, location })] });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.results[0].status).toBe('created');
+    expect(store.captures[0]).toMatchObject({
+      latitude: -10.123456,
+      longitude: -30.654321,
+      locationAccuracyM: 12,
+      locatedAt: new Date('2026-11-09T14:03:25.000Z'),
+    });
+  });
+
+  it('drops the location of an income and of a text no reader understood', async () => {
+    const token = await newToken();
+    await post(token, { items: [
+      item({ ...income, location }),
+      item({ package: NU, title: 'Novidade', text: 'Texto que nenhum leitor entende.', location }),
+    ] });
+
+    expect(store.captures).toHaveLength(2);
+    for (const row of store.captures) {
+      expect(row.latitude ?? null).toBeNull();
+      expect(row.longitude ?? null).toBeNull();
+      expect(row.locationAccuracyM ?? null).toBeNull();
+      expect(row.locatedAt ?? null).toBeNull();
+    }
+  });
+
+  it('the location is not part of the notification identity: with or without it, the same notice is a duplicate', async () => {
+    const token = await newToken();
+    const first = await post(token, { items: [item(purchase)] });
+    const again = await post(token, { items: [item({ ...purchase, location })] });
+
+    expect(again.json().data.results[0]).toEqual({ dedupKey: first.json().data.results[0].dedupKey, status: 'duplicate' });
+    expect(store.captures).toHaveLength(1);
+  });
+
+  it('refuses a point off the globe, a negative accuracy, a time without zone and a partial location (400)', async () => {
+    const token = await newToken();
+    const bad = [
+      { ...location, latitude: 90.5 },
+      { ...location, longitude: -180.5 },
+      { ...location, accuracyMeters: -1 },
+      { ...location, locatedAt: '2026-11-09T14:03:25' },
+      { latitude: location.latitude },
+    ];
+    for (const loc of bad) {
+      const res = await post(token, { items: [item({ ...purchase, location: loc })] });
+      expect(res.statusCode).toBe(400);
+    }
+    expect(store.captures).toHaveLength(0);
+  });
+
+  it('a phone that sends no location gets the same answer as before', async () => {
+    const token = await newToken();
+    const res = await post(token, { items: [item(purchase)] });
+
+    expect(res.statusCode).toBe(200);
+    expect(store.captures[0]!.latitude ?? null).toBeNull();
+  });
+});
+
 describe('POST /captures rate limit', () => {
   it('is 120 per minute per token (hash), falling back to the IP', async () => {
     const limited = Fastify();

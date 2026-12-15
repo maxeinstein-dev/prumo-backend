@@ -125,6 +125,45 @@ export function computeDedupKey(item: { package: string; title?: string | null; 
 }
 
 /**
+ * P46: the location columns of a capture. Only an outflow keeps where the phone was (a card or debit purchase, a Pix
+ * sent): the reading says so (an EXPENSE that is not a notice). An income, a notice and a text no reader understood drop
+ * it, so the place is never stored for nothing. The accuracy is kept in whole meters.
+ */
+function locationColumns(item: CaptureItemInput, parsed: ParsedCapture | null) {
+  const location = item.location;
+  if (!location || !parsed || parsed.ignore || parsed.type !== 'EXPENSE') return {};
+  return {
+    latitude: location.latitude,
+    longitude: location.longitude,
+    locationAccuracyM: Math.round(location.accuracyMeters),
+    locatedAt: new Date(location.locatedAt),
+  };
+}
+
+/** P46: where the phone was, as the API answers it, or null when the capture has no location. */
+export interface CaptureLocationDto {
+  latitude: number;
+  longitude: number;
+  accuracyMeters: number | null;
+  locatedAt: string | null;
+}
+
+export function captureLocationOf(row: {
+  latitude?: number | null;
+  longitude?: number | null;
+  locationAccuracyM?: number | null;
+  locatedAt?: Date | null;
+}): CaptureLocationDto | null {
+  if (row.latitude == null || row.longitude == null) return null;
+  return {
+    latitude: row.latitude,
+    longitude: row.longitude,
+    accuracyMeters: row.locationAccuracyM ?? null,
+    locatedAt: row.locatedAt ? row.locatedAt.toISOString() : null,
+  };
+}
+
+/**
  * Stores the raw captures of one device request, idempotently, and reports each item in input order.
  * One INSERT ... ON CONFLICT DO NOTHING RETURNING: the unique (household_id, dedup_key) decides, so two concurrent
  * requests with the same item create one row, and only the winner sees it as `created`.
@@ -169,6 +208,7 @@ export async function ingestCaptures(
         status: statusOfReading(parsed),
         parserVersion: PARSER_VERSION,
         ...(parsed ? { parsed: parsed as unknown as Prisma.InputJsonObject } : {}),
+        ...locationColumns(item, parsed),
       };
     }),
     skipDuplicates: true,
@@ -228,6 +268,10 @@ const CAPTURE_SELECT = {
   status: true,
   parsed: true,
   transactionId: true,
+  latitude: true,
+  longitude: true,
+  locationAccuracyM: true,
+  locatedAt: true,
 } as const;
 
 type CaptureRow = Prisma.CapturedNotificationGetPayload<{ select: typeof CAPTURE_SELECT }>;
@@ -251,7 +295,7 @@ function toCaptureDto(
 ) {
   // Explicit fields: the rows of the transition routes also carry the dedupKey, which is not part of the API.
   const { id, package: pkg, title, text, postedAt, status, parsed, transactionId } = row;
-  return { id, package: pkg, title, text, postedAt, status, parsed, transactionId, suggestion: { ...buildSuggestion(row, rules, cardRules, hints), ...(investment ? { investment } : {}) }, transferPair, mayPayBills };
+  return { id, package: pkg, title, text, postedAt, status, parsed, transactionId, location: captureLocationOf(row), suggestion: { ...buildSuggestion(row, rules, cardRules, hints), ...(investment ? { investment } : {}) }, transferPair, mayPayBills };
 }
 
 /**

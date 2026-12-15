@@ -20,6 +20,16 @@ export const captureItemSchema = z.object({
   text: z.string().min(1, 'text is required').max(2000).refine(noNul, NUL_MESSAGE),
   // ISO 8601 with a zone ("2026-11-09T14:03:21.000Z" or "...-03:00"): a local time without zone is ambiguous.
   postedAt: z.string().datetime({ offset: true }),
+  // P46: where the phone was when the notice arrived. Optional as a whole (an older app, no permission, no fix in time),
+  // but complete when present. Kept only for an outflow (see ingestCaptures).
+  location: z
+    .object({
+      latitude: z.number().min(-90).max(90),
+      longitude: z.number().min(-180).max(180),
+      accuracyMeters: z.number().min(0).max(1_000_000),
+      locatedAt: z.string().datetime({ offset: true }),
+    })
+    .nullish(),
 });
 
 export const createCapturesSchema = z.object({
