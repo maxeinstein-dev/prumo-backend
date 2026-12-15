@@ -628,6 +628,8 @@ describe('POST /captures keeps where the phone was (P46)', () => {
     expect(store.captures).toHaveLength(2);
     const [sent, received] = store.captures;
     expect(sent).toMatchObject({ latitude: -10.123456, longitude: -30.654321 });
+    // Understood as an income (not dropped for being unreadable): the place goes away because it is not an outflow
+    expect(received).toMatchObject({ parsed: { type: 'INCOME' } });
     expect(received!.latitude ?? null).toBeNull();
     expect(received!.longitude ?? null).toBeNull();
   });
