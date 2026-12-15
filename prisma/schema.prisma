@@ -1000,7 +1000,7 @@ model CapturedNotification {
   longitude         Float?
   locationAccuracyM Int?      @map("location_accuracy_m")
   locatedAt         DateTime? @map("located_at") @db.Timestamptz(3)
-  locationAddress   String?       @map("location_address")
+  locationAddress   String?   @map("location_address")
   createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
