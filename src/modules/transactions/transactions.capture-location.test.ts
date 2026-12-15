@@ -6,12 +6,16 @@ type Row = Record<string, unknown>;
 const HOUSEHOLD = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const OTHER_HOUSEHOLD = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
 const ENTRY = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const FIRST_PAID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
 
 // The rows the GET reads: the entry and the captures that may have become it. Invented points only.
 const store = vi.hoisted(() => ({ captures: [] as Row[] }));
 
 const matches = (row: Row, where: Row): boolean =>
   Object.entries(where).every(([key, cond]) => {
+    if (key === 'OR') return (cond as Row[]).some((alt) => matches(row, alt));
+    // A capture confirmed as the payment of several entries: `payments` holds the ids of the entries it paid
+    if (key === 'payments') return ((row.payments as string[] | undefined) ?? []).includes((cond as { some: { transactionId: string } }).some.transactionId);
     if (cond && typeof cond === 'object' && 'not' in cond) return (row[key] ?? null) !== (cond as { not: unknown }).not;
     return (row[key] ?? null) === cond;
   });
@@ -107,5 +111,11 @@ describe('GET /transactions/:id answers where the phone was for an entry born fr
     store.captures.push(capture({}), capture({ latitude: -10.25, longitude: -30.75 }));
     const data = await read();
     expect(data.captureLocation).toEqual({ latitude: -10.25, longitude: -30.75, accuracyMeters: null, locatedAt: null });
+  });
+
+  it('every entry a capture paid carries its location, not only the first one it points at', async () => {
+    store.captures.push(capture({ transactionId: FIRST_PAID, payments: [FIRST_PAID, ENTRY], latitude: -10.375, longitude: -30.125 }));
+    const data = await read();
+    expect(data.captureLocation).toEqual({ latitude: -10.375, longitude: -30.125, accuracyMeters: null, locatedAt: null });
   });
 });
