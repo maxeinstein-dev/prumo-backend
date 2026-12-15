@@ -10,6 +10,7 @@ import { buildCategoryHints, type CategoryHints } from './capture-category.js';
 import { buildSuggestion, parsedKind, suggestedPlace, type SuggestionCardRule, type SuggestionRule } from './capture-suggestion.js';
 import { quickConfirmBody, type QuickConfirmBody, type QuickRefusal } from './capture-quick.js';
 import { PARSED_PACKAGES, PARSER_VERSION, parseCapture, type ParsedCapture } from './parsers/index.js';
+import { captureLocationOf, locationColumns } from './capture-location.js';
 import { isAllowedGmailSender } from './parsers/gmail.js';
 import { DUPLICATE_WINDOW_MS, GMAIL_PACKAGE, duplicatesToDismiss, isAppOutflow, isEmailOutflow } from './capture-duplicates.js';
 import { confirmCaptureSchema, type AccountRuleInput, type CaptureItemInput, type CaptureStatusValue, type CardRuleInput, type ConfirmCaptureInput, type ConfirmTransferInput } from './captures.schema.js';
@@ -169,6 +170,7 @@ export async function ingestCaptures(
         status: statusOfReading(parsed),
         parserVersion: PARSER_VERSION,
         ...(parsed ? { parsed: parsed as unknown as Prisma.InputJsonObject } : {}),
+        ...locationColumns(item, parsed),
       };
     }),
     skipDuplicates: true,
@@ -228,6 +230,10 @@ const CAPTURE_SELECT = {
   status: true,
   parsed: true,
   transactionId: true,
+  latitude: true,
+  longitude: true,
+  locationAccuracyM: true,
+  locatedAt: true,
 } as const;
 
 type CaptureRow = Prisma.CapturedNotificationGetPayload<{ select: typeof CAPTURE_SELECT }>;
@@ -251,7 +257,7 @@ function toCaptureDto(
 ) {
   // Explicit fields: the rows of the transition routes also carry the dedupKey, which is not part of the API.
   const { id, package: pkg, title, text, postedAt, status, parsed, transactionId } = row;
-  return { id, package: pkg, title, text, postedAt, status, parsed, transactionId, suggestion: { ...buildSuggestion(row, rules, cardRules, hints), ...(investment ? { investment } : {}) }, transferPair, mayPayBills };
+  return { id, package: pkg, title, text, postedAt, status, parsed, transactionId, location: captureLocationOf(row), suggestion: { ...buildSuggestion(row, rules, cardRules, hints), ...(investment ? { investment } : {}) }, transferPair, mayPayBills };
 }
 
 /**

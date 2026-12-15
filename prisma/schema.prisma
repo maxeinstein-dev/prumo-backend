@@ -995,6 +995,11 @@ model CapturedNotification {
   parsed        Json?
   parserVersion Int?          @map("parser_version")
   transactionId String?       @map("transaction_id") @db.Uuid
+  // P46: where the phone was when the notice of an outflow arrived; null for everything else
+  latitude          Float?
+  longitude         Float?
+  locationAccuracyM Int?      @map("location_accuracy_m")
+  locatedAt         DateTime? @map("located_at") @db.Timestamptz(3)
   createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 

@@ -351,7 +351,7 @@ describe('GET /captures', () => {
     const body = res.json();
     expect(body.data.map((c: { id: string }) => c.id)).toEqual([capId(3), capId(2), capId(1)]);
     expect(body.pagination).toEqual({ nextCursor: null, hasMore: false });
-    expect(Object.keys(body.data[0]).sort()).toEqual(['id', 'mayPayBills', 'package', 'parsed', 'postedAt', 'status', 'suggestion', 'text', 'title', 'transactionId', 'transferPair']);
+    expect(Object.keys(body.data[0]).sort()).toEqual(['id', 'location', 'mayPayBills', 'package', 'parsed', 'postedAt', 'status', 'suggestion', 'text', 'title', 'transactionId', 'transferPair']);
     expect(res.body).not.toContain('dedupKey');
     expect(res.body).not.toContain(OTHER_HOUSEHOLD_ID);
   });
@@ -408,6 +408,17 @@ describe('GET /captures', () => {
     const { data } = (await get('/captures')).json();
     const flag = Object.fromEntries(data.map((c: { id: string; mayPayBills: boolean }) => [c.id, c.mayPayBills]));
     expect(flag).toEqual({ [capId(1)]: true, [capId(2)]: true, [capId(3)]: false });
+  });
+
+  it('answers where the phone was when the capture has a location, and null when it has none (P46)', async () => {
+    addCapture(1, { latitude: -10.123456, longitude: -30.654321, locationAccuracyM: 12, locatedAt: new Date('2026-11-09T12:01:04.000Z') });
+    addCapture(2);
+
+    const res = await get('/captures');
+
+    const byId = Object.fromEntries(res.json().data.map((c: { id: string; location: unknown }) => [c.id, c.location]));
+    expect(byId[capId(1)]).toEqual({ latitude: -10.123456, longitude: -30.654321, accuracyMeters: 12, locatedAt: '2026-11-09T12:01:04.000Z' });
+    expect(byId[capId(2)]).toBeNull();
   });
 
   it('puts the posted instant in the suggestion and leaves the other fields null while there is no parser', async () => {
