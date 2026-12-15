@@ -178,10 +178,23 @@ so the schema and endpoints stay in sync.
 
 ### Test count
 
-Measured on the CI of `main` on 08/12/2026 (run 48087733601, commit `ed517ed`): **5,013 tests passed** in the step
-"Rodar testes" (`npx vitest run`, the `Tests` line of the summary). The next step, "Rodar testes com banco no fuso de Sao
-Paulo", runs the 87 database tests again in another time zone; they are the same tests and are not added to the count.
-With the app ([prumo-frontend](https://github.com/maxeinstein-dev/prumo-frontend), 2,319), Prumo has 7,332 automated tests.
+Measured locally on `main` on 15/12/2026 (commit `2d56c17`): **5,936 tests passed** in 387 files with
+`TEST_DATABASE_ADMIN_URL` pointing at a throwaway PostgreSQL 18, as in the CI step "Rodar testes" (`npx vitest run`, the
+`Tests` line of the summary). That includes the 466 database tests of the 49 `*.db.test.ts` files. The CI step "Rodar
+testes com banco no fuso de Sao Paulo" runs those again in another time zone; they are the same tests and are not added
+to the count. There is no coverage measurement.
+
+Across the repositories, Prumo has **9,327 automated tests** (the portfolio says "9,300+"):
+
+| Suite | Repository | Command | Tests |
+|-------|------------|---------|-------|
+| API | this one | `npx vitest run` | 5,936 |
+| Web app logic | [prumo-frontend](https://github.com/maxeinstein-dev/prumo-frontend) | `npm test` | 2,566 |
+| Dialog simulation | prumo-frontend | `npm run test:sim` | 703 |
+| Android app (Kotlin) | prumo-frontend, `android/` | `./gradlew testDebugUnitTest` | 89 |
+| Ops scripts | [prumo-ops](https://github.com/maxeinstein-dev/prumo-ops) | `bash tests/*.test.sh` | 33 |
+
+The prumo-frontend README says how each of its suites is measured. Update the portfolio if the total drops below 9,300.
 
 ### Tests against a real PostgreSQL (opt-in)
 
