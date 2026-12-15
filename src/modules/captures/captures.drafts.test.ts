@@ -411,14 +411,17 @@ describe('GET /captures', () => {
   });
 
   it('answers where the phone was when the capture has a location, and null when it has none (P46)', async () => {
-    addCapture(1, { latitude: -10.123456, longitude: -30.654321, locationAccuracyM: 12, locatedAt: new Date('2026-11-09T12:01:04.000Z') });
+    addCapture(1, { latitude: -10.123456, longitude: -30.654321, locationAccuracyM: 12, locatedAt: new Date('2026-11-09T12:01:04.000Z'), locationAddress: 'Rua Ficticia, Bairro Inventado' });
     addCapture(2);
+    addCapture(3, { latitude: -10.25, longitude: -30.75 });
 
     const res = await get('/captures');
 
     const byId = Object.fromEntries(res.json().data.map((c: { id: string; location: unknown }) => [c.id, c.location]));
-    expect(byId[capId(1)]).toEqual({ latitude: -10.123456, longitude: -30.654321, accuracyMeters: 12, locatedAt: '2026-11-09T12:01:04.000Z' });
+    expect(byId[capId(1)]).toEqual({ latitude: -10.123456, longitude: -30.654321, accuracyMeters: 12, locatedAt: '2026-11-09T12:01:04.000Z', address: 'Rua Ficticia, Bairro Inventado' });
     expect(byId[capId(2)]).toBeNull();
+    // ticket 02: a point without an address (no address service, an older phone) answers address null
+    expect(byId[capId(3)]).toEqual({ latitude: -10.25, longitude: -30.75, accuracyMeters: null, locatedAt: null, address: null });
   });
 
   it('puts the posted instant in the suggestion and leaves the other fields null while there is no parser', async () => {

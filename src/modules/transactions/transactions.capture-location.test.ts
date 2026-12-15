@@ -58,6 +58,7 @@ const capture = (extra: Row): Row => ({
   longitude: null,
   locationAccuracyM: null,
   locatedAt: null,
+  locationAddress: null,
   ...extra,
 });
 
@@ -85,9 +86,9 @@ const read = async () => {
 
 describe('GET /transactions/:id answers where the phone was for an entry born from a capture (P46)', () => {
   it('an entry confirmed from a capture with a location carries that location', async () => {
-    store.captures.push(capture({ latitude: -10.123456, longitude: -30.654321, locationAccuracyM: 12, locatedAt: new Date('2026-11-09T12:01:04.000Z') }));
+    store.captures.push(capture({ latitude: -10.123456, longitude: -30.654321, locationAccuracyM: 12, locatedAt: new Date('2026-11-09T12:01:04.000Z'), locationAddress: 'Rua Ficticia, Bairro Inventado' }));
     const data = await read();
-    expect(data.captureLocation).toEqual({ latitude: -10.123456, longitude: -30.654321, accuracyMeters: 12, locatedAt: '2026-11-09T12:01:04.000Z' });
+    expect(data.captureLocation).toEqual({ latitude: -10.123456, longitude: -30.654321, accuracyMeters: 12, locatedAt: '2026-11-09T12:01:04.000Z', address: 'Rua Ficticia, Bairro Inventado' });
   });
 
   it('an entry with no capture behind it carries no location', async () => {
@@ -110,12 +111,12 @@ describe('GET /transactions/:id answers where the phone was for an entry born fr
   it('a capture without a location does not hide the one that has it', async () => {
     store.captures.push(capture({}), capture({ latitude: -10.25, longitude: -30.75 }));
     const data = await read();
-    expect(data.captureLocation).toEqual({ latitude: -10.25, longitude: -30.75, accuracyMeters: null, locatedAt: null });
+    expect(data.captureLocation).toEqual({ latitude: -10.25, longitude: -30.75, accuracyMeters: null, locatedAt: null, address: null });
   });
 
   it('every entry a capture paid carries its location, not only the first one it points at', async () => {
     store.captures.push(capture({ transactionId: FIRST_PAID, payments: [FIRST_PAID, ENTRY], latitude: -10.375, longitude: -30.125 }));
     const data = await read();
-    expect(data.captureLocation).toEqual({ latitude: -10.375, longitude: -30.125, accuracyMeters: null, locatedAt: null });
+    expect(data.captureLocation).toEqual({ latitude: -10.375, longitude: -30.125, accuracyMeters: null, locatedAt: null, address: null });
   });
 });

@@ -29,6 +29,8 @@ export const captureItemSchema = z.object({
       longitude: z.number().min(-180).max(180),
       accuracyMeters: z.number().min(0).max(1_000_000).optional(),
       locatedAt: z.string().datetime({ offset: true }).optional(),
+      // P46 #02: street and neighborhood resolved on the phone; a bad one is dropped alone, the point stays
+      address: z.string().trim().min(1).max(120).optional().catch(undefined),
     })
     .nullish()
     .catch(null),

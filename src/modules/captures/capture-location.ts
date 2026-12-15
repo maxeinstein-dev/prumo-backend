@@ -12,6 +12,7 @@ export interface CaptureLocationColumns {
   longitude?: number;
   locationAccuracyM?: number | null;
   locatedAt?: Date | null;
+  locationAddress?: string | null;
 }
 
 /**
@@ -28,6 +29,7 @@ export function locationColumns(item: Pick<CaptureItemInput, 'location'>, parsed
     longitude: location.longitude,
     locationAccuracyM: location.accuracyMeters === undefined ? null : Math.round(location.accuracyMeters),
     locatedAt: location.locatedAt === undefined ? null : new Date(location.locatedAt),
+    locationAddress: location.address ?? null,
   };
 }
 
@@ -37,6 +39,8 @@ export interface CaptureLocationDto {
   longitude: number;
   accuracyMeters: number | null;
   locatedAt: string | null;
+  /** Street and neighborhood resolved on the phone (P46 #02); null when it had none. */
+  address: string | null;
 }
 
 export function captureLocationOf(row: {
@@ -44,6 +48,7 @@ export function captureLocationOf(row: {
   longitude: number | null;
   locationAccuracyM: number | null;
   locatedAt: Date | null;
+  locationAddress: string | null;
 }): CaptureLocationDto | null {
   if (row.latitude == null || row.longitude == null) return null;
   return {
@@ -51,5 +56,6 @@ export function captureLocationOf(row: {
     longitude: row.longitude,
     accuracyMeters: row.locationAccuracyM ?? null,
     locatedAt: row.locatedAt ? row.locatedAt.toISOString() : null,
+    address: row.locationAddress ?? null,
   };
 }

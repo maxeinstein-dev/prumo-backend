@@ -234,6 +234,7 @@ const CAPTURE_SELECT = {
   longitude: true,
   locationAccuracyM: true,
   locatedAt: true,
+  locationAddress: true,
 } as const;
 
 type CaptureRow = Prisma.CapturedNotificationGetPayload<{ select: typeof CAPTURE_SELECT }>;
