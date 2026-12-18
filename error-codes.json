@@ -410,7 +410,32 @@
     "params": []
   },
   {
+    "code": "INVOICE_NOT_A_PAYMENT",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "INVOICE_PAYMENT_BY_PAY_ROUTE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "INVOICE_PAYMENT_DATE_FUTURE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "INVOICE_PAYMENT_KEEPS_TYPE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "INVOICE_PAYMENT_ZERO",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "INVOICE_PAY_FROM_CARD",
     "status": 400,
     "params": []
   },
@@ -651,6 +676,30 @@
     "params": []
   },
   {
+    "code": "PURCHASE_SIM_AMOUNT_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PURCHASE_SIM_FIRST_MONTH_PAST",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PURCHASE_SIM_FIRST_MONTH_TOO_FAR",
+    "status": 400,
+    "params": [
+      "max"
+    ]
+  },
+  {
+    "code": "PURCHASE_SIM_INSTALLMENTS_OUT_OF_RANGE",
+    "status": 400,
+    "params": [
+      "max"
+    ]
+  },
+  {
     "code": "RATE_LIMIT_EXCEEDED",
     "status": 429,
     "params": []
@@ -688,6 +737,11 @@
   {
     "code": "REGISTRATION_DISABLED",
     "status": 403,
+    "params": []
+  },
+  {
+    "code": "REQUEST_INCOMPLETE",
+    "status": 400,
     "params": []
   },
   {
