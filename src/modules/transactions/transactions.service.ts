@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { lockAccountsInOrder } from '../../shared/db/lock-accounts.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { NotFoundError, BadRequestError, ForbiddenError, ConflictError } from '../../shared/errors/index.js';
+import { NotFoundError, CodedError } from '../../shared/errors/index.js';
 import {
   createPaginatedResponse,
   buildPaginationArgs,
@@ -54,7 +54,7 @@ import { NOT_BALANCE_ADJUSTMENT_WHERE } from './balance-adjustment.js';
 /** A refund is an income row that cancels an expense: no other type carries the marker. */
 export function assertValidRefund(isRefund: boolean, type: string): void {
   if (isRefund && type !== TransactionType.INCOME) {
-    throw new BadRequestError('Estorno só vale para receita. Lance como receita ou desmarque "É estorno".');
+    throw new CodedError('TRANSACTION_REFUND_ONLY_INCOME', 'Estorno só vale para receita. Lance como receita ou desmarque "É estorno".');
   }
 }
 
@@ -65,10 +65,10 @@ export function assertValidRefund(isRefund: boolean, type: string): void {
 export function assertValidCompetence(competenceMonth: string | null, type: string, date: Date): void {
   if (competenceMonth === null) return;
   if (type !== TransactionType.INCOME && type !== TransactionType.EXPENSE) {
-    throw new BadRequestError('competenceMonth only applies to INCOME and EXPENSE transactions');
+    throw new CodedError('TRANSACTION_COMPETENCE_TYPE', 'competenceMonth only applies to INCOME and EXPENSE transactions');
   }
   if (!competenceWithinRange(competenceMonth, date)) {
-    throw new BadRequestError('competenceMonth must be within 24 months of the transaction date');
+    throw new CodedError('TRANSACTION_COMPETENCE_OUT_OF_RANGE', 'competenceMonth must be within 24 months of the transaction date', { months: 24 });
   }
 }
 
@@ -172,7 +172,7 @@ export async function resolveAccountForTransaction(householdId: string, accountI
                 m => m.household.id === account!.householdId
               );
               if (!accountOwnerMembership) {
-                throw new ForbiddenError('You do not have permission to use this account');
+                throw new CodedError('ACCOUNT_USE_NOT_ALLOWED', 'You do not have permission to use this account');
               }
 
               // Double-check that the owner has allowPersonalAccountAccess enabled
@@ -180,7 +180,7 @@ export async function resolveAccountForTransaction(householdId: string, accountI
                 m => m.userId === accountOwnerMembership.userId && m.allowPersonalAccountAccess
               );
               if (!ownerMembershipInSharedHousehold) {
-                throw new ForbiddenError('The account owner has not allowed others to use their personal accounts');
+                throw new CodedError('ACCOUNT_OWNER_NOT_SHARING', 'The account owner has not allowed others to use their personal accounts');
               }
             }
           }
@@ -213,7 +213,7 @@ export async function createTransaction(
 ) {
   // householdId must be provided (resolved in routes via ensurePersonalHousehold)
   if (!input.householdId) {
-    throw new BadRequestError('householdId is required');
+    throw new CodedError('HOUSEHOLD_REQUIRED', 'householdId is required');
   }
   const householdId = input.householdId;
 
@@ -229,7 +229,7 @@ export async function createTransaction(
   } else if (isCustomCategoryName(categoryName!)) {
     const customId = toCustomCategoryId(categoryName!)!;
     const cat = await prisma.category.findFirst({ where: { id: customId, householdId } });
-    if (!cat) throw new BadRequestError('Custom category not found or does not belong to this household');
+    if (!cat) throw new CodedError('CATEGORY_UNAVAILABLE', 'Custom category not found or does not belong to this household');
     transactionType = cat.type as TransactionType.INCOME | TransactionType.EXPENSE;
   } else {
     const isInc = getCategoriesByType(CategoryType.INCOME).includes(categoryName as any);
@@ -239,7 +239,7 @@ export async function createTransaction(
 
   // A payment of a card invoice is created by the pay route only: a row with the mark made here would move no money on the card
   if (isInvoicePayment({ attachmentUrl: input.attachmentUrl })) {
-    throw new BadRequestError(PAYMENT_ONLY_BY_PAY_ROUTE);
+    throw new CodedError('INVOICE_PAYMENT_BY_PAY_ROUTE', PAYMENT_ONLY_BY_PAY_ROUTE);
   }
 
   // Create transaction and update balance in a single transaction
@@ -329,12 +329,12 @@ export async function createTransaction(
       for (const split of input.splits) {
         const member = memberMap.get(split.userId);
         if (!member) {
-          throw new BadRequestError(`User ${split.userId} is not a member of this household`);
+          throw new CodedError('SPLIT_USER_NOT_MEMBER', `User ${split.userId} is not a member of this household`, { userId: split.userId });
         }
         
         // Only EDITOR and OWNER can be part of splits
         if (member.role !== 'EDITOR' && member.role !== 'OWNER') {
-          throw new BadRequestError(`User ${split.userId} must be an EDITOR or OWNER to participate in splits`);
+          throw new CodedError('SPLIT_USER_ROLE', `User ${split.userId} must be an EDITOR or OWNER to participate in splits`, { userId: split.userId });
         }
         
         // Get user's personal household to check for shared accounts
@@ -347,7 +347,7 @@ export async function createTransaction(
         
         const personalHousehold = userMemberships[0]?.household;
         if (!personalHousehold) {
-          throw new BadRequestError(`User ${split.userId} does not have a personal household`);
+          throw new CodedError('SPLIT_USER_NO_HOUSEHOLD', `User ${split.userId} does not have a personal household`, { userId: split.userId });
         }
         
         // Check if member has shared accounts available
@@ -379,7 +379,7 @@ export async function createTransaction(
         }
         
         if (availableAccounts.length === 0) {
-          throw new BadRequestError(`User ${split.userId} must have at least one shared account or credit card to participate in splits. Please share an account in your account settings.`);
+          throw new CodedError('SPLIT_USER_NO_SHARED_ACCOUNT', `User ${split.userId} must have at least one shared account or credit card to participate in splits. Please share an account in your account settings.`, { userId: split.userId });
         }
         
         await tx.transactionSplit.create({
@@ -685,12 +685,12 @@ export async function createInstallmentRowsInTx(
  * @returns the plan id and the rows created, in order
  */
 export async function createInstallmentPurchase(input: CreateInstallmentPurchaseInput) {
-  if (!input.householdId) throw new BadRequestError('householdId is required');
+  if (!input.householdId) throw new CodedError('HOUSEHOLD_REQUIRED', 'householdId is required');
   const householdId = input.householdId;
   const { accountId, categoryName, installments } = input;
 
   const amounts = installmentAmountsCents(Math.round(input.amount * 100), installments);
-  if (amounts.some((cents) => cents < 1)) throw new BadRequestError('The amount is too small to be divided in that many installments');
+  if (amounts.some((cents) => cents < 1)) throw new CodedError('INSTALLMENT_AMOUNT_TOO_SMALL', 'The amount is too small to be divided in that many installments');
   const installmentId = `inst:${randomUUID()}`;
 
   return prisma.$transaction(
@@ -698,7 +698,7 @@ export async function createInstallmentPurchase(input: CreateInstallmentPurchase
       const account = await tx.account.findFirst({ where: { id: accountId, householdId, isActive: true }, select: { id: true, type: true, closingDay: true, dueDay: true } });
       if (!account) throw new NotFoundError('Account');
       // Decision 3 of P31: installments are for the credit card only (a bank account repeats, it does not split).
-      if (account.type !== AccountType.CREDIT) throw new BadRequestError('Installments are only for a credit card account');
+      if (account.type !== AccountType.CREDIT) throw new CodedError('INSTALLMENT_ONLY_CARD', 'Installments are only for a credit card account');
       await lockAccountsInOrder(tx, [account.id]);
       // The dates follow the invoice windows of THIS card (a closing day of 29 to 31 closes February on the 28th).
       const dates = installmentDates(input.date, installments, effectiveClosingDay(account));
@@ -1032,7 +1032,7 @@ export async function updateTransaction(
     } catch (error) {
       if (!(error instanceof StaleRowError) && !isDeadlock(error)) throw error;
       if (attempt >= MAX_UPDATE_ATTEMPTS) {
-        throw new ConflictError('A transação está sendo alterada por outra pessoa; tente de novo.');
+        throw new CodedError('TRANSACTION_BUSY', 'A transação está sendo alterada por outra pessoa; tente de novo.');
       }
     }
   }
@@ -1062,7 +1062,7 @@ async function updateTransactionOnce(
   }
   // Nor can a plain row become a payment here: that would move no money on the card
   if (input.attachmentUrl && isInvoicePayment({ attachmentUrl: input.attachmentUrl }) && input.attachmentUrl !== existingTransaction.attachmentUrl) {
-    throw new BadRequestError(PAYMENT_ONLY_BY_PAY_ROUTE);
+    throw new CodedError('INVOICE_PAYMENT_BY_PAY_ROUTE', PAYMENT_ONLY_BY_PAY_ROUTE);
   }
 
   // Validate new account if provided (and different from current)
@@ -1085,7 +1085,7 @@ async function updateTransactionOnce(
     const isNewInternal = input.type === TransactionType.TRANSFER || input.type === TransactionType.ALLOCATION;
     
     if (isExistingInternal !== isNewInternal) {
-      throw new BadRequestError('Cannot change transaction type between internal operations (TRANSFER/ALLOCATION) and income/expense (INCOME/EXPENSE)');
+      throw new CodedError('TRANSACTION_TYPE_CHANGE_NOT_ALLOWED', 'Cannot change transaction type between internal operations (TRANSFER/ALLOCATION) and income/expense (INCOME/EXPENSE)');
     }
   }
 
@@ -1152,7 +1152,7 @@ async function updateTransactionOnce(
         (input.amount !== undefined && !fresh.amount.equals(existingTransaction.amount)) ||
         (input.type !== undefined && fresh.type !== existingTransaction.type);
       if (intentChanged) {
-        throw new ConflictError('A transação foi alterada por outra pessoa; recarregue e tente de novo.');
+        throw new CodedError('TRANSACTION_CHANGED_ELSEWHERE', 'A transação foi alterada por outra pessoa; recarregue e tente de novo.');
       }
       throw new StaleRowError();
     }
@@ -1644,7 +1644,7 @@ export async function deleteInstallmentSeries(installmentId: string, householdId
 export async function batchCreateTransactions(input: BatchCreateTransactionsInput) {
   // householdId must be provided (resolved in routes via ensurePersonalHousehold)
   if (!input.householdId) {
-    throw new BadRequestError('householdId is required');
+    throw new CodedError('HOUSEHOLD_REQUIRED', 'householdId is required');
   }
   const householdId = input.householdId;
 
@@ -1658,7 +1658,7 @@ export async function batchCreateTransactions(input: BatchCreateTransactionsInpu
   });
 
   if (accounts.length !== accountIds.length) {
-    throw new BadRequestError('One or more accounts not found');
+    throw new CodedError('TRANSACTION_BATCH_UNKNOWN_ACCOUNT', 'One or more accounts not found');
   }
 
   // Resolve type (and isIncome) for each row: from custom categories or system enum
@@ -2307,7 +2307,7 @@ export async function createTransfer(
   const categoryName = input.categoryName || CategoryName.TRANSFER;
 
   if (fromAccountId === toAccountId) {
-    throw new BadRequestError('Cannot transfer to the same account');
+    throw new CodedError('TRANSFER_SAME_ACCOUNT', 'Cannot transfer to the same account');
   }
 
   // Verify both accounts belong to household and are active
@@ -2337,14 +2337,14 @@ export async function createTransfer(
   ]);
 
   if (fromAccountFull?.currency !== toAccountFull?.currency) {
-    throw new BadRequestError('Cannot transfer between accounts with different currencies');
+    throw new CodedError('TRANSFER_CURRENCY_MISMATCH', 'Cannot transfer between accounts with different currencies');
   }
 
   // Create transfer transaction and update balances
   const result = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
     // A custom category must be one of the household's expense categories (an aporte is spending, not income)
     if ((await lockCustomCategory(tx, householdId, categoryName)) === 'INCOME') {
-      throw new BadRequestError('The category of a transfer must be an expense category');
+      throw new CodedError('TRANSFER_INCOME_CATEGORY', 'The category of a transfer must be an expense category');
     }
     // Apply transfer (updates available_balance only)
     await applyTransfer(tx, fromAccountId, toAccountId, amount);

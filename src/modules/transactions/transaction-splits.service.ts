@@ -1,6 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { NotFoundError, BadRequestError, ForbiddenError } from '../../shared/errors/index.js';
+import { NotFoundError, CodedError } from '../../shared/errors/index.js';
 import type { UpdateTransactionSplitInput } from './transaction-splits.schema.js';
 
 /**
@@ -27,12 +27,12 @@ export async function updateTransactionSplit(
 
   // Verify the split belongs to the user making the request
   if (split.userId !== userId) {
-    throw new ForbiddenError('You can only update your own transaction split');
+    throw new CodedError('SPLIT_NOT_YOURS', 'You can only update your own transaction split');
   }
 
   // Verify transaction is split
   if (!split.transaction.isSplit) {
-    throw new BadRequestError('Transaction is not a split transaction');
+    throw new CodedError('TRANSACTION_NOT_SPLIT', 'Transaction is not a split transaction');
   }
 
   // Update split

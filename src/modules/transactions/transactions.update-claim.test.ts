@@ -74,7 +74,7 @@ describe('updateTransaction: lock, re-read and conflicts', () => {
   it('answers 409 and changes no balance when the account the caller moves from is no longer the row account', async () => {
     db.transactionFindFirst.mockResolvedValueOnce(ROW).mockResolvedValueOnce({ ...ROW, accountId: CASH });
 
-    await expect(updateTransaction(ROW.id, ROW.householdId, { accountId: CASH })).rejects.toMatchObject({ statusCode: 409, code: 'CONFLICT' });
+    await expect(updateTransaction(ROW.id, ROW.householdId, { accountId: CASH })).rejects.toMatchObject({ statusCode: 409, code: 'TRANSACTION_CHANGED_ELSEWHERE' });
 
     expect(db.updateBalance).not.toHaveBeenCalled();
     expect(db.transactionUpdate).not.toHaveBeenCalled();
