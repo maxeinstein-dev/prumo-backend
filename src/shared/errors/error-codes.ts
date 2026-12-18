@@ -262,6 +262,20 @@ export const ERROR_CODES = {
   RECURRING_SPLIT_AMOUNT_INVALID: { status: 400, params: ['position', 'personId'] },
   RECURRING_SPLIT_MIXED_KINDS: { status: 400 },
 
+  // P49 ticket 12: goals and provisions (create and edit the plan, put money in a goal). The "add" route and "guardar
+  // agora" share GOAL_CONTRIBUTION_EXCEEDS_TARGET, with what still fits in the goal in `max` (reais); the decimals of
+  // the amount reuse AMOUNT_TOO_MANY_DECIMALS (ticket 07). REQUEST_INCOMPLETE is the one of ticket 09.
+  GOAL_PROVISION_NEEDS_DUE_MONTH: { status: 400 },
+  GOAL_NO_ACCOUNT: { status: 400 },
+  GOAL_NEEDS_CONTRIBUTION_DAY: { status: 400 },
+  GOAL_DUE_MONTH_ONLY_PROVISION: { status: 400 },
+  GOAL_CURRENT_OVER_TARGET: { status: 400 },
+  GOAL_HELD_IN_POSITIONS: { status: 400 },
+  GOAL_CONTRIBUTION_DATE_INVALID: { status: 400 },
+  GOAL_CONTRIBUTION_DUPLICATE: { status: 409 },
+  GOAL_NOTHING_PLANNED: { status: 400 },
+  GOAL_CONTRIBUTION_EXCEEDS_TARGET: { status: 400, params: ['max'] },
+
   // Open Finance (Pluggy failures)
   OPEN_FINANCE_NOT_CONFIGURED: { status: 503 },
   OPEN_FINANCE_AUTH_FAILED: { status: 502 },

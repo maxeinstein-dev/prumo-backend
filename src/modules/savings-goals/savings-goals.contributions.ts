@@ -1,6 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
+import { CodedError, NotFoundError } from '../../shared/errors/index.js';
 import { plannedCentsFor, type PlanGoal } from './savings-goals.planning.js';
 import { goalIdsWithOpenPositions } from '../investments/investments.goals.js';
 
@@ -22,7 +22,7 @@ export const POSITIONS_GOAL_MESSAGE =
   'This goal takes its value from the investment positions linked to it: it cannot receive contributions or have its current amount edited by hand';
 
 export async function assertNoLinkedPositions(db: Pick<Prisma.TransactionClient, 'investmentPosition'>, goalId: string): Promise<void> {
-  if ((await goalIdsWithOpenPositions([goalId], db as never)).size > 0) throw new BadRequestError(POSITIONS_GOAL_MESSAGE);
+  if ((await goalIdsWithOpenPositions([goalId], db as never)).size > 0) throw new CodedError('GOAL_HELD_IN_POSITIONS', POSITIONS_GOAL_MESSAGE);
 }
 
 export const toCents = (n: number): number => Math.round(n * 100);
@@ -98,27 +98,29 @@ export async function contribute(params: ContributeParams) {
   const today = dayOf(params.today ?? new Date());
   const date = params.date ?? today;
   const month = date.slice(0, 7);
-  if (Number.isNaN(Date.parse(`${date}T00:00:00Z`))) throw new BadRequestError('Invalid date');
+  if (Number.isNaN(Date.parse(`${date}T00:00:00Z`))) throw new CodedError('GOAL_CONTRIBUTION_DATE_INVALID', 'Invalid date');
   if (params.amount !== undefined && Math.abs(params.amount * 100 - Math.round(params.amount * 100)) > 1e-6) {
-    throw new BadRequestError('Amount must have at most two decimal places');
+    throw new CodedError('AMOUNT_TOO_MANY_DECIMALS', 'Amount must have at most two decimal places');
   }
 
   return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
     const goal = await lockGoal(tx, params.goalId, params.householdId);
     await assertNoLinkedPositions(tx, goal.id);
-    if (!goal.accountId) throw new BadRequestError('Link the goal to an account before putting money in it');
+    if (!goal.accountId) throw new CodedError('GOAL_NO_ACCOUNT', 'Link the goal to an account before putting money in it');
 
     const inMonth = await tx.savingsGoalContribution.findMany({ where: { goalId: goal.id, month }, select: { amount: true } });
     if (inMonth.length > 0 && !params.confirmDuplicate) {
-      throw new ConflictError('This goal already has a contribution in this month; confirm to add another');
+      throw new CodedError('GOAL_CONTRIBUTION_DUPLICATE', 'This goal already has a contribution in this month; confirm to add another');
     }
 
     const plan = planGoalOf(goal);
     const remainingCents = plan.targetCents - plan.currentCents;
     const amountCents = params.amount !== undefined ? toCents(params.amount) : plannedCentsFor(plan, month, remainingCents);
-    if (amountCents <= 0) throw new BadRequestError('Nothing planned for this month: inform the amount');
+    if (amountCents <= 0) throw new CodedError('GOAL_NOTHING_PLANNED', 'Nothing planned for this month: inform the amount');
     if (amountCents > remainingCents) {
-      throw new BadRequestError(`This amount would exceed the target. Maximum allowed: ${remainingCents / 100}`);
+      throw new CodedError('GOAL_CONTRIBUTION_EXCEEDS_TARGET', `This amount would exceed the target. Maximum allowed: ${remainingCents / 100}`, {
+        max: remainingCents / 100,
+      });
     }
 
     const amount = fromCents(amountCents);
