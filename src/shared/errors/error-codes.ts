@@ -417,6 +417,30 @@ export const ERROR_CODES = {
   CARD_OFX_REVIEW_ACTION_REPEATED: { status: 400 },
   CARD_OFX_REVIEW_MOVE_NEEDS_ACCOUNT: { status: 400 },
   CARD_OFX_REVIEW_MOVE_TO_CARD: { status: 400 },
+  // P49 ticket 18: the MaxFin importer (the monthly tab as .csv, the whole workbook as .xlsx, the confirm and the
+  // realignment of shifted rows) and the .xlsx reader (shared/xlsx). What the confirm checks of the echo of the preview
+  // (refs, blocks, dates, installments, realignment decisions) is MAXFIN_PREVIEW_STALE. A damaged archive or XML part is
+  // XLSX_CORRUPT; too large once uncompressed, ZIP64 or too many internal pieces is XLSX_TOO_LARGE. Reused:
+  // IMPORT_FILE_MISSING and IMPORT_FILE_EMPTY (ticket 17), REQUEST_INCOMPLETE (ticket 09) for a JSON field that does not
+  // parse, ACCOUNT_DESTINATION_UNAVAILABLE (ticket 10). `sheet` is the name of a tab (the first one, in
+  // MAXFIN_NO_MONTH_TAB) and `cell` a reference like B3, both as the workbook writes them; `months` lists months YYYY-MM;
+  // `type` is EXPENSE or INCOME; `key` is the label of a category in the sheet.
+  XLSX_NOT_A_WORKBOOK: { status: 400 },
+  XLSX_CORRUPT: { status: 400 },
+  XLSX_TOO_LARGE: { status: 400 },
+  XLSX_TOO_MANY_SHEETS: { status: 400, params: ['max'] },
+  XLSX_CELL_TOO_LONG: { status: 400, params: ['sheet', 'cell', 'max'] },
+  XLSX_TOO_MUCH_TEXT: { status: 400, params: ['max'] },
+  MAXFIN_FILE_NOT_CSV: { status: 400 },
+  MAXFIN_ACCOUNTS_MIXED_HOUSEHOLDS: { status: 400 },
+  MAXFIN_NOTHING_TO_IMPORT: { status: 400 },
+  MAXFIN_PREVIEW_STALE: { status: 400 },
+  MAXFIN_NO_MONTH_TAB: { status: 400, params: ['sheet'] },
+  MAXFIN_MONTH_NOT_IN_WORKBOOK: { status: 400, params: ['months'] },
+  MAXFIN_TOO_MANY_ROWS: { status: 400, params: ['count', 'max'] },
+  MAXFIN_CATEGORY_INVALID: { status: 400, params: ['type'] },
+  MAXFIN_CATEGORY_NAME_EMPTY: { status: 400, params: ['key'] },
+  MAXFIN_REALIGN_TOO_MANY: { status: 400, params: ['max'] },
 
   // Open Finance (Pluggy failures)
   OPEN_FINANCE_NOT_CONFIGURED: { status: 503 },

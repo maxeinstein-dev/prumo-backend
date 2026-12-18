@@ -9,7 +9,7 @@
  */
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError } from '../../shared/errors/app-error.js';
+import { CodedError } from '../../shared/errors/app-error.js';
 import {
   MAX_REALIGN_SHIFT,
   MIN_VERIFIED_ROWS,
@@ -178,16 +178,16 @@ export interface ApplyRealignResult {
 
 /** Shape and consistency of what the client echoes. Anything off is a client bug or a tampered request: rejected before any write. */
 function validateDecisions(decisions: MaxFinRealignDecision[], monthKey: string): void {
-  if (decisions.length > MAX_DECISIONS) throw new BadRequestError(`Too many realignment decisions (max ${MAX_DECISIONS})`);
+  if (decisions.length > MAX_DECISIONS) throw new CodedError('MAXFIN_REALIGN_TOO_MANY', `Too many realignment decisions (max ${MAX_DECISIONS})`, { max: MAX_DECISIONS });
   const seen = new Set<string>();
   for (const decision of decisions) {
-    if (seen.has(decision.id)) throw new BadRequestError(`Duplicate realignment ${decision.id}`);
+    if (seen.has(decision.id)) throw new CodedError('MAXFIN_PREVIEW_STALE', `Duplicate realignment ${decision.id}`);
     seen.add(decision.id);
     if (!Number.isInteger(decision.shift) || decision.shift === 0 || Math.abs(decision.shift) > MAX_REALIGN_SHIFT) {
-      throw new BadRequestError(`Realignment ${decision.id}: invalid shift ${decision.shift}`);
+      throw new CodedError('MAXFIN_PREVIEW_STALE', `Realignment ${decision.id}: invalid shift ${decision.shift}`);
     }
     if (decision.moves.length === 0 || decision.moves.length > MAX_MOVES) {
-      throw new BadRequestError(`Realignment ${decision.id}: invalid number of moves`);
+      throw new CodedError('MAXFIN_PREVIEW_STALE', `Realignment ${decision.id}: invalid number of moves`);
     }
     const ids = new Set<string>();
     const froms = new Set<string>();
@@ -195,15 +195,15 @@ function validateDecisions(decisions: MaxFinRealignDecision[], monthKey: string)
     const check = (ref: string, what: string) => {
       const parsed = parseSheetRef(ref);
       if (!parsed || parsed.future !== null || parsed.monthKey !== monthKey || parsed.section !== decision.section) {
-        throw new BadRequestError(`Realignment ${decision.id}: ${what} ${ref} is not a ${decision.section} row of ${monthKey}`);
+        throw new CodedError('MAXFIN_PREVIEW_STALE', `Realignment ${decision.id}: ${what} ${ref} is not a ${decision.section} row of ${monthKey}`);
       }
       return parsed.line;
     };
     for (const move of decision.moves) {
       const fromLine = check(move.from, 'reference');
       const toLine = check(move.to, 'reference');
-      if (toLine !== fromLine + decision.shift) throw new BadRequestError(`Realignment ${decision.id}: ${move.from} -> ${move.to} is not a shift of ${decision.shift}`);
-      if (ids.has(move.transactionId) || froms.has(move.from) || tos.has(move.to)) throw new BadRequestError(`Realignment ${decision.id}: repeated move`);
+      if (toLine !== fromLine + decision.shift) throw new CodedError('MAXFIN_PREVIEW_STALE', `Realignment ${decision.id}: ${move.from} -> ${move.to} is not a shift of ${decision.shift}`);
+      if (ids.has(move.transactionId) || froms.has(move.from) || tos.has(move.to)) throw new CodedError('MAXFIN_PREVIEW_STALE', `Realignment ${decision.id}: repeated move`);
       ids.add(move.transactionId);
       froms.add(move.from);
       tos.add(move.to);
@@ -211,7 +211,7 @@ function validateDecisions(decisions: MaxFinRealignDecision[], monthKey: string)
     for (const removed of decision.removed ?? []) {
       check(removed.from, 'reference');
       check(removed.to, 'reference');
-      if (ids.has(removed.transactionId) || froms.has(removed.from) || tos.has(removed.to)) throw new BadRequestError(`Realignment ${decision.id}: repeated move`);
+      if (ids.has(removed.transactionId) || froms.has(removed.from) || tos.has(removed.to)) throw new CodedError('MAXFIN_PREVIEW_STALE', `Realignment ${decision.id}: repeated move`);
       ids.add(removed.transactionId);
       froms.add(removed.from);
       tos.add(removed.to);

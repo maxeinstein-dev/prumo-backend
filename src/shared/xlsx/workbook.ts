@@ -21,7 +21,7 @@
  * maxCharacters.
  */
 import type { Grid } from '../csv/grid.js';
-import { AppError, BadRequestError } from '../errors/app-error.js';
+import { AppError, CodedError } from '../errors/app-error.js';
 import { damagedPart, decodeEntities, XmlScanner } from './xml-scanner.js';
 import { notAWorkbook, openZip, unreadableWorkbook, type ZipArchive, type ZipLimits } from './zip.js';
 
@@ -82,8 +82,8 @@ const NUMBER_FORMAT_ATTRIBUTES = ['numFmtId', 'formatCode'] as const;
 const NUMBER_FORMAT_ID = ['numFmtId'] as const;
 const DATE_1904_ATTRIBUTE = ['date1904'] as const;
 
-function tooMany(what: string, limit: number): BadRequestError {
-  return new BadRequestError(`The .xlsx file has too many ${what} (limit ${limit.toLocaleString('en-US')}).`);
+function tooMany(what: string, limit: number): CodedError {
+  return new CodedError('XLSX_TOO_LARGE', `The .xlsx file has too many ${what} (limit ${limit.toLocaleString('en-US')}).`);
 }
 
 // ---------------------------------------------------------------------------
@@ -186,7 +186,7 @@ function readWorkbookPart(xml: string, part: string, maxSheets: number): { entri
       root = false;
     } else if (scanner.is('sheet')) {
       if (entries.length >= maxSheets) {
-        throw new BadRequestError(`The workbook has more than ${maxSheets} sheets.`);
+        throw new CodedError('XLSX_TOO_MANY_SHEETS', `The workbook has more than ${maxSheets} sheets.`, { max: maxSheets });
       }
       const [name, state, relationshipId] = scanner.attributes(SHEET_ATTRIBUTES);
       entries.push({
@@ -529,15 +529,20 @@ interface TextBudget {
   remaining: number;
 }
 
-function cellTooLong(sheetName: string, cell: CellState): BadRequestError {
-  return new BadRequestError(
-    `Cell ${columnName(cell.column)}${cell.row} of sheet "${sheetName}" has more than ${MAX_CELL_TEXT.toLocaleString('en-US')} characters.`,
+function cellTooLong(sheetName: string, cell: CellState): CodedError {
+  const reference = `${columnName(cell.column)}${cell.row}`;
+  return new CodedError(
+    'XLSX_CELL_TOO_LONG',
+    `Cell ${reference} of sheet "${sheetName}" has more than ${MAX_CELL_TEXT.toLocaleString('en-US')} characters.`,
+    { sheet: sheetName, cell: reference, max: MAX_CELL_TEXT },
   );
 }
 
-function tooMuchText(limit: number): BadRequestError {
-  return new BadRequestError(
+function tooMuchText(limit: number): CodedError {
+  return new CodedError(
+    'XLSX_TOO_MUCH_TEXT',
     `The workbook has more text than the importer reads (limit ${limit.toLocaleString('en-US')} characters); remove the tabs it does not need.`,
+    { max: limit },
   );
 }
 
@@ -759,7 +764,7 @@ function resolveLimits(overrides: Partial<WorkbookLimits>): WorkbookLimits {
 /**
  * Every tab of the workbook, in tab order, as a grid of text (see the module comment for the rules).
  * Nothing is evaluated: the cached values are what the workbook shows.
- * @throws BadRequestError when the buffer is not an .xlsx workbook, is damaged, or breaks a limit.
+ * @throws CodedError (XLSX_*) when the buffer is not an .xlsx workbook, is damaged, or breaks a limit.
  */
 export async function readWorkbookSheets(
   buffer: Buffer,

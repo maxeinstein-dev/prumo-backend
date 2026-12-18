@@ -10,7 +10,7 @@
  */
 import { inflateRawSync } from 'node:zlib';
 
-import { BadRequestError } from '../errors/app-error.js';
+import { CodedError } from '../errors/app-error.js';
 
 const LOCAL_FILE_HEADER = 0x04034b50;
 const CENTRAL_DIRECTORY_HEADER = 0x02014b50;
@@ -51,18 +51,19 @@ export interface ZipArchive {
 }
 
 /** The upload is not a zip archive at all (or not an .xlsx one). */
-export function notAWorkbook(detail?: string): BadRequestError {
-  return new BadRequestError(`The file is not an .xlsx workbook${detail ? ` (${detail})` : ''}.`);
+export function notAWorkbook(detail?: string): CodedError {
+  return new CodedError('XLSX_NOT_A_WORKBOOK', `The file is not an .xlsx workbook${detail ? ` (${detail})` : ''}.`);
 }
 
 /** The archive is damaged or uses a feature a spreadsheet does not need. */
-export function unreadableWorkbook(): BadRequestError {
-  return new BadRequestError('Could not read the .xlsx file.');
+export function unreadableWorkbook(): CodedError {
+  return new CodedError('XLSX_CORRUPT', 'Could not read the .xlsx file.');
 }
 
-function tooLarge(limits: ZipLimits, detail?: string): BadRequestError {
+function tooLarge(limits: ZipLimits, detail?: string): CodedError {
   const megabytes = Math.round((limits.maxUncompressedBytes / (1024 * 1024)) * 100) / 100;
-  return new BadRequestError(
+  return new CodedError(
+    'XLSX_TOO_LARGE',
     `The .xlsx file is too large once uncompressed (limit ${megabytes} MB${detail ? `; ${detail}` : ''}).`,
   );
 }
@@ -86,7 +87,7 @@ function isOutputTooLarge(error: unknown): boolean {
 
 /**
  * Checks the archive structure and the declared sizes, then returns a reader for its entries.
- * @throws BadRequestError when the buffer is not a zip, is damaged, or breaks a limit.
+ * @throws CodedError (XLSX_*) when the buffer is not a zip, is damaged, or breaks a limit.
  */
 export function openZip(buffer: Buffer, limits: ZipLimits): ZipArchive {
   if (buffer.length < 4 || buffer.readUInt32LE(0) !== LOCAL_FILE_HEADER) {
@@ -112,7 +113,7 @@ export function openZip(buffer: Buffer, limits: ZipLimits): ZipArchive {
   }
   if (diskNumber !== 0 || directoryDisk !== 0 || entriesOnDisk !== totalEntries) throw unreadableWorkbook();
   if (totalEntries > limits.maxEntries) {
-    throw new BadRequestError(`The .xlsx file has too many entries (limit ${limits.maxEntries}).`);
+    throw new CodedError('XLSX_TOO_LARGE', `The .xlsx file has too many entries (limit ${limits.maxEntries}).`);
   }
   if (directoryOffset + directorySize > end) throw unreadableWorkbook();
 

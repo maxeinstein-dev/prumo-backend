@@ -150,9 +150,12 @@ function rowNamed(month: MaxFinPreviewResponse, description: string) {
   return found;
 }
 
-/** AppError resets its prototype, so a BadRequestError is recognised by its status, code and message. */
+/**
+ * AppError resets its prototype, so a refusal is recognised by its status, code and message. Each reason has its own
+ * code (P49 ticket 18, checked one by one in maxfin-error-codes.test.ts).
+ */
 function badRequest(message: string) {
-  return expect.objectContaining({ statusCode: 400, code: 'BAD_REQUEST', message: expect.stringContaining(message) });
+  return expect.objectContaining({ statusCode: 400, code: expect.stringMatching(/^(XLSX|MAXFIN|IMPORT)_/), message: expect.stringContaining(message) });
 }
 
 interface StoredRow {

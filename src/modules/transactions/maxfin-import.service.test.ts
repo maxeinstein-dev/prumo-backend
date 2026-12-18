@@ -103,13 +103,14 @@ const CLOSED_WITH_INVOICE: MaxFinImportOptions = { ...CLOSED, payInvoice: true }
 type TxInput = Record<string, unknown>;
 
 /**
- * AppError resets its prototype, so `instanceof BadRequestError` is false for its own instances
- * (see import.service.test.ts): a BadRequestError is recognised by its status and code instead.
+ * AppError resets its prototype, so `instanceof` is false for its own instances (see import.service.test.ts): a refusal
+ * is recognised by its status and code instead. Each reason has its own code (P49 ticket 18, checked one by one in
+ * maxfin-error-codes.test.ts).
  */
 function isBadRequest(message: string | RegExp) {
   return expect.objectContaining({
     statusCode: 400,
-    code: 'BAD_REQUEST',
+    code: expect.stringMatching(/^(MAXFIN|IMPORT|ACCOUNT)_/),
     message: typeof message === 'string' ? expect.stringContaining(message) : expect.stringMatching(message),
   });
 }
