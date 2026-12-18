@@ -2,11 +2,5 @@
   "modules/auth/local.service.ts": 2,
   "modules/households/households.service.ts": 21,
   "modules/open-finance/open-finance.links.ts": 4,
-  "modules/open-finance/open-finance.savings.service.ts": 1,
-  "modules/transactions/maxfin-import.routes.ts": 5,
-  "modules/transactions/maxfin-import.service.ts": 16,
-  "modules/transactions/maxfin-realign.service.ts": 8,
-  "shared/xlsx/workbook.ts": 4,
-  "shared/xlsx/xml-scanner.ts": 1,
-  "shared/xlsx/zip.ts": 4
+  "modules/open-finance/open-finance.savings.service.ts": 1
 }

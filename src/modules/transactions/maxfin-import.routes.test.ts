@@ -137,7 +137,7 @@ describe('POST /transactions/import/maxfin/preview', () => {
     const res = await preview({ accounts: JSON.stringify(ACCOUNTS) });
 
     expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ success: false, error: { code: 'BAD_REQUEST' } });
+    expect(res.json()).toMatchObject({ success: false, error: { code: 'IMPORT_FILE_MISSING' } });
     expect(mockedResolve).not.toHaveBeenCalled();
   });
 
@@ -161,7 +161,7 @@ describe('POST /transactions/import/maxfin/preview', () => {
     const res = await preview({ accounts: '{not json' }, CSV);
 
     expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ success: false, error: { code: 'BAD_REQUEST' } });
+    expect(res.json()).toMatchObject({ success: false, error: { code: 'REQUEST_INCOMPLETE' } });
   });
 
   it('rejects account ids that are not UUIDs', async () => {
@@ -230,7 +230,7 @@ describe('POST /transactions/import/maxfin/workbook/preview', () => {
     const res = await workbookPreview({ accounts: JSON.stringify(ACCOUNTS) });
 
     expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ success: false, error: { code: 'BAD_REQUEST' } });
+    expect(res.json()).toMatchObject({ success: false, error: { code: 'IMPORT_FILE_MISSING' } });
     expect(mockedResolve).not.toHaveBeenCalled();
   });
 
@@ -265,7 +265,7 @@ describe('POST /transactions/import/maxfin/workbook/preview', () => {
     const res = await workbookPreview({ accounts: JSON.stringify(ACCOUNTS), options: '{months' }, XLSX);
 
     expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ success: false, error: { code: 'BAD_REQUEST' } });
+    expect(res.json()).toMatchObject({ success: false, error: { code: 'REQUEST_INCOMPLETE' } });
   });
 
   it('rejects account ids that are not UUIDs', async () => {

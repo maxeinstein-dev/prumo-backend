@@ -718,6 +718,69 @@
     "params": []
   },
   {
+    "code": "MAXFIN_ACCOUNTS_MIXED_HOUSEHOLDS",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "MAXFIN_CATEGORY_INVALID",
+    "status": 400,
+    "params": [
+      "type"
+    ]
+  },
+  {
+    "code": "MAXFIN_CATEGORY_NAME_EMPTY",
+    "status": 400,
+    "params": [
+      "key"
+    ]
+  },
+  {
+    "code": "MAXFIN_FILE_NOT_CSV",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "MAXFIN_MONTH_NOT_IN_WORKBOOK",
+    "status": 400,
+    "params": [
+      "months"
+    ]
+  },
+  {
+    "code": "MAXFIN_NOTHING_TO_IMPORT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "MAXFIN_NO_MONTH_TAB",
+    "status": 400,
+    "params": [
+      "sheet"
+    ]
+  },
+  {
+    "code": "MAXFIN_PREVIEW_STALE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "MAXFIN_REALIGN_TOO_MANY",
+    "status": 400,
+    "params": [
+      "max"
+    ]
+  },
+  {
+    "code": "MAXFIN_TOO_MANY_ROWS",
+    "status": 400,
+    "params": [
+      "count",
+      "max"
+    ]
+  },
+  {
     "code": "MEMBER_NOT_FOUND",
     "status": 404,
     "params": []
@@ -1857,5 +1920,43 @@
     "code": "VALIDATION_ERROR",
     "status": 400,
     "params": []
+  },
+  {
+    "code": "XLSX_CELL_TOO_LONG",
+    "status": 400,
+    "params": [
+      "sheet",
+      "cell",
+      "max"
+    ]
+  },
+  {
+    "code": "XLSX_CORRUPT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "XLSX_NOT_A_WORKBOOK",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "XLSX_TOO_LARGE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "XLSX_TOO_MANY_SHEETS",
+    "status": 400,
+    "params": [
+      "max"
+    ]
+  },
+  {
+    "code": "XLSX_TOO_MUCH_TEXT",
+    "status": 400,
+    "params": [
+      "max"
+    ]
   }
 ]

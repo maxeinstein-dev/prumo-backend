@@ -5,7 +5,7 @@ import {
   requireEditor,
   getUserByFirebaseUid,
 } from '../../shared/middleware/authorization.middleware.js';
-import { BadRequestError } from '../../shared/errors/app-error.js';
+import { CodedError } from '../../shared/errors/app-error.js';
 import { CategoryName } from '../../shared/enums/index.js';
 import {
   buildMaxFinPreview,
@@ -196,7 +196,7 @@ export function parseJsonField(name: string, raw: unknown): unknown {
   try {
     return JSON.parse(raw);
   } catch {
-    throw new BadRequestError(`Field "${name}" must be a JSON string.`);
+    throw new CodedError('REQUEST_INCOMPLETE', `Field "${name}" must be a JSON string.`);
   }
 }
 
@@ -229,10 +229,11 @@ export async function maxfinImportRoutes(app: FastifyInstance) {
     const { filename = 'upload.csv', buffer, accountsRaw, optionsRaw } = await readMaxFinUpload(request);
 
     if (!buffer) {
-      throw new BadRequestError('A .csv file is required in the "file" field.');
+      throw new CodedError('IMPORT_FILE_MISSING', 'A .csv file is required in the "file" field.');
     }
     if (!filename.toLowerCase().endsWith('.csv')) {
-      throw new BadRequestError(
+      throw new CodedError(
+        'MAXFIN_FILE_NOT_CSV',
         'Only .csv files are accepted here; send .xlsx workbooks to POST /transactions/import/maxfin/workbook/preview.',
       );
     }
@@ -272,10 +273,11 @@ export async function maxfinImportRoutes(app: FastifyInstance) {
     const { filename = 'upload.xlsx', buffer, accountsRaw, optionsRaw } = await readMaxFinUpload(request);
 
     if (!buffer) {
-      throw new BadRequestError('An .xlsx file is required in the "file" field.');
+      throw new CodedError('IMPORT_FILE_MISSING', 'An .xlsx file is required in the "file" field.');
     }
     if (!filename.toLowerCase().endsWith('.xlsx')) {
-      throw new BadRequestError(
+      throw new CodedError(
+        'XLSX_NOT_A_WORKBOOK',
         'Only .xlsx workbooks are accepted here; send a tab exported as .csv to POST /transactions/import/maxfin/preview.',
       );
     }

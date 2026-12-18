@@ -7,7 +7,7 @@
  * comment) and anything no workbook part holds (a '<' inside a tag, a DOCTYPE) makes the part damaged: the caller
  * gets a 400 at that point instead of a search through the rest of the part.
  */
-import { BadRequestError } from '../errors/app-error.js';
+import { CodedError } from '../errors/app-error.js';
 
 export type XmlTokenKind = 'open' | 'close' | 'empty' | 'cdata' | 'other';
 
@@ -25,8 +25,8 @@ const EXCLAMATION = 33;
 const QUESTION = 63;
 
 /** The part is not well-formed enough to be read (truncated, or holding what no workbook part holds). */
-export function damagedPart(part: string): BadRequestError {
-  return new BadRequestError(`Could not read the .xlsx file (damaged XML in ${part}).`);
+export function damagedPart(part: string): CodedError {
+  return new CodedError('XLSX_CORRUPT', `Could not read the .xlsx file (damaged XML in ${part}).`);
 }
 
 function isSpace(code: number): boolean {

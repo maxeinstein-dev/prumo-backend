@@ -11,11 +11,14 @@ import { parseMaxFinGrid, parseMoneyBR } from '../../modules/transactions/parser
 import { buildXlsx, buildZip, worksheetXml, type FixtureSheet, type ZipFileSpec } from './__fixtures__/build-xlsx.js';
 import { MAX_CELL_TEXT, readWorkbookSheets, type WorkbookSheet } from './workbook.js';
 
-/** AppError resets its prototype, so a BadRequestError is recognised by its status, code and message. */
+/**
+ * AppError resets its prototype, so a refusal is recognised by its status, code and message. Each reason has its own
+ * XLSX_* code (P49 ticket 18, checked one by one in xlsx-error-codes.test.ts).
+ */
 function badRequest(message: string | RegExp) {
   return expect.objectContaining({
     statusCode: 400,
-    code: 'BAD_REQUEST',
+    code: expect.stringMatching(/^XLSX_/),
     message: typeof message === 'string' ? expect.stringContaining(message) : expect.stringMatching(message),
   });
 }

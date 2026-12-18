@@ -1,7 +1,7 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { effectiveClosingDay } from '../accounts/closing-day.js';
-import { BadRequestError } from '../../shared/errors/app-error.js';
+import { CodedError } from '../../shared/errors/app-error.js';
 import {
   AccountType,
   CATEGORY_NAME_DISPLAY,
@@ -130,14 +130,14 @@ export async function resolveMaxFinAccounts(
     select: { id: true, name: true, type: true, householdId: true, dueDay: true, closingDay: true },
   });
   if (found.length !== ids.length) {
-    throw new BadRequestError('One or more destination accounts were not found or are inactive');
+    throw new CodedError('ACCOUNT_DESTINATION_UNAVAILABLE', 'One or more destination accounts were not found or are inactive');
   }
   const households = Array.from(new Set(found.map((a) => a.householdId)));
   if (authorize) {
     for (const householdId of households) await authorize(householdId);
   }
   if (households.length !== 1) {
-    throw new BadRequestError('All destination accounts must belong to the same household');
+    throw new CodedError('MAXFIN_ACCOUNTS_MIXED_HOUSEHOLDS', 'All destination accounts must belong to the same household');
   }
   const byId = new Map(found.map((a) => [a.id, a]));
   const pick = (id: string): ResolvedAccount => {
@@ -293,7 +293,7 @@ export function sanitizeInstallment(installment: MaxFinInstallment | null, sourc
     prepaid >= 0 &&
     number + prepaid <= total &&
     new RegExp(`^maxfin:[a-z0-9-]*:${total}$`).test(installment.installmentId);
-  if (!ok) throw new BadRequestError(`Row ${sourceRef}: invalid installment ${number}/${total} +${prepaid}`);
+  if (!ok) throw new CodedError('MAXFIN_PREVIEW_STALE', `Row ${sourceRef}: invalid installment ${number}/${total} +${prepaid}`);
   return { ...installment, futureCount: total - (number + prepaid) };
 }
 
@@ -302,33 +302,33 @@ export function sanitizeInstallment(installment: MaxFinInstallment | null, sourc
  * so anything inconsistent is a client bug or a tampered request and is rejected before any write.
  */
 export function validateConfirmRows(rows: MaxFinConfirmRow[], month: MaxFinMonth): MaxFinConfirmRow[] {
-  if (rows.length === 0) throw new BadRequestError('No rows to import');
+  if (rows.length === 0) throw new CodedError('MAXFIN_NOTHING_TO_IMPORT', 'No rows to import');
   const key = monthKey(month);
   const prefix = `maxfin:${key}:`;
   const seen = new Set<string>();
   return rows.map((row) => {
     if (!row.sourceRef.startsWith(prefix)) {
-      throw new BadRequestError(`Row ${row.sourceRef} does not belong to month ${key}`);
+      throw new CodedError('MAXFIN_PREVIEW_STALE', `Row ${row.sourceRef} does not belong to month ${key}`);
     }
     // Only refs the parser emits: `maxfin:<month>:<block>:<line>`. A client must not mint `:f<N>` refs
     // (generated installments) nor claim another block than the row's own.
     const blockPrefix = `${prefix}${row.section}:`;
     if (!row.sourceRef.startsWith(blockPrefix) || !/^\d+$/.test(row.sourceRef.slice(blockPrefix.length))) {
-      throw new BadRequestError(`Row ${row.sourceRef} does not match its block ${row.section}`);
+      throw new CodedError('MAXFIN_PREVIEW_STALE', `Row ${row.sourceRef} does not match its block ${row.section}`);
     }
     if (seen.has(row.sourceRef)) {
-      throw new BadRequestError(`Duplicate sourceRef in rows: ${row.sourceRef}`);
+      throw new CodedError('MAXFIN_PREVIEW_STALE', `Duplicate sourceRef in rows: ${row.sourceRef}`);
     }
     seen.add(row.sourceRef);
     // The type is not tied to the block: a negative value in the sheet is a credit (INCOME) in an expense
     // block and a debit (EXPENSE) in the income block, on the same account.
     if (!row.date.startsWith(`${key}-`)) {
-      throw new BadRequestError(`Row ${row.sourceRef}: date ${row.date} is outside ${key}`);
+      throw new CodedError('MAXFIN_PREVIEW_STALE', `Row ${row.sourceRef}: date ${row.date} is outside ${key}`);
     }
     try {
       parseLocalDateString(row.date);
     } catch (error) {
-      throw new BadRequestError(error instanceof Error ? error.message : `Invalid date "${row.date}"`);
+      throw new CodedError('MAXFIN_PREVIEW_STALE', error instanceof Error ? error.message : `Invalid date "${row.date}"`);
     }
     return { ...row, installment: sanitizeInstallment(row.installment, row.sourceRef) };
   });
@@ -502,7 +502,7 @@ export async function previewFromGrid(params: PreviewFromGridParams): Promise<Ma
 
   if (parsed.rows.length === 0) {
     const why = parsed.warnings[0] ? ` (${parsed.warnings[0]})` : '';
-    throw new BadRequestError(`No readable rows found in the sheet${why}.`);
+    throw new CodedError('IMPORT_FILE_EMPTY', `No readable rows found in the sheet${why}.`);
   }
 
   const warnings = [...parsed.warnings];
@@ -891,8 +891,10 @@ function selectMonths(
   const selected = [...new Set(requested)].sort();
   const unknown = selected.filter((key) => !monthTabs.has(key));
   if (unknown.length > 0) {
-    throw new BadRequestError(
+    throw new CodedError(
+      'MAXFIN_MONTH_NOT_IN_WORKBOOK',
       `Not a month tab of this workbook: ${unknown.join(', ')} (available: ${available.join(', ')}).`,
+      { months: unknown.join(', ') },
     );
   }
   return selected;
@@ -928,7 +930,10 @@ export async function buildMaxFinWorkbookPreview(
   }
   if (monthTabs.size === 0) {
     const reasons = tabs.slice(0, 10).map((tab) => `${tab.sheet.name}: ${tab.reason}`);
-    throw new BadRequestError(`No month tab found in the workbook (${reasons.join('; ') || 'it has no sheets'}).`);
+    const message = `No month tab found in the workbook (${reasons.join('; ') || 'it has no sheets'}).`;
+    // A workbook without any tab has nothing to read; otherwise the app names the first tab it read.
+    const [first] = tabs;
+    throw first ? new CodedError('MAXFIN_NO_MONTH_TAB', message, { sheet: first.sheet.name }) : new CodedError('IMPORT_FILE_EMPTY', message);
   }
 
   const currentMonth: MaxFinMonth = { year: today.getFullYear(), month: today.getMonth() + 1 };
@@ -947,9 +952,11 @@ export async function buildMaxFinWorkbookPreview(
   }
   const selectedRows = rowsOf(selected);
   if (selectedRows > MAX_WORKBOOK_PREVIEW_ROWS) {
-    throw new BadRequestError(
+    throw new CodedError(
+      'MAXFIN_TOO_MANY_ROWS',
       `The selected months hold ${selectedRows.toLocaleString('en-US')} rows, more than one preview returns ` +
         `(${MAX_WORKBOOK_PREVIEW_ROWS.toLocaleString('en-US')}); select fewer months.`,
+      { count: selectedRows, max: MAX_WORKBOOK_PREVIEW_ROWS },
     );
   }
   const closedThrough =
@@ -1047,18 +1054,22 @@ export async function buildCategoryResolver(householdId: string, entries: MaxFin
     if (target.kind === 'system') {
       const allowed = getCategoriesByType(entry.type as CategoryType) as string[];
       if (!allowed.includes(target.categoryName)) {
-        throw new BadRequestError(`Category "${target.categoryName}" is not a ${entry.type} system category`);
+        throw new CodedError('MAXFIN_CATEGORY_INVALID', `Category "${target.categoryName}" is not a ${entry.type} system category`, {
+          type: entry.type,
+        });
       }
       resolvedNames.set(mapKey, target.categoryName);
     } else if (target.kind === 'custom') {
       const custom = customs.find((c) => c.id === target.categoryId);
       if (!custom || custom.type !== entry.type) {
-        throw new BadRequestError(`Custom category ${target.categoryId} not found for type ${entry.type}`);
+        throw new CodedError('MAXFIN_CATEGORY_INVALID', `Custom category ${target.categoryId} not found for type ${entry.type}`, {
+          type: entry.type,
+        });
       }
       resolvedNames.set(mapKey, toCustomCategoryName(custom.id));
     } else if (target.kind === 'create') {
       const name = target.name.trim().slice(0, 100);
-      if (!name) throw new BadRequestError(`Empty name for new category (key "${entry.key}")`);
+      if (!name) throw new CodedError('MAXFIN_CATEGORY_NAME_EMPTY', `Empty name for new category (key "${entry.key}")`, { key: entry.key });
       // NOTE (behaviour): when a legacy custom category already has the same name as a system one, the system category wins
       // for a `create` target (the custom one is only reached by choosing it explicitly, target kind `custom`).
       // A name equal to a system category of the type (ignoring case/accents) maps to that system category: creating a
