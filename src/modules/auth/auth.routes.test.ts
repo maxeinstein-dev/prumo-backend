@@ -87,7 +87,7 @@ describe('POST /auth/register', () => {
     const res = await app.inject({ method: 'POST', url: '/auth/register', payload: credentials });
 
     expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({ success: false, error: { code: 'CONFLICT', message: 'Email already registered' } });
+    expect(res.json()).toMatchObject({ success: false, error: { code: 'AUTH_EMAIL_TAKEN', message: 'Email already registered' } });
   });
 
   it('registers the lowercased email, so a different casing is the same account', async () => {

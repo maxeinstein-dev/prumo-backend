@@ -1,7 +1,7 @@
 import type { HouseholdRole } from '../../generated/prisma/client.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { NotFoundError, ConflictError, BadRequestError } from '../../shared/errors/index.js';
+import { NotFoundError, CodedError } from '../../shared/errors/index.js';
 import type { CreateHouseholdInput, UpdateHouseholdInput, InviteMemberInput } from './households.schema.js';
 import { CategoryName, CategoryType, getDefaultCategoriesByType, getCategoryColor } from '../../shared/enums/index.js';
 import { resolveLocale } from '../../shared/i18n/locale.js';
@@ -32,7 +32,8 @@ export async function createHousehold(userId: string, input: CreateHouseholdInpu
   // All others are considered shared households
   // Limit to 1 shared household (in addition to personal household)
   if (userMemberships.length > 1) {
-    throw new BadRequestError(
+    throw new CodedError(
+      'HOUSEHOLD_SHARED_LIMIT',
       'Você já possui uma household compartilhada. Por enquanto, é permitido apenas uma household compartilhada por usuário.'
     );
   }
@@ -170,7 +171,7 @@ export async function inviteMember(householdId: string, inviterId: string, input
   });
 
   if (existingMember) {
-    throw new ConflictError('User is already a member of this household');
+    throw new CodedError('HOUSEHOLD_ALREADY_MEMBER', 'User is already a member of this household');
   }
 
   // Check if there's already a pending invite
@@ -186,7 +187,7 @@ export async function inviteMember(householdId: string, inviterId: string, input
   });
 
   if (existingInvite) {
-    throw new ConflictError('User already has a pending invite for this household');
+    throw new CodedError('HOUSEHOLD_INVITE_PENDING', 'User already has a pending invite for this household');
   }
 
   // Check member limit: plan supports up to 2 active members per household (family plan)
@@ -196,7 +197,11 @@ export async function inviteMember(householdId: string, inviterId: string, input
   });
 
   if (activeMembersCount >= MAX_MEMBERS) {
-    throw new BadRequestError(`O limite é de ${MAX_MEMBERS} membros por household. Esta household já possui ${activeMembersCount} ${activeMembersCount === 1 ? 'membro' : 'membros'} ativo${activeMembersCount === 1 ? '' : 's'}.`);
+    throw new CodedError(
+      'HOUSEHOLD_MEMBER_LIMIT',
+      `O limite é de ${MAX_MEMBERS} membros por household. Esta household já possui ${activeMembersCount} ${activeMembersCount === 1 ? 'membro' : 'membros'} ativo${activeMembersCount === 1 ? '' : 's'}.`,
+      { max: MAX_MEMBERS, current: activeMembersCount },
+    );
   }
 
   // Create pending invite (expires in 7 days)
@@ -292,12 +297,12 @@ export async function updateMemberRole(
 
   // Cannot change owner's role directly
   if (member.role === 'OWNER') {
-    throw new BadRequestError('Cannot change the role of the household owner');
+    throw new CodedError('HOUSEHOLD_OWNER_ROLE_FIXED', 'Cannot change the role of the household owner');
   }
 
   // Cannot promote to owner (transfer ownership is a separate action)
   if (role === 'OWNER') {
-    throw new BadRequestError('Use transfer ownership instead');
+    throw new CodedError('HOUSEHOLD_ROLE_OWNER_BY_TRANSFER', 'Use transfer ownership instead');
   }
 
   return await prisma.householdMember.update({
@@ -331,7 +336,7 @@ export async function updatePersonalAccountAccess(
 
   // Users can only update their own permission
   if (member.userId !== userId) {
-    throw new BadRequestError('You can only update your own personal account access permission');
+    throw new CodedError('HOUSEHOLD_MEMBER_SETTING_NOT_YOURS', 'You can only update your own personal account access permission');
   }
 
   return await prisma.householdMember.update({
@@ -376,7 +381,7 @@ export async function updateSharedAccountIds(
 
   // Users can only update their own sharedAccountIds
   if (member.userId !== userId) {
-    throw new BadRequestError('You can only update your own shared account IDs');
+    throw new CodedError('HOUSEHOLD_MEMBER_SETTING_NOT_YOURS', 'You can only update your own shared account IDs');
   }
 
   // Validate that all account IDs belong to the user's personal household
@@ -390,7 +395,7 @@ export async function updateSharedAccountIds(
 
   const personalHousehold = userMemberships[0]?.household;
   if (!personalHousehold) {
-    throw new BadRequestError('User does not have a personal household');
+    throw new CodedError('HOUSEHOLD_PERSONAL_MISSING', 'User does not have a personal household');
   }
 
   // Validate that all provided account IDs exist and belong to the user's personal household
@@ -404,7 +409,7 @@ export async function updateSharedAccountIds(
     });
 
     if (accounts.length !== sharedAccountIds.length) {
-      throw new BadRequestError('One or more account IDs are invalid or do not belong to your personal household');
+      throw new CodedError('HOUSEHOLD_SHARED_ACCOUNTS_INVALID', 'One or more account IDs are invalid or do not belong to your personal household');
     }
   }
 
@@ -446,7 +451,7 @@ export async function removeMember(householdId: string, memberId: string) {
 
   // Cannot remove owner
   if (member.role === 'OWNER') {
-    throw new BadRequestError('Cannot remove the household owner');
+    throw new CodedError('HOUSEHOLD_OWNER_CANNOT_BE_REMOVED', 'Cannot remove the household owner');
   }
 
   await prisma.householdMember.delete({
@@ -475,7 +480,7 @@ export async function transferOwnership(
   }
 
   if (newOwnerMember.role === 'OWNER') {
-    throw new BadRequestError('User is already the owner');
+    throw new CodedError('HOUSEHOLD_ALREADY_OWNER', 'User is already the owner');
   }
 
   // Get current owner membership
@@ -488,7 +493,7 @@ export async function transferOwnership(
   });
 
   if (!currentOwnerMember) {
-    throw new BadRequestError('You are not the owner');
+    throw new CodedError('HOUSEHOLD_NOT_OWNER', 'You are not the owner');
   }
 
   // Transfer ownership in a transaction
@@ -524,7 +529,7 @@ export async function leaveHousehold(householdId: string, userId: string) {
   }
 
   if (member.role === 'OWNER') {
-    throw new BadRequestError('Owner cannot leave. Transfer ownership first or delete the household.');
+    throw new CodedError('HOUSEHOLD_OWNER_CANNOT_LEAVE', 'Owner cannot leave. Transfer ownership first or delete the household.');
   }
 
   await prisma.householdMember.delete({
@@ -649,15 +654,15 @@ export async function acceptInvite(inviteId: string, userId: string) {
   }
 
   if (invite.inviteeId !== userId) {
-    throw new BadRequestError('You are not authorized to accept this invite');
+    throw new CodedError('INVITE_NOT_YOURS', 'You are not authorized to accept this invite');
   }
 
   if (invite.status !== 'PENDING') {
-    throw new BadRequestError('Invite is not pending');
+    throw new CodedError('INVITE_NOT_PENDING', 'Invite is not pending');
   }
 
   if (invite.expiresAt < new Date()) {
-    throw new BadRequestError('Invite has expired');
+    throw new CodedError('INVITE_EXPIRED', 'Invite has expired');
   }
 
   // Check if already a member
@@ -779,11 +784,11 @@ export async function rejectInvite(inviteId: string, userId: string) {
   }
 
   if (invite.inviteeId !== userId) {
-    throw new BadRequestError('You are not authorized to reject this invite');
+    throw new CodedError('INVITE_NOT_YOURS', 'You are not authorized to reject this invite');
   }
 
   if (invite.status !== 'PENDING') {
-    throw new BadRequestError('Invite is not pending');
+    throw new CodedError('INVITE_NOT_PENDING', 'Invite is not pending');
   }
 
   const updatedInvite = await prisma.householdInvite.update({
@@ -834,11 +839,11 @@ export async function cancelInvite(inviteId: string, inviterId: string) {
   }
 
   if (invite.inviterId !== inviterId) {
-    throw new BadRequestError('You are not authorized to cancel this invite');
+    throw new CodedError('INVITE_NOT_YOURS', 'You are not authorized to cancel this invite');
   }
 
   if (invite.status !== 'PENDING') {
-    throw new BadRequestError('Invite is not pending');
+    throw new CodedError('INVITE_NOT_PENDING', 'Invite is not pending');
   }
 
   const updatedInvite = await prisma.householdInvite.update({

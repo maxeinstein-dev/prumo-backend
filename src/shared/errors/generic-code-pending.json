@@ -1,6 +1,4 @@
 {
-  "modules/auth/local.service.ts": 2,
-  "modules/households/households.service.ts": 21,
   "modules/open-finance/open-finance.links.ts": 4,
   "modules/open-finance/open-finance.savings.service.ts": 1
 }
