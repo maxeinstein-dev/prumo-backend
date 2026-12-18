@@ -1,5 +1,5 @@
 import { Prisma } from '../../generated/prisma/client.js';
-import { CodedError, ConflictError } from '../../shared/errors/app-error.js';
+import { CodedError } from '../../shared/errors/app-error.js';
 import type { ErrorCode } from '../../shared/errors/error-codes.js';
 import { normalizeLabel } from '../transactions/maxfin-import.helpers.js';
 
@@ -22,17 +22,17 @@ export interface CodedConflict {
   message: string;
 }
 
-/** A plain sentence still answers with the generic CONFLICT: only the payroll passes one now (P49 ticket 16). */
-type Conflict = string | CodedConflict;
+/** Every race carries its own code (P49 ticket 16 removed the last plain sentence, the payroll's). */
+type Conflict = CodedConflict;
 
 function conflictError(conflict: Conflict): Error {
-  return typeof conflict === 'string' ? new ConflictError(conflict) : new CodedError(conflict.code, conflict.message);
+  return new CodedError(conflict.code, conflict.message);
 }
 
 /**
  * Runs a write, answering 409 when it loses a race instead of surfacing a 500: `message` when a unique key is
- * taken, `goneMessage` (default: the same) when a row it points to was deleted meanwhile (foreign key). Each may be a
- * plain sentence (generic CONFLICT) or `{ code, message }` with a code of the catalog.
+ * taken, `goneMessage` (default: the same) when a row it points to was deleted meanwhile (foreign key). Each is
+ * `{ code, message }` with a 409 code of the catalog.
  */
 export async function conflictOnUnique<T>(message: Conflict, run: () => Promise<T>): Promise<T>;
 export async function conflictOnUnique<T>(message: Conflict, goneMessage: Conflict, run: () => Promise<T>): Promise<T>;

@@ -812,6 +812,135 @@
     "params": []
   },
   {
+    "code": "PAYROLL_ACCOUNT_IS_CARD",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_CALC_ONLY_PER_DAY",
+    "status": 400,
+    "params": [
+      "fields"
+    ]
+  },
+  {
+    "code": "PAYROLL_CITY_NEEDS_UF",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_DATE_TAKEN",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_END_BEFORE_ADMISSION",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_EVENTS_RANGE_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_FGTS_BIRTHDAY_MONTH",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_FGTS_TERMINATION_EXTRAS",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_FORECAST_ONLY_CLT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_PAY_DAY_REQUIRED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_PER_DAY_MUST_BE_EARNING",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_PER_DAY_OUTSIDE_BASES",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_RECURRENCE_CREATE_OR_LINK",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_RECURRENCE_IN_USE",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_RECURRENCE_NEEDS_ACCOUNT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_RECURRENCE_NEEDS_GROSS",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_RECURRENCE_NOT_CASH",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_RECURRENCE_NOT_INCOME",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_REMOVED_MEANWHILE",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_SALARY_RECURRENCE_EXISTS",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_SIMULATION_OUT_OF_REACH",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_THIRTEENTH_ORDER",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_UF_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_VACATION_CHOOSE_ONE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_VACATION_OVER_30_DAYS",
+    "status": 400,
+    "params": [
+      "max"
+    ]
+  },
+  {
     "code": "PERSON_ALREADY_LINKED",
     "status": 409,
     "params": []
@@ -1296,7 +1425,11 @@
   {
     "code": "SIMILAR_SALARY_RECURRENCE",
     "status": 409,
-    "params": []
+    "params": [
+      "id",
+      "description",
+      "amount"
+    ]
   },
   {
     "code": "SPLIT_AMOUNT_BELOW_SHARES",

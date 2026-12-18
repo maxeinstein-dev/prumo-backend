@@ -182,10 +182,13 @@ describe('split refusals carry their own code (P49 ticket 07)', () => {
     expect([...declared].sort()).toEqual(Object.keys(params ?? {}).sort());
   });
 
-  it('a race still answered by a plain message keeps the generic CONFLICT (callers of other areas, until their ticket)', async () => {
-    const error = await refusal(() => conflictOnUnique('That name is taken', async () => {
+  it('a race always carries its own code: a plain sentence no longer compiles (P49 ticket 16 removed the last one)', async () => {
+    // @ts-expect-error a plain sentence is not a { code, message } of the catalog
+    const plain = () => conflictOnUnique('That name is taken', async () => 1);
+    expect(typeof plain).toBe('function');
+    const error = await refusal(() => conflictOnUnique({ code: 'PAYROLL_DATE_TAKEN', message: 'There is already a salary starting that day' }, async () => {
       throw { code: 'P2002' };
     }));
-    expect(error).toMatchObject({ code: 'CONFLICT', statusCode: 409, message: 'That name is taken' });
+    expect(error).toMatchObject({ code: 'PAYROLL_DATE_TAKEN', statusCode: 409, message: 'There is already a salary starting that day' });
   });
 });

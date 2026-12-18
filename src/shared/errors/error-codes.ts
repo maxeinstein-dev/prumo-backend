@@ -60,8 +60,8 @@ export const ERROR_CODES = {
   CAPTURE_OVER_LIMIT: { status: 409 },
   CAPTURE_BILL_PAYMENT: { status: 409 },
 
-  // Payroll (SimilarSalaryRecurrenceError; its three `details` fields move to params in ticket 16)
-  SIMILAR_SALARY_RECURRENCE: { status: 409 },
+  // Payroll (SimilarSalaryRecurrenceError): the candidate in params (P49 ticket 16), and in `details` as before for an old app
+  SIMILAR_SALARY_RECURRENCE: { status: 409, params: ['id', 'description', 'amount'] },
 
   // Recurrences: the occurrence a launch from the cash flow names (P48 07, POST /transactions with occurrenceOf)
   RECURRING_OCCURRENCE_MOVED: { status: 409 },
@@ -358,6 +358,37 @@ export const ERROR_CODES = {
   STUDY_ALREADY_HELD: { status: 409 },
   STUDY_LIST_FULL: { status: 400, params: ['max'] },
   STUDY_REMOVE_NOT_STUDY: { status: 400 },
+  // P49 ticket 16: the Income screen (the job and its salary recurrence, payslip items and their values, vacations, 13th,
+  // FGTS balance, withdrawals and mode, the salary simulator and the forecast). One code for each reason the person
+  // understands: "the recurrence already feeds something" covers the salary and the benefits, checked or lost in a race
+  // (PAYROLL_RECURRENCE_IN_USE); "a record already starts that day" covers the salary, the item value, the FGTS balance and
+  // mode (PAYROLL_DATE_TAKEN); a row deleted while saving is PAYROLL_REMOVED_MEANWHILE. The owner is
+  // EMPLOYMENT_OWNER_REQUIRED (ticket 08).
+  PAYROLL_ACCOUNT_IS_CARD: { status: 400 },
+  PAYROLL_RECURRENCE_NOT_INCOME: { status: 400 },
+  PAYROLL_RECURRENCE_IN_USE: { status: 409 },
+  PAYROLL_UF_INVALID: { status: 400 },
+  PAYROLL_CITY_NEEDS_UF: { status: 400 },
+  PAYROLL_END_BEFORE_ADMISSION: { status: 400 },
+  PAYROLL_THIRTEENTH_ORDER: { status: 400 },
+  PAYROLL_RECURRENCE_CREATE_OR_LINK: { status: 400 },
+  PAYROLL_RECURRENCE_NEEDS_ACCOUNT: { status: 400 },
+  PAYROLL_RECURRENCE_NEEDS_GROSS: { status: 400 },
+  PAYROLL_SALARY_RECURRENCE_EXISTS: { status: 409 },
+  PAYROLL_REMOVED_MEANWHILE: { status: 409 },
+  PAYROLL_DATE_TAKEN: { status: 409 },
+  PAYROLL_FGTS_BIRTHDAY_MONTH: { status: 400 },
+  PAYROLL_FGTS_TERMINATION_EXTRAS: { status: 400 },
+  PAYROLL_VACATION_CHOOSE_ONE: { status: 400 },
+  PAYROLL_VACATION_OVER_30_DAYS: { status: 400, params: ['max'] },
+  PAYROLL_CALC_ONLY_PER_DAY: { status: 400, params: ['fields'] },
+  PAYROLL_PER_DAY_MUST_BE_EARNING: { status: 400 },
+  PAYROLL_PER_DAY_OUTSIDE_BASES: { status: 400 },
+  PAYROLL_PAY_DAY_REQUIRED: { status: 400 },
+  PAYROLL_RECURRENCE_NOT_CASH: { status: 400 },
+  PAYROLL_SIMULATION_OUT_OF_REACH: { status: 400 },
+  PAYROLL_EVENTS_RANGE_INVALID: { status: 400 },
+  PAYROLL_FORECAST_ONLY_CLT: { status: 400 },
 
   // Open Finance (Pluggy failures)
   OPEN_FINANCE_NOT_CONFIGURED: { status: 503 },
