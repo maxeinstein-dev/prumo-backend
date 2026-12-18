@@ -21,8 +21,6 @@
   "modules/payroll/payroll.service.ts": 25,
   "modules/people/people.common.ts": 1,
   "modules/review/review.service.ts": 8,
-  "modules/savings-goals/savings-goals.contributions.ts": 7,
-  "modules/savings-goals/savings-goals.service.ts": 10,
   "modules/transactions/card-ofx-import.routes.ts": 2,
   "modules/transactions/card-ofx-import.service.ts": 22,
   "modules/transactions/card-ofx-review.service.ts": 5,

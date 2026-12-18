@@ -370,6 +370,58 @@
     "params": []
   },
   {
+    "code": "GOAL_CONTRIBUTION_DATE_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "GOAL_CONTRIBUTION_DUPLICATE",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "GOAL_CONTRIBUTION_EXCEEDS_TARGET",
+    "status": 400,
+    "params": [
+      "max"
+    ]
+  },
+  {
+    "code": "GOAL_CURRENT_OVER_TARGET",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "GOAL_DUE_MONTH_ONLY_PROVISION",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "GOAL_HELD_IN_POSITIONS",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "GOAL_NEEDS_CONTRIBUTION_DAY",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "GOAL_NOTHING_PLANNED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "GOAL_NO_ACCOUNT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "GOAL_PROVISION_NEEDS_DUE_MONTH",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "HOUSEHOLD_NOT_FOUND",
     "status": 404,
     "params": []

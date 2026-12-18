@@ -1,6 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { NotFoundError, BadRequestError } from '../../shared/errors/index.js';
+import { NotFoundError, CodedError } from '../../shared/errors/index.js';
 import type {
   CreateSavingsGoalInput,
   UpdateSavingsGoalInput,
@@ -25,15 +25,15 @@ interface PlanState {
 /** Cross-field rules of the planned contribution, checked on the resulting state (so partial updates cannot break them). */
 export function assertPlanConsistent(s: PlanState): void {
   if (s.kind === 'PROVISION') {
-    if (!s.dueMonth) throw new BadRequestError('A provision needs the month it is due (dueMonth)');
-    if (!s.accountId) throw new BadRequestError('A provision needs the account the money is kept in');
-    if (s.contributionDay === null) throw new BadRequestError('A provision needs the day of the month to put money aside (contributionDay)');
+    if (!s.dueMonth) throw new CodedError('GOAL_PROVISION_NEEDS_DUE_MONTH', 'A provision needs the month it is due (dueMonth)');
+    if (!s.accountId) throw new CodedError('GOAL_NO_ACCOUNT', 'A provision needs the account the money is kept in');
+    if (s.contributionDay === null) throw new CodedError('GOAL_NEEDS_CONTRIBUTION_DAY', 'A provision needs the day of the month to put money aside (contributionDay)');
   } else if (s.dueMonth) {
-    throw new BadRequestError('dueMonth is only for provisions');
+    throw new CodedError('GOAL_DUE_MONTH_ONLY_PROVISION', 'dueMonth is only for provisions');
   }
   if (s.monthlyContribution !== null) {
-    if (!s.accountId) throw new BadRequestError('A monthly contribution needs the account the money is kept in');
-    if (s.contributionDay === null) throw new BadRequestError('A monthly contribution needs the day of the month (contributionDay)');
+    if (!s.accountId) throw new CodedError('GOAL_NO_ACCOUNT', 'A monthly contribution needs the account the money is kept in');
+    if (s.contributionDay === null) throw new CodedError('GOAL_NEEDS_CONTRIBUTION_DAY', 'A monthly contribution needs the day of the month (contributionDay)');
   }
 }
 
@@ -103,7 +103,7 @@ async function assertAccountOfHousehold(accountId: string, householdId: string) 
 export async function createSavingsGoal(input: CreateSavingsGoalInput) {
   // householdId must be provided (resolved in routes via ensurePersonalHousehold)
   if (!input.householdId) {
-    throw new BadRequestError('householdId is required');
+    throw new CodedError('REQUEST_INCOMPLETE', 'householdId is required');
   }
   const householdId = input.householdId;
 
@@ -111,7 +111,7 @@ export async function createSavingsGoal(input: CreateSavingsGoalInput) {
 
   // Verify current amount doesn't exceed target
   if (currentAmount > targetAmount) {
-    throw new BadRequestError('Current amount cannot exceed target amount');
+    throw new CodedError('GOAL_CURRENT_OVER_TARGET', 'Current amount cannot exceed target amount');
   }
 
   assertPlanConsistent({
@@ -245,7 +245,7 @@ export async function updateSavingsGoal(goalId: string, input: UpdateSavingsGoal
   const newTargetAmount = input.targetAmount ?? existingGoal.targetAmount.toNumber();
 
   if (!fromPositions && newCurrentAmount > newTargetAmount) {
-    throw new BadRequestError('Current amount cannot exceed target amount');
+    throw new CodedError('GOAL_CURRENT_OVER_TARGET', 'Current amount cannot exceed target amount');
   }
 
   // Resulting plan state: what is sent wins, the rest stays
@@ -310,8 +310,11 @@ export async function addToSavingsGoal(
   const target = goal.targetAmount.toNumber();
 
   if (newAmount > target) {
-    throw new BadRequestError(
-      `Adding this amount would exceed the target. Maximum allowed: ${target - goal.currentAmount.toNumber()}`
+    // The sentence keeps the plain subtraction it always had; params.max is the same amount in exact cents
+    throw new CodedError(
+      'GOAL_CONTRIBUTION_EXCEEDS_TARGET',
+      `Adding this amount would exceed the target. Maximum allowed: ${target - goal.currentAmount.toNumber()}`,
+      { max: (toCents(target) - toCents(goal.currentAmount.toNumber())) / 100 }
     );
   }
 
