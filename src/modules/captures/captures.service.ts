@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { AppError, BadRequestError, ConflictError, NotFoundError, PersonIsSelfError } from '../../shared/errors/index.js';
+import { AppError, BadRequestError, ConflictError, NotFoundError, PersonIsSelfError, type ErrorCode } from '../../shared/errors/index.js';
 import { buildPaginationArgs, createPaginatedResponse } from '../../shared/utils/pagination.js';
 import { createInstallmentRowsInTx, createTransaction, createTransfer, getTransactionWithHousehold, resolveAccountForTransaction } from '../transactions/transactions.service.js';
 import type { CreateTransactionInput } from '../transactions/transactions.schema.js';
@@ -930,7 +930,7 @@ export async function reparseCaptures(householdId: string): Promise<ReparseResul
 // has; everything else comes from the server (see capture-quick.ts).
 // ---------------------------------------------------------------------------------------------------------------
 
-const QUICK_REFUSAL_CODES: Record<QuickRefusal, string> = {
+const QUICK_REFUSAL_CODES: Record<QuickRefusal, ErrorCode> = {
   incomplete: 'CAPTURE_INCOMPLETE',
   'own-transfer': 'CAPTURE_OWN_TRANSFER',
   investment: 'CAPTURE_INVESTMENT',

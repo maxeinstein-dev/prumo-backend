@@ -1,10 +1,11 @@
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { ZodError } from 'zod';
-import { AppError, TooManyRequestsError, ValidationError } from './app-error.js';
+import { AppError, type CodedError, TooManyRequestsError, ValidationError } from './app-error.js';
+import type { ErrorCode } from './error-codes.js';
 import { isDevelopment } from '../config/env.js';
 
 /** Codes for the Fastify/plugin client errors that carry no AppError code of their own. */
-const CLIENT_ERROR_CODES: Record<number, string> = {
+const CLIENT_ERROR_CODES: Record<number, ErrorCode> = {
   413: 'PAYLOAD_TOO_LARGE',
   415: 'UNSUPPORTED_MEDIA_TYPE',
   429: 'TOO_MANY_REQUESTS',
@@ -16,9 +17,11 @@ const GENERIC_MESSAGE = 'An unexpected error occurred';
 interface ErrorResponse {
   success: false;
   error: {
-    code: string;
+    code: ErrorCode;
     message: string;
     details?: Record<string, string[]>;
+    /** P49: the values the app puts in its own text; only when the error has them */
+    params?: Record<string, string | number>;
     stack?: string;
   };
 }
@@ -74,6 +77,7 @@ export function errorHandler(
         message: error.statusCode >= 500 && !isDevelopment ? GENERIC_MESSAGE : error.message,
         // AppError resets the prototype chain, so test the field instead of using instanceof on the subclass
         ...('details' in error && { details: (error as ValidationError).details }),
+        ...((error as CodedError).params !== undefined && { params: (error as CodedError).params }),
         ...(isDevelopment && { stack: error.stack }),
       },
     };

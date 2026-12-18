@@ -3,7 +3,7 @@ import { autoConfirmYieldsQuietly } from '../captures/capture-yield.js';
 import { z } from 'zod';
 
 import { prisma } from '../../shared/db/prisma.js';
-import { AppError, NotFoundError } from '../../shared/errors/app-error.js';
+import { CodedError, NotFoundError } from '../../shared/errors/app-error.js';
 import { authMiddleware } from '../../shared/middleware/auth.middleware.js';
 import { ensurePersonalHousehold, requireEditor, requireHouseholdMember } from '../../shared/middleware/authorization.middleware.js';
 import { balanceChecks, type BalancesDb } from './open-finance.balances.js';
@@ -73,14 +73,14 @@ const objectResponse = {
 } as const;
 
 /** Pluggy failures as API errors with fixed texts (never the keys, never Pluggy's own message). */
-function toAppError(error: PluggyError): AppError {
+function toAppError(error: PluggyError): CodedError {
   switch (error.kind) {
     case 'not_configured':
-      return new AppError('Open Finance is not configured on this server', 503, 'OPEN_FINANCE_NOT_CONFIGURED');
+      return new CodedError('OPEN_FINANCE_NOT_CONFIGURED', 'Open Finance is not configured on this server');
     case 'auth':
-      return new AppError('Pluggy refused the server credentials', 502, 'OPEN_FINANCE_AUTH_FAILED');
+      return new CodedError('OPEN_FINANCE_AUTH_FAILED', 'Pluggy refused the server credentials');
     default:
-      return new AppError(error.message, 502, 'OPEN_FINANCE_UNAVAILABLE');
+      return new CodedError('OPEN_FINANCE_UNAVAILABLE', error.message);
   }
 }
 

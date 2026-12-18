@@ -223,7 +223,7 @@ vi.mock('../transactions/transactions.service.js', () => ({
   }),
   getTransactionWithHousehold: vi.fn(async (id: string, householdId: string) => {
     const row = store.transactions.find((t) => t.id === id && t.householdId === householdId);
-    if (!row) throw Object.assign(new Error('Transaction not found'), { statusCode: 404, code: 'NOT_FOUND' });
+    if (!row) throw Object.assign(new Error('Transaction not found'), { statusCode: 404, code: 'TRANSACTION_NOT_FOUND' });
     return { ...row };
   }),
 }));

@@ -1,16 +1,18 @@
+import { ERROR_CODES, notFoundCode, type ErrorCode } from './error-codes.js';
+
 /**
  * Base application error with HTTP status codes
- * All custom errors should extend this class
+ * All custom errors should extend this class. The code must be in the catalog (error-codes.ts, P49).
  */
 export class AppError extends Error {
   public readonly statusCode: number;
-  public readonly code: string;
+  public readonly code: ErrorCode;
   public readonly isOperational: boolean;
 
   constructor(
     message: string,
     statusCode: number = 500,
-    code: string = 'INTERNAL_ERROR',
+    code: ErrorCode = 'INTERNAL_ERROR',
     isOperational: boolean = true
   ) {
     super(message);
@@ -23,6 +25,21 @@ export class AppError extends Error {
 
     // Set the prototype explicitly for proper instanceof checks
     Object.setPrototypeOf(this, AppError.prototype);
+  }
+}
+
+/**
+ * P49: a refusal with its own code. The status comes from the catalog, so the compiler refuses a code that is not there.
+ * `message` stays the English sentence (log text, and what an old app still shows); `params` carries the values the app
+ * puts in its own text (`{name}`, `{max}`; money as a number in reais).
+ */
+export class CodedError extends AppError {
+  // `declare`: no own property when there are no params, so the response stays as it was
+  declare public readonly params?: Record<string, string | number>;
+
+  constructor(code: ErrorCode, message: string, params?: Record<string, string | number>) {
+    super(message, ERROR_CODES[code].status, code);
+    if (params !== undefined) this.params = params;
   }
 }
 
@@ -68,9 +85,10 @@ export class InsufficientRoleError extends AppError {
 // NOT FOUND ERRORS (404)
 // ============================================================================
 
+/** 404 whose code names the resource (TRANSACTION_NOT_FOUND, …; NOT_FOUND_RESOURCES), or NOT_FOUND for a label outside the list */
 export class NotFoundError extends AppError {
   constructor(resource: string = 'Resource') {
-    super(`${resource} not found`, 404, 'NOT_FOUND');
+    super(`${resource} not found`, 404, notFoundCode(resource));
   }
 }
 

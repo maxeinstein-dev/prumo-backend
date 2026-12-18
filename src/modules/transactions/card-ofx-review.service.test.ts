@@ -199,7 +199,7 @@ describe('applyReviewActions', () => {
   });
 
   it('counts a row that vanished between the check and the write as skipped', async () => {
-    fakeServices.deleteTransaction.mockRejectedValueOnce(Object.assign(new Error('gone'), { code: 'NOT_FOUND' }));
+    fakeServices.deleteTransaction.mockRejectedValueOnce(Object.assign(new Error('Transaction not found'), { statusCode: 404, code: 'TRANSACTION_NOT_FOUND' }));
 
     const result = await applyReviewActions({
       account: card,
@@ -261,7 +261,7 @@ describe('applyReviewActions', () => {
 
   it('keeps the tombstone when the row was deleted by someone else meanwhile (the loser of a race)', async () => {
     seedRef({ householdId: HH, transactionId: rows.tied.id, ref: 'deleted:maxfin:2026-01:credit:3' });
-    fakeServices.deleteTransaction.mockRejectedValueOnce(Object.assign(new Error('gone'), { code: 'NOT_FOUND' }));
+    fakeServices.deleteTransaction.mockRejectedValueOnce(Object.assign(new Error('Transaction not found'), { statusCode: 404, code: 'TRANSACTION_NOT_FOUND' }));
 
     const result = await applyReviewActions({ account: card, actions: [{ transactionId: rows.b.id, action: 'delete' }] });
 

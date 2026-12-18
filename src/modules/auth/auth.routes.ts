@@ -9,7 +9,7 @@ import { processReferralCode } from '../users/referrals.service.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { env, isLocalAuth } from '../../shared/config/env.js';
 import { PASSWORD_MAX_BYTES, discardRegisteredUser, login, register } from './local.service.js';
-import { UnauthorizedError } from '../../shared/errors/index.js';
+import { UnauthorizedError, errorReply } from '../../shared/errors/index.js';
 
 /**
  * Resolve the current DB user in both auth modes.
@@ -40,6 +40,8 @@ const errorResponseSchema = {
       properties: {
         code: { type: 'string' },
         message: { type: 'string' },
+        // P49: the values the app puts in its own text (fields the schema does not name are dropped)
+        params: { type: 'object', additionalProperties: true },
       },
     },
   },
@@ -274,17 +276,13 @@ export async function authRoutes(app: FastifyInstance) {
     },
     async (request, reply) => {
       if (!isLocalAuth) {
-        return reply.code(404).send({
-          success: false,
-          error: { code: 'NOT_FOUND', message: 'Local registration is not available in firebase auth mode' },
-        });
+        const refusal = errorReply('NOT_FOUND', 'Local registration is not available in firebase auth mode');
+        return reply.code(refusal.status).send(refusal.body);
       }
 
       if (!env.AUTH_ALLOW_REGISTRATION) {
-        return reply.code(403).send({
-          success: false,
-          error: { code: 'REGISTRATION_DISABLED', message: 'Registration is disabled on this server' },
-        });
+        const refusal = errorReply('REGISTRATION_DISABLED', 'Registration is disabled on this server');
+        return reply.code(refusal.status).send(refusal.body);
       }
 
       const body = request.body as { email: string; password: string };
@@ -347,10 +345,8 @@ export async function authRoutes(app: FastifyInstance) {
     },
     async (request, reply) => {
       if (!isLocalAuth) {
-        return reply.code(404).send({
-          success: false,
-          error: { code: 'NOT_FOUND', message: 'Local login is not available in firebase auth mode' },
-        });
+        const refusal = errorReply('NOT_FOUND', 'Local login is not available in firebase auth mode');
+        return reply.code(refusal.status).send(refusal.body);
       }
 
       const body = request.body as { email: string; password: string };

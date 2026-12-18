@@ -1,0 +1,242 @@
+[
+  {
+    "code": "ACCOUNT_NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "BAD_REQUEST",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "BUDGET_NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_BILL_PAYMENT",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_INCOMPLETE",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_INVESTMENT",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_OVER_LIMIT",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_OWN_TRANSFER",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "CATEGORY_GROUP_NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "CATEGORY_IN_USE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CATEGORY_MERGE_BUDGET_UNRESOLVABLE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CATEGORY_MERGE_SELF",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CATEGORY_MERGE_SHARE_OVER_LIMIT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CATEGORY_MERGE_TARGET_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CATEGORY_MERGE_TYPE_MISMATCH",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CATEGORY_NAME_TAKEN",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "CATEGORY_NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "CONFLICT",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "EMAIL_NOT_VERIFIED",
+    "status": 401,
+    "params": []
+  },
+  {
+    "code": "EMPLOYMENT_NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "FORBIDDEN",
+    "status": 403,
+    "params": []
+  },
+  {
+    "code": "HOUSEHOLD_NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "INSUFFICIENT_ROLE",
+    "status": 403,
+    "params": []
+  },
+  {
+    "code": "INTERNAL_ERROR",
+    "status": 500,
+    "params": []
+  },
+  {
+    "code": "INVALID_TOKEN",
+    "status": 401,
+    "params": []
+  },
+  {
+    "code": "INVITE_NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "MEMBER_NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "OPEN_FINANCE_AUTH_FAILED",
+    "status": 502,
+    "params": []
+  },
+  {
+    "code": "OPEN_FINANCE_NOT_CONFIGURED",
+    "status": 503,
+    "params": []
+  },
+  {
+    "code": "OPEN_FINANCE_UNAVAILABLE",
+    "status": 502,
+    "params": []
+  },
+  {
+    "code": "PAYLOAD_TOO_LARGE",
+    "status": 413,
+    "params": []
+  },
+  {
+    "code": "PERSON_IS_SELF",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PERSON_NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "POSITION_NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "RATE_LIMIT_EXCEEDED",
+    "status": 429,
+    "params": []
+  },
+  {
+    "code": "RECURRING_NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "REGISTRATION_DISABLED",
+    "status": 403,
+    "params": []
+  },
+  {
+    "code": "SAVINGS_GOAL_NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "SETTLEMENT_NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "SIMILAR_SALARY_RECURRENCE",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "TOO_MANY_REQUESTS",
+    "status": 429,
+    "params": []
+  },
+  {
+    "code": "TRANSACTION_NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "UNAUTHORIZED",
+    "status": 401,
+    "params": []
+  },
+  {
+    "code": "UNSUPPORTED_MEDIA_TYPE",
+    "status": 415,
+    "params": []
+  },
+  {
+    "code": "USER_NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "VALIDATION_ERROR",
+    "status": 400,
+    "params": []
+  }
+]
