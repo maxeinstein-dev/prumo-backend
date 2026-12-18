@@ -1,5 +1,5 @@
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, NotFoundError } from '../../shared/errors/index.js';
+import { CodedError, NotFoundError } from '../../shared/errors/index.js';
 import { addMonths, effectiveMonth, effectiveMonthRangeWhere, monthDistance } from '../../shared/utils/competence.js';
 import { effectiveClosingDay } from '../accounts/closing-day.js';
 import { INVESTMENT_CONTRIBUTION_WHERE, NOT_INVOICE_PAYMENT } from '../budgets/budget-spending.js';
@@ -68,8 +68,8 @@ export async function loadPurchaseSimulation(params: PurchaseSimulationParams): 
   // A card purchase on or after the closing day goes to the next invoice (like the installment screen does)
   const defaultFirst = accountClosing !== null && Number(today.slice(8, 10)) >= accountClosing ? addMonths(currentMonth, 1) : currentMonth;
   const firstMonth = params.firstMonth ?? defaultFirst;
-  if (firstMonth < currentMonth) throw new BadRequestError('The first installment cannot be in a past month');
-  if (monthDistance(currentMonth, firstMonth) > MAX_FIRST_MONTH_AHEAD) throw new BadRequestError(`The first installment is too far ahead (at most ${MAX_FIRST_MONTH_AHEAD} months)`);
+  if (firstMonth < currentMonth) throw new CodedError('PURCHASE_SIM_FIRST_MONTH_PAST', 'The first installment cannot be in a past month');
+  if (monthDistance(currentMonth, firstMonth) > MAX_FIRST_MONTH_AHEAD) throw new CodedError('PURCHASE_SIM_FIRST_MONTH_TOO_FAR', `The first installment is too far ahead (at most ${MAX_FIRST_MONTH_AHEAD} months)`, { max: MAX_FIRST_MONTH_AHEAD });
 
   const lastMonth = addMonths(firstMonth, installments - 1);
   const months = Array.from({ length: monthDistance(currentMonth, lastMonth) + 1 }, (_, i) => addMonths(currentMonth, i));

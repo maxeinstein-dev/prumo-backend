@@ -1,6 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { NotFoundError, BadRequestError } from '../../shared/errors/index.js';
+import { NotFoundError, CodedError } from '../../shared/errors/index.js';
 import { CategoryType, getCategoriesByType, AccountType, TransactionType } from '../../shared/enums/index.js';
 import { CategoryName } from '../../shared/enums/index.js';
 import { effectiveClosingDay } from '../accounts/closing-day.js';
@@ -42,7 +42,7 @@ export const PAYMENT_DATE_IN_FUTURE = 'A data do pagamento não pode ser futura.
 
 /** A payment moves money when it is recorded, so it cannot be dated after today. */
 function assertNotFuture(date: Date | undefined): void {
-  if (date && dayString(date) > dayString(saoPauloTodayDate())) throw new BadRequestError(PAYMENT_DATE_IN_FUTURE);
+  if (date && dayString(date) > dayString(saoPauloTodayDate())) throw new CodedError('INVOICE_PAYMENT_DATE_FUTURE', PAYMENT_DATE_IN_FUTURE);
 }
 
 /** 'YYYY-MM' of an invoice ordinal (the inverse of invoiceOrdinal). */
@@ -442,7 +442,7 @@ export async function calculateCreditCardInvoice(
   }
 
   if (account.type !== AccountType.CREDIT) {
-    throw new BadRequestError('Account is not a credit card');
+    throw new CodedError('ACCOUNT_NOT_CREDIT_CARD', 'Account is not a credit card');
   }
 
   // Parse month (YYYY-MM) to start and end dates
@@ -586,13 +586,13 @@ export interface PayInvoiceOptions {
 export async function payCreditCardInvoice(input: PayInvoiceInput, options: PayInvoiceOptions = {}) {
   // householdId must be provided (resolved in routes via ensurePersonalHousehold)
   if (!input.householdId) {
-    throw new BadRequestError('householdId is required');
+    throw new CodedError('REQUEST_INCOMPLETE', 'householdId is required');
   }
   const householdId = input.householdId;
 
   // accountId must be provided (from route params)
   if (!input.accountId) {
-    throw new BadRequestError('accountId is required');
+    throw new CodedError('REQUEST_INCOMPLETE', 'accountId is required');
   }
   const accountId = input.accountId;
 
@@ -619,7 +619,7 @@ export async function payCreditCardInvoice(input: PayInvoiceInput, options: PayI
     }
 
     if (creditCard.type !== AccountType.CREDIT) {
-      throw new BadRequestError('Account is not a credit card');
+      throw new CodedError('ACCOUNT_NOT_CREDIT_CARD', 'Account is not a credit card');
     }
 
     // 2. Verify source account
@@ -632,7 +632,7 @@ export async function payCreditCardInvoice(input: PayInvoiceInput, options: PayI
     }
 
     if (sourceAccount.type === AccountType.CREDIT) {
-      throw new BadRequestError('Cannot pay invoice from credit card');
+      throw new CodedError('INVOICE_PAY_FROM_CARD', 'Cannot pay invoice from credit card');
     }
 
     // 3. What is left to pay of this invoice: the same calculation as the statement (inside this transaction)
@@ -657,7 +657,7 @@ export async function payCreditCardInvoice(input: PayInvoiceInput, options: PayI
     const amountToPay = amount ?? invoice.total;
 
     if (amountToPay <= 0) {
-      throw new BadRequestError('Payment amount must be greater than zero');
+      throw new CodedError('INVOICE_PAYMENT_ZERO', 'Payment amount must be greater than zero');
     }
 
     // 5. Create payment transaction in source account (EXPENSE: saída da conta para pagar a fatura)
@@ -780,10 +780,10 @@ export async function reverseInvoicePayment(
     throw new NotFoundError('Credit card account');
   }
   if (creditCard.type !== AccountType.CREDIT) {
-    throw new BadRequestError('Account is not a credit card');
+    throw new CodedError('ACCOUNT_NOT_CREDIT_CARD', 'Account is not a credit card');
   }
   if (!paymentTransaction.accountId) {
-    throw new BadRequestError('Payment transaction must have a source account');
+    throw new CodedError('INVOICE_NOT_A_PAYMENT', 'Payment transaction must have a source account');
   }
   const sourceAccountId = paymentTransaction.accountId;
 
@@ -844,12 +844,12 @@ export async function undoCreditCardPayment(
     }
 
     if (invoicePaymentCardId(paymentTransaction) !== input.accountId) {
-      throw new BadRequestError('Transaction is not a payment for this credit card');
+      throw new CodedError('INVOICE_NOT_A_PAYMENT', 'Transaction is not a payment for this credit card');
     }
 
     // The invoice month must be readable (columns, or the legacy text of an older payment)
     if (!invoicePaymentLink(paymentTransaction)) {
-      throw new BadRequestError('Invalid payment transaction format');
+      throw new CodedError('INVOICE_NOT_A_PAYMENT', 'Invalid payment transaction format');
     }
 
     const { creditCardAccount, sourceAccount } = await reverseInvoicePayment(tx, paymentTransaction, input.accountId);
@@ -899,7 +899,7 @@ export async function updateInvoicePayment(
     await tx.$queryRaw`SELECT id FROM transactions WHERE id = ${transactionId}::uuid FOR UPDATE`;
     const old = await tx.transaction.findFirst({ where: { id: transactionId, householdId } });
     if (!old) throw new NotFoundError('Transaction');
-    if (!old.accountId || invoicePaymentCardId(old) !== cardId) throw new BadRequestError(NOT_A_PAYMENT_ANYMORE);
+    if (!old.accountId || invoicePaymentCardId(old) !== cardId) throw new CodedError('INVOICE_PAYMENT_KEEPS_TYPE', NOT_A_PAYMENT_ANYMORE);
 
     if (
       (input.type !== undefined && input.type !== old.type) ||
@@ -909,7 +909,7 @@ export async function updateInvoicePayment(
       input.isRefund === true ||
       (input.competenceMonth !== undefined && input.competenceMonth !== null)
     ) {
-      throw new BadRequestError(NOT_A_PAYMENT_ANYMORE);
+      throw new CodedError('INVOICE_PAYMENT_KEEPS_TYPE', NOT_A_PAYMENT_ANYMORE);
     }
 
     const card = await tx.account.findFirst({ where: { id: cardId, householdId } });
@@ -917,7 +917,7 @@ export async function updateInvoicePayment(
     if (input.accountId !== undefined && input.accountId !== old.accountId) {
       const source = await tx.account.findFirst({ where: { id: input.accountId, householdId, isActive: true } });
       if (!source) throw new NotFoundError('Source account');
-      if (source.type === AccountType.CREDIT) throw new BadRequestError('Cannot pay invoice from credit card');
+      if (source.type === AccountType.CREDIT) throw new CodedError('INVOICE_PAY_FROM_CARD', 'Cannot pay invoice from credit card');
     }
 
     if (hooks.beforeWrite) await hooks.beforeWrite(tx);

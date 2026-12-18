@@ -220,6 +220,20 @@ export const ERROR_CODES = {
   ORGANIZE_LINE_COVERED_BY_PROPOSAL: { status: 400, params: ['position'] },
   ORGANIZE_LINE_REPEATED: { status: 400, params: ['position'] },
   ORGANIZE_LINE_OVER_TOTAL: { status: 400, params: ['position'] },
+  // P49 ticket 09: cards and invoices (pay an invoice, undo and edit a payment, the statement of a card) and the purchase
+  // simulator. "Not a card" reuses ACCOUNT_NOT_CREDIT_CARD (ticket 10) and "less than a cent per installment"
+  // INSTALLMENT_AMOUNT_TOO_SMALL (ticket 04). REQUEST_INCOMPLETE: a field the app always sends is missing (a programming
+  // slip, not a choice of the person); the later tickets (accounts, goals, recurrences) reuse it.
+  REQUEST_INCOMPLETE: { status: 400 },
+  INVOICE_PAYMENT_DATE_FUTURE: { status: 400 },
+  INVOICE_PAY_FROM_CARD: { status: 400 },
+  INVOICE_PAYMENT_ZERO: { status: 400 },
+  INVOICE_NOT_A_PAYMENT: { status: 400 },
+  INVOICE_PAYMENT_KEEPS_TYPE: { status: 400 },
+  PURCHASE_SIM_AMOUNT_INVALID: { status: 400 },
+  PURCHASE_SIM_INSTALLMENTS_OUT_OF_RANGE: { status: 400, params: ['max'] },
+  PURCHASE_SIM_FIRST_MONTH_PAST: { status: 400 },
+  PURCHASE_SIM_FIRST_MONTH_TOO_FAR: { status: 400, params: ['max'] },
 
   // Open Finance (Pluggy failures)
   OPEN_FINANCE_NOT_CONFIGURED: { status: 503 },

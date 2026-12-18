@@ -1,4 +1,4 @@
-import { BadRequestError } from '../../shared/errors/app-error.js';
+import { CodedError } from '../../shared/errors/app-error.js';
 import { GENERAL_BUDGET_CATEGORY } from '../../shared/enums/index.js';
 import { addMonths } from '../../shared/utils/competence.js';
 import { pickEffectiveBudgets } from '../budgets/budget-effective.js';
@@ -11,15 +11,15 @@ export const AVERAGE_MONTHS = 6;
 /**
  * Splits a purchase in whole cents: the parts add up to the total and the cents the division leaves go one each to the
  * first parts (100.00 in 3 = 33.34 + 33.33 + 33.33). Every part is at least one cent.
- * @throws BadRequestError
+ * @throws CodedError
  */
 export function splitInstallmentCents(totalCents: number, installments: number): number[] {
-  if (!Number.isInteger(totalCents) || totalCents <= 0) throw new BadRequestError('The purchase amount must be a positive value in whole cents');
+  if (!Number.isInteger(totalCents) || totalCents <= 0) throw new CodedError('PURCHASE_SIM_AMOUNT_INVALID', 'The purchase amount must be a positive value in whole cents');
   if (!Number.isInteger(installments) || installments < 1 || installments > MAX_SIMULATED_INSTALLMENTS) {
-    throw new BadRequestError(`The number of installments must be between 1 and ${MAX_SIMULATED_INSTALLMENTS}`);
+    throw new CodedError('PURCHASE_SIM_INSTALLMENTS_OUT_OF_RANGE', `The number of installments must be between 1 and ${MAX_SIMULATED_INSTALLMENTS}`, { max: MAX_SIMULATED_INSTALLMENTS });
   }
   const base = Math.floor(totalCents / installments);
-  if (base < 1) throw new BadRequestError('The amount is too small for that many installments');
+  if (base < 1) throw new CodedError('INSTALLMENT_AMOUNT_TOO_SMALL', 'The amount is too small for that many installments');
   const extra = totalCents - base * installments;
   return Array.from({ length: installments }, (_, i) => base + (i < extra ? 1 : 0));
 }
