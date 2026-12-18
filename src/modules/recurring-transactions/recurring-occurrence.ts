@@ -1,6 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
+import { BadRequestError, CodedError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
 import { isInvoicePayment } from '../transactions/invoice-payment-link.js';
 import { ADOPT_DAYS_AFTER, ADOPT_DAYS_BEFORE, adoptWindowStart, followsLastAmount, matchAdoptable } from './recurring-adopt-match.js';
 import { recurrenceNameKeys } from './recurring-aliases.js';
@@ -211,14 +211,7 @@ export async function linkExistingToOccurrence(recurringId: string, householdId:
   if (entry.recurringTransactionId) throw new ConflictError('This transaction already belongs to a recurrence');
   const batch = await forecastBatch(prisma, [recurring]);
   const isIncome = batch.isIncome(recurring);
-  if (entry.type !== (isIncome ? 'INCOME' : 'EXPENSE')) throw new BadRequestError('The transaction is not the same kind as the recurrence');
-  if (entry.isRefund || entry.installmentId || (entry.totalInstallments ?? 0) > 1 || isInvoicePayment(entry)) {
-    throw new BadRequestError('A refund, an installment or an invoice payment cannot be an occurrence of a recurrence');
-  }
-  // P44 L4: an entry paid by a person is only the occurrence of a recurrence with that same payer, and the other way round
-  if ((entry.paidByPersonId ?? null) !== (recurring.paidByPersonId ?? null)) {
-    throw new ConflictError('The payer of this entry is not the payer of the recurrence: they cannot be linked');
-  }
+  assertCanBeOccurrence(entry, recurring, isIncome);
 
   const due = dayString(recurring.nextRunAt);
   const reference = referenceMonthOf(localDate(due), recurring.competenceOffsetMonths);
@@ -239,18 +232,109 @@ export async function linkExistingToOccurrence(recurringId: string, householdId:
     const current = await tx.recurringTransaction.findFirst({ where: { id: recurringId, householdId }, select: { nextRunAt: true } });
     if (!current || dayString(current.nextRunAt) !== due) throw new ConflictError('This occurrence was already generated, paid or skipped');
     if (await occurrenceHeld(tx, householdId, recurring, due)) throw new ConflictError('This month already has an occurrence of the recurrence');
-    const linked = await linkRowToOccurrence(tx, {
-      householdId,
-      recurringId: recurring.id,
-      entry: { id: entry.id, day: entryDay, competenceMonth: entry.competenceMonth },
-      due,
-      reference,
-      plannedAmount: full,
-      advance: { from: due, to: dayString(calculateNextRunDate(localDate(due), recurring.frequency, anchorDayOf(recurring.startDate))) },
-    });
-    if (!linked) throw new ConflictError('This transaction already belongs to a recurrence');
-    const nextRunAt = calculateNextRunDate(localDate(due), recurring.frequency, anchorDayOf(recurring.startDate));
-    await tx.recurringTransaction.update({ where: { id: recurringId }, data: { lastRunDate: localDate(due), nextRunAt } });
-    return { transaction: { id: entry.id, recurringTransactionId: recurring.id }, nextRunAt: dayString(nextRunAt) };
+    const nextRunAt = await linkAndAdvanceInTx(tx, { householdId, recurring, entry: { id: entry.id, day: entryDay, competenceMonth: entry.competenceMonth }, due, reference, full });
+    return { transaction: { id: entry.id, recurringTransactionId: recurring.id }, nextRunAt };
+  });
+}
+
+type ActiveRecurrence = Awaited<ReturnType<typeof loadActive>>;
+
+/** What may be the occurrence of a recurrence: the same kind, a plain entry (no refund, installment or invoice payment), the same payer. */
+function assertCanBeOccurrence(
+  entry: { type: string; isRefund: boolean; installmentId: string | null; totalInstallments: number | null; attachmentUrl: string | null; invoicePaymentAccountId?: string | null; paidByPersonId: string | null },
+  recurring: Pick<ActiveRecurrence, 'paidByPersonId'>,
+  isIncome: boolean,
+): void {
+  if (entry.type !== (isIncome ? 'INCOME' : 'EXPENSE')) throw new BadRequestError('The transaction is not the same kind as the recurrence');
+  if (entry.isRefund || entry.installmentId || (entry.totalInstallments ?? 0) > 1 || isInvoicePayment(entry)) {
+    throw new BadRequestError('A refund, an installment or an invoice payment cannot be an occurrence of a recurrence');
+  }
+  // P44 L4: an entry paid by a person is only the occurrence of a recurrence with that same payer, and the other way round
+  if ((entry.paidByPersonId ?? null) !== (recurring.paidByPersonId ?? null)) {
+    throw new ConflictError('The payer of this entry is not the payer of the recurrence: they cannot be linked');
+  }
+}
+
+/**
+ * Links the entry as the occurrence of `due` (linkRowToOccurrence: planned amount, competence month, mark, default split)
+ * and moves the recurrence on, remembering where from so the undo puts it back. Inside the transaction holding the lock.
+ * @returns 'YYYY-MM-DD' the recurrence moved on to
+ */
+async function linkAndAdvanceInTx(
+  tx: Prisma.TransactionClient,
+  params: { householdId: string; recurring: ActiveRecurrence; entry: { id: string; day: string; competenceMonth: string | null }; due: string; reference: string; full: number },
+): Promise<string> {
+  const { householdId, recurring, entry, due, reference, full } = params;
+  const nextRunAt = calculateNextRunDate(localDate(due), recurring.frequency, anchorDayOf(recurring.startDate));
+  const linked = await linkRowToOccurrence(tx, {
+    householdId,
+    recurringId: recurring.id,
+    entry,
+    due,
+    reference,
+    plannedAmount: full,
+    advance: { from: due, to: dayString(nextRunAt) },
+  });
+  if (!linked) throw new ConflictError('This transaction already belongs to a recurrence');
+  await tx.recurringTransaction.update({ where: { id: recurring.id }, data: { lastRunDate: localDate(due), nextRunAt } });
+  return dayString(nextRunAt);
+}
+
+/**
+ * P48 07: "Lançar a partir deste" in the cash flow. The entry typed in the form IS the next occurrence of the recurrence,
+ * whatever its date and amount (the user said so): it is created and linked in ONE database transaction (POST
+ * /transactions with `occurrenceOf`), through the same link as "Já paguei" (linkAndAdvanceInTx). Three steps:
+ *  1. `prepareOccurrenceLaunch`, before the transaction: the recurrence is active and still stands on `dueDate`;
+ *  2. `lockOccurrenceLaunchInTx`, first thing inside it: the recurrence lock, then the same checks again (a second tap or
+ *     the job may have moved it meanwhile) and the month not held by another entry;
+ *  3. `linkLaunchedInTx`, after the row is written: the entry may be the occurrence, then link and advance.
+ * Any refusal rolls the whole transaction back: no loose entry.
+ */
+export interface OccurrenceLaunch {
+  recurring: ActiveRecurrence;
+  due: string;
+  reference: string;
+  /** The full forecast of the occurrence: the planned amount of the entry. */
+  full: number;
+  isIncome: boolean;
+}
+
+/** The occurrence is no longer the next one (a second tap, the job, a skip): 409 with its own code (P49), nothing created. */
+const occurrenceMoved = () => new CodedError('RECURRING_OCCURRENCE_MOVED', 'This occurrence was already generated, paid or skipped');
+
+export async function prepareOccurrenceLaunch(householdId: string, input: { recurringId: string; dueDate: string }): Promise<OccurrenceLaunch> {
+  // Unknown or of another household: 404; inactive or ended: 400 (loadActive, the same answers as "Já paguei")
+  const recurring = await loadActive(input.recurringId, householdId);
+  const due = dayString(recurring.nextRunAt);
+  if (input.dueDate !== due) throw occurrenceMoved();
+  const batch = await forecastBatch(prisma, [recurring]);
+  const reference = referenceMonthOf(localDate(due), recurring.competenceOffsetMonths);
+  return { recurring, due, reference, full: batch.expected(recurring, reference).amount, isIncome: batch.isIncome(recurring) };
+}
+
+export async function lockOccurrenceLaunchInTx(tx: Prisma.TransactionClient, householdId: string, launch: OccurrenceLaunch): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey(launch.recurring.id)}))`;
+  const current = await tx.recurringTransaction.findFirst({ where: { id: launch.recurring.id, householdId }, select: { nextRunAt: true, isActive: true } });
+  if (!current) throw new NotFoundError('Recurring transaction');
+  if (!current.isActive || dayString(current.nextRunAt) !== launch.due) throw occurrenceMoved();
+  // The month already has an entry linked to the recurrence (linked by hand or by similarity): it is not owed again
+  if (await occurrenceHeld(tx, householdId, launch.recurring, launch.due)) {
+    throw new CodedError('RECURRING_OCCURRENCE_HELD', 'This month already has an occurrence of the recurrence');
+  }
+}
+
+/** @returns 'YYYY-MM-DD' the recurrence moved on to */
+export async function linkLaunchedInTx(tx: Prisma.TransactionClient, householdId: string, launch: OccurrenceLaunch, transactionId: string): Promise<string> {
+  const entry = await tx.transaction.findFirst({ where: { id: transactionId, householdId } });
+  if (!entry) throw new NotFoundError('Transaction');
+  // The same refusals as "Já paguei" (another kind, a refund or installment, another payer): the whole creation rolls back
+  assertCanBeOccurrence(entry, launch.recurring, launch.isIncome);
+  return linkAndAdvanceInTx(tx, {
+    householdId,
+    recurring: launch.recurring,
+    entry: { id: entry.id, day: dayString(entry.date), competenceMonth: entry.competenceMonth },
+    due: launch.due,
+    reference: launch.reference,
+    full: launch.full,
   });
 }

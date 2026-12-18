@@ -68,6 +68,14 @@ export const createTransactionSchema = z.object({
   // Split expense fields (only for EXPENSE transactions in shared households)
   isSplit: z.boolean().optional().default(false),
   splits: z.array(transactionSplitInputSchema).optional(), // Array of splits when isSplit is true
+  // P48 07: "Lançar a partir deste" in the cash flow: the entry IS the next occurrence of this recurrence (linked and the
+  // recurrence moved on in the same database transaction). `dueDate` guards against a second tap (409).
+  occurrenceOf: z
+    .object({
+      recurringId: z.string().uuid(),
+      dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'dueDate must be YYYY-MM-DD'),
+    })
+    .optional(),
 }).refine((data) => {
   // An expense paid by another person has no account (the service checks the rest and answers with the reason)
   if (data.paidByPersonId) {
@@ -96,6 +104,10 @@ export const createTransactionSchema = z.object({
 }, {
   message: 'competenceMonth only applies to INCOME and EXPENSE transactions',
   path: ['competenceMonth'],
+}).refine((data) => !(data.occurrenceOf && (data.recurringTransactionId || (data.type !== undefined && data.type !== TransactionType.INCOME && data.type !== TransactionType.EXPENSE))), {
+  // P48 07: the occurrence is named once, and only an income or an expense is the occurrence of a recurrence
+  message: 'occurrenceOf only applies to INCOME and EXPENSE transactions, without recurringTransactionId',
+  path: ['occurrenceOf'],
 }).refine((data) => {
   // If isSplit is true, splits array must be provided and not empty
   if (data.isSplit === true) {

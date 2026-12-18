@@ -214,6 +214,20 @@ export async function dashboardRoutes(app: FastifyInstance) {
           canPayNow: { type: 'boolean' },
         },
       },
+      // P48 07: the next occurrence of a recurrence only; what "Lançar a partir deste" opens the form with
+      launch: {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: ['recurrence'] },
+          recurringId: { type: 'string' },
+          dueDate: { type: 'string' },
+          type: { type: 'string', enum: ['INCOME', 'EXPENSE'] },
+          categoryName: { type: 'string' },
+          accountId: { type: 'string' },
+          description: { type: 'string' },
+          amount: { type: 'number' },
+        },
+      },
     },
   };
   app.get('/cash-flow', {
