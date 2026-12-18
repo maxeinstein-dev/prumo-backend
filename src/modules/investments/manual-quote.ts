@@ -1,6 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError } from '../../shared/errors/index.js';
+import { CodedError } from '../../shared/errors/index.js';
 import { quoteKeyOf } from './crypto.js';
 import type { ManualQuoteInput } from './investments.schema.js';
 
@@ -28,8 +28,8 @@ export interface SavedQuote {
 
 export async function saveManualQuote(position: QuotablePosition, input: ManualQuoteInput): Promise<SavedQuote> {
   const key = quoteKeyOf(position);
-  if (!key || !position.ticker) throw new BadRequestError('Only a stock exchange or crypto position has a quote');
-  if (position.closedAt) throw new BadRequestError('The position is closed');
+  if (!key || !position.ticker) throw new CodedError('QUOTE_ONLY_STOCK_EXCHANGE', 'Only a stock exchange or crypto position has a quote');
+  if (position.closedAt) throw new CodedError('POSITION_CLOSED', 'The position is closed');
   const date = new Date(`${input.date}T00:00:00.000Z`);
   const close = new Prisma.Decimal(input.close);
   await prisma.assetQuote.upsert({

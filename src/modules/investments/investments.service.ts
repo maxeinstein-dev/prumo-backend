@@ -1,6 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
+import { CodedError, NotFoundError } from '../../shared/errors/index.js';
 import { AccountType } from '../../shared/enums/index.js';
 import {
   computePosition,
@@ -110,8 +110,8 @@ export async function loadPosition(positionId: string): Promise<PositionRow> {
 }
 
 function assertInvestmentAccount(account: AccountRow, write: boolean): void {
-  if (account.type !== AccountType.INVESTMENT) throw new BadRequestError('Only an investment account holds positions');
-  if (write && !account.isActive) throw new BadRequestError('The account is inactive');
+  if (account.type !== AccountType.INVESTMENT) throw new CodedError('POSITION_ACCOUNT_NOT_INVESTMENT', 'Only an investment account holds positions');
+  if (write && !account.isActive) throw new CodedError('POSITION_ACCOUNT_INACTIVE', 'The account is inactive');
 }
 
 // ------------------------------------------------------------------------------------------------------------ views
@@ -273,18 +273,19 @@ function buildMovement(kind: PositionKind, input: CreateMovementInput): Movement
   let unitPrice: number | null = null;
   let amountCents: number;
 
-  if (input.type === 'INCOME' && kind === 'CRYPTO') throw new BadRequestError('A crypto position pays no income');
+  if (input.type === 'INCOME' && kind === 'CRYPTO') throw new CodedError('MOVEMENT_CRYPTO_NO_INCOME', 'A crypto position pays no income');
   if (input.type === 'INCOME' || kind === 'FIXED_INCOME') {
     if (input.quantity !== undefined || input.unitPrice !== undefined) {
-      throw new BadRequestError(
+      throw new CodedError(
+        'MOVEMENT_ONLY_AMOUNT',
         input.type === 'INCOME' ? 'An income carries only the amount' : 'A fixed income movement carries only the amount (no quantity or unit price)',
       );
     }
-    if (!hasMoney) throw new BadRequestError('Inform the amount');
+    if (!hasMoney) throw new CodedError('MOVEMENT_AMOUNT_REQUIRED', 'Inform the amount');
     amountCents = Math.round(input.amount! * 100);
   } else {
-    if (input.quantity === undefined) throw new BadRequestError('Inform the quantity');
-    if (!hasMoney && input.unitPrice === undefined) throw new BadRequestError('Inform the amount or the unit price');
+    if (input.quantity === undefined) throw new CodedError('MOVEMENT_QUANTITY_REQUIRED', 'Inform the quantity');
+    if (!hasMoney && input.unitPrice === undefined) throw new CodedError('MOVEMENT_PRICE_REQUIRED', 'Inform the amount or the unit price');
     const derived = deriveAmounts({
       quantity: input.quantity,
       unitPrice: input.unitPrice,
@@ -293,7 +294,7 @@ function buildMovement(kind: PositionKind, input: CreateMovementInput): Movement
     quantity = input.quantity;
     unitPrice = derived.unitPrice;
     amountCents = derived.amountCents;
-    if (amountCents <= 0) throw new BadRequestError('The amount rounds to zero');
+    if (amountCents <= 0) throw new CodedError('MOVEMENT_AMOUNT_ROUNDS_TO_ZERO', 'The amount rounds to zero');
   }
 
   return {
@@ -327,13 +328,13 @@ export async function createPosition(account: AccountRow, input: CreatePositionI
   assertInvestmentAccount(account, true);
   const fixed = input.kind === 'FIXED_INCOME';
   if (fixed) {
-    if (input.ticker) throw new BadRequestError('A fixed income position has no ticker');
-    if (!input.indexer || input.rate === undefined) throw new BadRequestError('A fixed income position needs the indexer and the rate');
+    if (input.ticker) throw new CodedError('POSITION_FIXED_INCOME_NO_TICKER', 'A fixed income position has no ticker');
+    if (!input.indexer || input.rate === undefined) throw new CodedError('POSITION_FIXED_INCOME_FIELDS', 'A fixed income position needs the indexer and the rate');
   } else {
-    if (!input.ticker) throw new BadRequestError('A stock exchange position needs the ticker');
-    if (input.kind === 'CRYPTO' && !COIN_CODE.test(input.ticker)) throw new BadRequestError('A crypto position needs the code of the coin (letters and digits, such as BTC)');
+    if (!input.ticker) throw new CodedError('POSITION_TICKER_REQUIRED', 'A stock exchange position needs the ticker');
+    if (input.kind === 'CRYPTO' && !COIN_CODE.test(input.ticker)) throw new CodedError('POSITION_COIN_CODE_INVALID', 'A crypto position needs the code of the coin (letters and digits, such as BTC)');
     if (input.indexer || input.rate !== undefined || input.maturityDate || input.anchor) {
-      throw new BadRequestError('Indexer, rate, maturity and anchor are for fixed income only');
+      throw new CodedError('POSITION_ONLY_FIXED_INCOME_FIELDS', 'Indexer, rate, maturity and anchor are for fixed income only');
     }
   }
   assertAssetClassFitsKind(input.kind, input.assetClass);
@@ -346,7 +347,7 @@ export async function createPosition(account: AccountRow, input: CreatePositionI
     });
     // Carteira L20: a ticker of the study list is taken over (its rating and answers stay) instead of refused.
     if (twin?.study) studied = twin.id;
-    else if (twin) throw new ConflictError('There is already an open position with this ticker in the account');
+    else if (twin) throw new CodedError('POSITION_EXISTS', 'There is already an open position with this ticker in the account');
   }
   const opening = input.opening ? buildMovement(input.kind, { type: 'OPENING', ...input.opening }) : null;
 
@@ -387,7 +388,7 @@ export async function updatePosition(position: PositionRow, input: UpdatePositio
   assertInvestmentAccount(position.account, true);
   const fixed = position.kind === 'FIXED_INCOME';
   if (!fixed && (input.indexer || input.rate !== undefined || input.maturityDate !== undefined || input.anchor !== undefined)) {
-    throw new BadRequestError('Indexer, rate, maturity and anchor are for fixed income only');
+    throw new CodedError('POSITION_ONLY_FIXED_INCOME_FIELDS', 'Indexer, rate, maturity and anchor are for fixed income only');
   }
   assertAssetClassFitsKind(position.kind, input.assetClass);
   await assertGoal(position.householdId, input.savingsGoalId);
@@ -397,7 +398,7 @@ export async function updatePosition(position: PositionRow, input: UpdatePositio
   if (input.closed === true && !position.closedAt) {
     const figures = computePosition(position.kind, (await movementsOf(prisma, position.id)).map(calcOf));
     if ((figures.quantity ?? 0) > 0 || figures.costCents > 0) {
-      throw new BadRequestError('Sell or redeem the whole position before closing it');
+      throw new CodedError('POSITION_NOT_EMPTY', 'Sell or redeem the whole position before closing it');
     }
   }
 
@@ -445,7 +446,7 @@ async function insertMovement(tx: Db, position: PositionRow, built: MovementData
  */
 export async function createMovementInTx(tx: Db, position: PositionRow, input: CreateMovementInput) {
   assertInvestmentAccount(position.account, true);
-  if (position.closedAt) throw new BadRequestError('The position is closed');
+  if (position.closedAt) throw new CodedError('POSITION_CLOSED', 'The position is closed');
   return insertMovement(tx, position, buildMovement(position.kind, input));
 }
 
@@ -469,7 +470,7 @@ export async function createStockPositionInTx(
     if (!goal) throw new NotFoundError('Savings goal');
   }
   const twin = await tx.investmentPosition.findFirst({ where: { accountId: account.id, ticker: input.ticker, closedAt: null }, select: { id: true } });
-  if (twin) throw new ConflictError('There is already an open position with this ticker in the account');
+  if (twin) throw new CodedError('POSITION_EXISTS', 'There is already an open position with this ticker in the account');
   const created = await tx.investmentPosition.create({
     data: {
       householdId: account.householdId,
@@ -486,13 +487,13 @@ export async function createStockPositionInTx(
 
 export async function createMovement(position: PositionRow, input: CreateMovementInput) {
   assertInvestmentAccount(position.account, true);
-  if (position.closedAt) throw new BadRequestError('The position is closed');
+  if (position.closedAt) throw new CodedError('POSITION_CLOSED', 'The position is closed');
   const built = buildMovement(position.kind, input);
 
   try {
     return await prisma.$transaction((tx) => insertMovement(tx, position, built));
   } catch (e) {
-    if (isUniqueViolation(e)) throw new ConflictError('A movement with this sourceRef already exists');
+    if (isUniqueViolation(e)) throw new CodedError('MOVEMENT_EXISTS', 'A movement with this sourceRef already exists');
     throw e;
   }
 }
@@ -516,7 +517,7 @@ export async function deleteMovement(position: PositionRow, movementId: string) 
     try {
       computePosition(position.kind, rest.map(calcOf));
     } catch {
-      throw new BadRequestError('Deleting this movement would leave a later sale without the holding it needs');
+      throw new CodedError('MOVEMENT_DELETE_BREAKS_SALE', 'Deleting this movement would leave a later sale without the holding it needs');
     }
     await tx.investmentMovement.delete({ where: { id: movementId } });
     // Undoes what the movement did to the balance of the account.

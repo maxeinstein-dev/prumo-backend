@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { BadRequestError, ConflictError } from '../../shared/errors/index.js';
+import { CodedError, ConflictError } from '../../shared/errors/index.js';
 import { createMovement, loadPosition } from './investments.service.js';
 import { createIncomeMovement } from './income-check.js';
 
@@ -32,8 +32,17 @@ describe('createIncomeMovement', () => {
   it('a repeated reference is "exists", a closed position is "closed", another household is refused', async () => {
     vi.mocked(createMovement).mockRejectedValueOnce(new ConflictError('dup'));
     expect(await createIncomeMovement('hh')('pos-fii', { date: '2026-11-13', amountCents: 368, sourceRef: 'pluggy:tx-1' })).toBe('exists');
-    vi.mocked(createMovement).mockRejectedValueOnce(new BadRequestError('The position is closed'));
+    vi.mocked(createMovement).mockRejectedValueOnce(new CodedError('POSITION_CLOSED', 'The position is closed'));
     expect(await createIncomeMovement('hh')('pos-fii', { date: '2026-11-13', amountCents: 368, sourceRef: 'pluggy:tx-1' })).toBe('closed');
     await expect(createIncomeMovement('other')('pos-fii', { date: '2026-11-13', amountCents: 368, sourceRef: 'pluggy:tx-1' })).rejects.toThrow();
+  });
+
+  it('P49 ticket 14: "closed" is decided by the code POSITION_CLOSED, not by the English sentence', async () => {
+    const coded = (code: string, message: string) => Object.assign(new Error(message), { statusCode: 400, code });
+    vi.mocked(createMovement).mockRejectedValueOnce(coded('POSITION_CLOSED', 'A sentence that changed'));
+    expect(await createIncomeMovement('hh')('pos-fii', { date: '2026-11-13', amountCents: 368, sourceRef: 'pluggy:tx-1' })).toBe('closed');
+    // another refusal whose sentence happens to say "closed" is not a closed position
+    vi.mocked(createMovement).mockRejectedValueOnce(coded('POSITION_ACCOUNT_INACTIVE', 'The account was closed'));
+    await expect(createIncomeMovement('hh')('pos-fii', { date: '2026-11-13', amountCents: 368, sourceRef: 'pluggy:tx-1' })).rejects.toMatchObject({ code: 'POSITION_ACCOUNT_INACTIVE' });
   });
 });

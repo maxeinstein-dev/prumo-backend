@@ -554,6 +554,46 @@
     "params": []
   },
   {
+    "code": "MOVEMENT_AMOUNT_REQUIRED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "MOVEMENT_AMOUNT_ROUNDS_TO_ZERO",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "MOVEMENT_CRYPTO_NO_INCOME",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "MOVEMENT_DELETE_BREAKS_SALE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "MOVEMENT_EXISTS",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "MOVEMENT_ONLY_AMOUNT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "MOVEMENT_PRICE_REQUIRED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "MOVEMENT_QUANTITY_REQUIRED",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "NOT_FOUND",
     "status": 404,
     "params": []
@@ -780,8 +820,82 @@
     "params": []
   },
   {
+    "code": "POSITION_ACCOUNT_INACTIVE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "POSITION_ACCOUNT_NOT_INVESTMENT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "POSITION_CLASS_MISMATCH",
+    "status": 400,
+    "params": [
+      "assetClass",
+      "kind"
+    ]
+  },
+  {
+    "code": "POSITION_CLOSED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "POSITION_COIN_CODE_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "POSITION_EXISTS",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "POSITION_FIXED_INCOME_FIELDS",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "POSITION_FIXED_INCOME_NO_TICKER",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "POSITION_NOT_EMPTY",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "POSITION_NOT_FOUND",
     "status": 404,
+    "params": []
+  },
+  {
+    "code": "POSITION_ONLY_FIXED_INCOME_FIELDS",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "POSITION_QUANTITY_TOO_LARGE",
+    "status": 400,
+    "params": [
+      "max"
+    ]
+  },
+  {
+    "code": "POSITION_SELL_TOO_MUCH",
+    "status": 400,
+    "params": [
+      "holds",
+      "selling",
+      "date"
+    ]
+  },
+  {
+    "code": "POSITION_TICKER_REQUIRED",
+    "status": 400,
     "params": []
   },
   {
@@ -807,6 +921,11 @@
     "params": [
       "max"
     ]
+  },
+  {
+    "code": "QUOTE_ONLY_STOCK_EXCHANGE",
+    "status": 400,
+    "params": []
   },
   {
     "code": "RATE_LIMIT_EXCEEDED",
