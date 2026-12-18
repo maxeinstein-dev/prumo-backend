@@ -1,5 +1,5 @@
-import { BadRequestError } from '../../shared/errors/app-error.js';
-import { MAX_AMOUNT, toCents } from './money.js';
+import { CodedError } from '../../shared/errors/app-error.js';
+import { MAX_AMOUNT, fromCents, toCents } from './money.js';
 
 /**
  * Ways to type a split. They are only shortcuts for entering it: what is stored is always an amount per person.
@@ -50,9 +50,14 @@ function label(entry: SplitEntry, index: number): string {
   return `Entry ${index + 1} (${entry.personId})`;
 }
 
+/** The entry an error names, for the app (`params`): its 1-based position and its person. */
+function where(entry: SplitEntry, index: number): { position: number; personId: string } {
+  return { position: index + 1, personId: entry.personId };
+}
+
 function requireNumber(value: number | undefined, entry: SplitEntry, index: number, field: string): number {
   if (value === undefined || value === null || typeof value !== 'number') {
-    throw new BadRequestError(`${label(entry, index)}: "${field}" is required for this strategy`);
+    throw new CodedError('SPLIT_FIELD_REQUIRED', `${label(entry, index)}: "${field}" is required for this strategy`, { ...where(entry, index), field });
   }
   return value;
 }
@@ -60,19 +65,22 @@ function requireNumber(value: number | undefined, entry: SplitEntry, index: numb
 /** Basis points (1/100 of a percent) of a percent with at most 2 decimals; 100% = 10000. */
 function toBasisPoints(percent: number, entry: SplitEntry, index: number): number {
   if (!Number.isFinite(percent) || percent <= 0 || percent > 100) {
-    throw new BadRequestError(`${label(entry, index)}: percent must be greater than 0 and at most 100`);
+    throw new CodedError('SPLIT_PERCENT_OUT_OF_RANGE', `${label(entry, index)}: percent must be greater than 0 and at most 100`, where(entry, index));
   }
   const scaled = percent * 100;
   const basisPoints = Math.round(scaled);
   if (Math.abs(scaled - basisPoints) > 1e-6) {
-    throw new BadRequestError(`${label(entry, index)}: percent must have at most 2 decimal places`);
+    throw new CodedError('SPLIT_PERCENT_DECIMALS', `${label(entry, index)}: percent must have at most 2 decimal places`, where(entry, index));
   }
   return basisPoints;
 }
 
 function toShareCount(value: number, entry: SplitEntry, index: number): number {
   if (!Number.isInteger(value) || value < 1 || value > MAX_SHARES) {
-    throw new BadRequestError(`${label(entry, index)}: shares must be a whole number between 1 and ${MAX_SHARES}`);
+    throw new CodedError('SPLIT_SHARES_OUT_OF_RANGE', `${label(entry, index)}: shares must be a whole number between 1 and ${MAX_SHARES}`, {
+      ...where(entry, index),
+      max: MAX_SHARES,
+    });
   }
   return value;
 }
@@ -89,23 +97,23 @@ function toShareCount(value: number, entry: SplitEntry, index: number): number {
  *
  * Validates that every part is at least one cent, that nobody is listed twice and that the parts do not exceed the
  * total. No entries is valid: nothing is split and the whole total stays with me.
- * @throws BadRequestError
+ * @throws CodedError (SPLIT_*, AMOUNT_*)
  */
 export function computeSplit(request: SplitRequest): SplitResult {
   const { totalCents, strategy, entries } = request;
   if (!Number.isInteger(totalCents) || totalCents <= 0 || totalCents > MAX_AMOUNT * 100) {
-    throw new BadRequestError('The transaction amount must be a positive value');
+    throw new CodedError('SPLIT_TOTAL_INVALID', 'The transaction amount must be a positive value');
   }
   if (!SPLIT_STRATEGIES.includes(strategy)) {
-    throw new BadRequestError(`Unknown split strategy "${String(strategy)}"`);
+    throw new CodedError('SPLIT_STRATEGY_UNKNOWN', `Unknown split strategy "${String(strategy)}"`, { strategy: String(strategy) });
   }
   if (entries.length > MAX_SPLIT_ENTRIES) {
-    throw new BadRequestError(`A split takes at most ${MAX_SPLIT_ENTRIES} people`);
+    throw new CodedError('SPLIT_TOO_MANY_PEOPLE', `A split takes at most ${MAX_SPLIT_ENTRIES} people`, { max: MAX_SPLIT_ENTRIES });
   }
   const seen = new Set<string>();
   for (const entry of entries) {
     if (seen.has(entry.personId)) {
-      throw new BadRequestError(`Person ${entry.personId} appears more than once in the split`);
+      throw new CodedError('SPLIT_PERSON_REPEATED', `Person ${entry.personId} appears more than once in the split`, { personId: entry.personId });
     }
     seen.add(entry.personId);
   }
@@ -119,7 +127,7 @@ export function computeSplit(request: SplitRequest): SplitResult {
     case 'percent': {
       const basisPoints = entries.map((entry, i) => toBasisPoints(requireNumber(entry.percent, entry, i, 'percent'), entry, i));
       const sum = basisPoints.reduce((a, b) => a + b, 0);
-      if (sum > 10000) throw new BadRequestError('The percentages add up to more than 100%');
+      if (sum > 10000) throw new CodedError('SPLIT_PERCENT_OVER_100', 'The percentages add up to more than 100%');
       amounts = basisPoints.map((bp) => Math.floor((totalCents * bp) / 10000));
       // Everything handed out: the rounding dust must not become a phantom part of mine.
       if (sum === 10000) amounts[0]! += totalCents - amounts.reduce((a, b) => a + b, 0);
@@ -128,7 +136,7 @@ export function computeSplit(request: SplitRequest): SplitResult {
     case 'shares': {
       const mine = request.myShares ?? 1;
       if (!Number.isInteger(mine) || mine < 0 || mine > MAX_SHARES) {
-        throw new BadRequestError(`myShares must be a whole number between 0 and ${MAX_SHARES}`);
+        throw new CodedError('SPLIT_MY_SHARES_OUT_OF_RANGE', `myShares must be a whole number between 0 and ${MAX_SHARES}`, { max: MAX_SHARES });
       }
       const counts = entries.map((entry, i) => toShareCount(requireNumber(entry.shares, entry, i, 'shares'), entry, i));
       const all = counts.reduce((a, b) => a + b, 0) + mine;
@@ -150,11 +158,13 @@ export function computeSplit(request: SplitRequest): SplitResult {
   const parts: SplitPart[] = entries.map((entry, i) => {
     const amountCents = amounts[i]!;
     if (!Number.isInteger(amountCents) || amountCents < 1) {
-      throw new BadRequestError(`${label(entry, i)}: the part must be at least 0.01`);
+      throw new CodedError('SPLIT_PART_TOO_SMALL', `${label(entry, i)}: the part must be at least 0.01`, where(entry, i));
     }
     return { personId: entry.personId, amountCents, note: entry.note?.trim() ? entry.note.trim() : null };
   });
   const sum = parts.reduce((a, p) => a + p.amountCents, 0);
-  if (sum > totalCents) throw new BadRequestError('The parts add up to more than the transaction amount');
+  if (sum > totalCents) {
+    throw new CodedError('SPLIT_SUM_OVER_TOTAL', 'The parts add up to more than the transaction amount', { total: fromCents(totalCents), sum: fromCents(sum) });
+  }
   return { parts, myPartCents: totalCents - sum };
 }
