@@ -360,6 +360,11 @@
     "params": []
   },
   {
+    "code": "EMPLOYMENT_OWNER_REQUIRED",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "FORBIDDEN",
     "status": 403,
     "params": []
@@ -433,6 +438,68 @@
     "code": "OPEN_FINANCE_UNAVAILABLE",
     "status": 502,
     "params": []
+  },
+  {
+    "code": "ORGANIZE_DATE_RANGE_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "ORGANIZE_LINE_AMOUNT_INVALID",
+    "status": 400,
+    "params": [
+      "position"
+    ]
+  },
+  {
+    "code": "ORGANIZE_LINE_COVERED_BY_PROPOSAL",
+    "status": 400,
+    "params": [
+      "position"
+    ]
+  },
+  {
+    "code": "ORGANIZE_LINE_NOT_SPLITTABLE",
+    "status": 400,
+    "params": [
+      "position"
+    ]
+  },
+  {
+    "code": "ORGANIZE_LINE_OVER_TOTAL",
+    "status": 400,
+    "params": [
+      "position"
+    ]
+  },
+  {
+    "code": "ORGANIZE_LINE_PERSON_INACTIVE",
+    "status": 400,
+    "params": [
+      "position",
+      "name"
+    ]
+  },
+  {
+    "code": "ORGANIZE_LINE_PERSON_UNAVAILABLE",
+    "status": 400,
+    "params": [
+      "position"
+    ]
+  },
+  {
+    "code": "ORGANIZE_LINE_REPEATED",
+    "status": 400,
+    "params": [
+      "position"
+    ]
+  },
+  {
+    "code": "ORGANIZE_LINE_TRANSACTION_UNAVAILABLE",
+    "status": 400,
+    "params": [
+      "position"
+    ]
   },
   {
     "code": "PAYER_ACCOUNT_REQUIRED",
@@ -522,6 +589,11 @@
     "params": []
   },
   {
+    "code": "PERSON_ALREADY_LINKED",
+    "status": 409,
+    "params": []
+  },
+  {
     "code": "PERSON_IS_SELF",
     "status": 400,
     "params": []
@@ -535,13 +607,42 @@
     ]
   },
   {
+    "code": "PERSON_LEDGER_CURSOR_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PERSON_LIMIT_REACHED",
+    "status": 400,
+    "params": [
+      "max"
+    ]
+  },
+  {
     "code": "PERSON_NAME_NO_LETTERS",
     "status": 400,
     "params": []
   },
   {
+    "code": "PERSON_NAME_TAKEN",
+    "status": 409,
+    "params": [
+      "name"
+    ]
+  },
+  {
+    "code": "PERSON_NAME_TAKEN_MEANWHILE",
+    "status": 409,
+    "params": []
+  },
+  {
     "code": "PERSON_NOT_FOUND",
     "status": 404,
+    "params": []
+  },
+  {
+    "code": "PERSON_OWNS_EMPLOYMENT",
+    "status": 409,
     "params": []
   },
   {
@@ -595,6 +696,16 @@
     "params": []
   },
   {
+    "code": "SETTLEMENT_AMOUNT_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "SETTLEMENT_CATEGORY_WRONG_TYPE",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "SETTLEMENT_LINK_KEEPS_EXPENSE",
     "status": 400,
     "params": []
@@ -605,8 +716,33 @@
     "params": []
   },
   {
+    "code": "SETTLEMENT_LINK_NEEDS_EXPENSE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "SETTLEMENT_LINK_NEEDS_INCOME",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "SETTLEMENT_LINK_PAID_BY_OTHER",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "SETTLEMENT_LINK_TAKEN",
+    "status": 409,
+    "params": []
+  },
+  {
     "code": "SETTLEMENT_NOT_FOUND",
     "status": 404,
+    "params": []
+  },
+  {
+    "code": "SETTLEMENT_PERSON_REMOVED",
+    "status": 409,
     "params": []
   },
   {

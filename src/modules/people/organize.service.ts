@@ -1,5 +1,5 @@
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, ConflictError } from '../../shared/errors/app-error.js';
+import { CodedError } from '../../shared/errors/app-error.js';
 import { parseLocalDateString, storedDateString } from '../transactions/maxfin-import.helpers.js';
 import type { ShareHint } from '../transactions/parsers/maxfin.types.js';
 import {
@@ -11,6 +11,7 @@ import {
   cleanPersonName,
   decimalFromCents,
   labelKey,
+  peopleLimitReached,
   type Db,
 } from './people.common.js';
 import { buildFreeTextMatcher, classifyNote, reimbursementName, type NoteClass } from './organize.notes.js';
@@ -87,7 +88,7 @@ function shareFor(
 
 function dayRange(options: OrganizeOptions): { gte?: Date; lte?: Date } | undefined {
   if (options.startDate && options.endDate && options.startDate > options.endDate) {
-    throw new BadRequestError('startDate must not be after endDate');
+    throw new CodedError('ORGANIZE_DATE_RANGE_INVALID', 'startDate must not be after endDate');
   }
   if (!options.startDate && !options.endDate) return undefined;
   return {
@@ -323,7 +324,7 @@ async function addAliases(
     if (key === '') continue;
     const owner = index.get(key);
     if (owner === personId) continue;
-    if (owner !== undefined) throw new ConflictError(`"${label}" is already used by another person`);
+    if (owner !== undefined) throw new CodedError('PERSON_NAME_TAKEN', `"${label}" is already used by another person`, { name: label });
     index.set(key, personId);
     rows.push({ householdId, personId, label, key, isName: false });
   }
@@ -353,7 +354,7 @@ async function applyPeople(tx: Db, input: OrganizeApplyInput, index: Map<string,
     }
     known ??= await tx.person.count({ where: { householdId } });
     if (known + created >= MAX_PEOPLE_PER_HOUSEHOLD) {
-      throw new BadRequestError(`A household can have at most ${MAX_PEOPLE_PER_HOUSEHOLD} people`);
+      throw peopleLimitReached();
     }
     const person = await tx.person.create({ data: { householdId, name: rows[0]!.label } });
     index.set(rows[0]!.key, person.id);
@@ -400,24 +401,25 @@ async function applyManual(
 
   input.manual.forEach((line, position) => {
     const where = `Manual line ${position + 1}`;
+    const at = { position: position + 1 };
     const transaction = txById.get(line.transactionId);
-    if (!transaction) throw new BadRequestError(`${where}: transaction not found in this household`);
+    if (!transaction) throw new CodedError('ORGANIZE_LINE_TRANSACTION_UNAVAILABLE', `${where}: transaction not found in this household`, at);
     if (transaction.type !== 'INCOME' && transaction.type !== 'EXPENSE') {
-      throw new BadRequestError(`${where}: only income and expense transactions can be shared`);
+      throw new CodedError('ORGANIZE_LINE_NOT_SPLITTABLE', `${where}: only income and expense transactions can be shared`, at);
     }
     const personId = line.personId ?? index.get(labelKey(cleanPersonName(line.personName ?? '')));
     const person = personId ? personById.get(personId) : undefined;
-    if (!person) throw new BadRequestError(`${where}: person not found in this household`);
-    if (!person.isActive) throw new BadRequestError(`${where}: ${person.name} is inactive`);
+    if (!person) throw new CodedError('ORGANIZE_LINE_PERSON_UNAVAILABLE', `${where}: person not found in this household`, at);
+    if (!person.isActive) throw new CodedError('ORGANIZE_LINE_PERSON_INACTIVE', `${where}: ${person.name} is inactive`, { ...at, name: person.name });
     const amountCents = toCents(line.amount, `${where}: amount`);
-    if (amountCents < 1) throw new BadRequestError(`${where}: amount must be at least 0.01`);
+    if (amountCents < 1) throw new CodedError('ORGANIZE_LINE_AMOUNT_INVALID', `${where}: amount must be at least 0.01`, at);
 
     const key = `${line.transactionId}|${person.id}|${line.direction}`;
     if (selectedKeys.has(key)) {
       // A selected proposal and a manual line for the same share would be a silent double: the client must pick one.
-      throw new BadRequestError(`${where}: the selected proposal for this transaction, person and direction already covers it; unselect the proposal to adjust the amount by hand`);
+      throw new CodedError('ORGANIZE_LINE_COVERED_BY_PROPOSAL', `${where}: the selected proposal for this transaction, person and direction already covers it; unselect the proposal to adjust the amount by hand`, at);
     }
-    if (seen.has(key)) throw new BadRequestError(`${where}: the same person and direction appear twice for this transaction`);
+    if (seen.has(key)) throw new CodedError('ORGANIZE_LINE_REPEATED', `${where}: the same person and direction appear twice for this transaction`, at);
     seen.add(key);
     if (existingKeys.has(key)) {
       skipped += 1;
@@ -427,7 +429,7 @@ async function applyManual(
     const sumKey = `${line.transactionId}|${line.direction}`;
     const total = (sums.get(sumKey) ?? 0) + amountCents;
     if (total > storedToCents(transaction.amount)) {
-      throw new BadRequestError(`${where}: the parts of this transaction would add up to more than its amount`);
+      throw new CodedError('ORGANIZE_LINE_OVER_TOTAL', `${where}: the parts of this transaction would add up to more than its amount`, at);
     }
     sums.set(sumKey, total);
     toCreate.push({ transactionId: line.transactionId, personId: person.id, direction: line.direction, amountCents });

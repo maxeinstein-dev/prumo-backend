@@ -22,7 +22,7 @@ export interface CodedConflict {
   message: string;
 }
 
-/** A plain sentence still answers with the generic CONFLICT (callers whose P49 ticket has not come yet). */
+/** A plain sentence still answers with the generic CONFLICT: only the payroll passes one now (P49 ticket 16). */
 type Conflict = string | CodedConflict;
 
 function conflictError(conflict: Conflict): Error {
@@ -82,6 +82,11 @@ export interface KeyRow {
 export const MAX_KEY_LENGTH = 100;
 /** A household's people: the free-text matcher and the alias scans are sized for this. */
 export const MAX_PEOPLE_PER_HOUSEHOLD = 500;
+
+/** The refusal of one person too many in a household (400, with the limit in params). */
+export function peopleLimitReached(): CodedError {
+  return new CodedError('PERSON_LIMIT_REACHED', `A household can have at most ${MAX_PEOPLE_PER_HOUSEHOLD} people`, { max: MAX_PEOPLE_PER_HOUSEHOLD });
+}
 
 /**
  * The lookup key of a label, validated for storage: a name must keep at least one character once normalized

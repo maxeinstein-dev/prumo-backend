@@ -1,5 +1,5 @@
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, ConflictError, NotFoundError, PersonIsSelfError } from '../../shared/errors/app-error.js';
+import { CodedError, NotFoundError, PersonIsSelfError } from '../../shared/errors/app-error.js';
 import { CategoryName, CategoryType, TransactionType, getCategoriesByType } from '../../shared/enums/index.js';
 import { isCustomCategoryName, toCustomCategoryId } from '../../shared/utils/categoryHelpers.js';
 import { parseLocalDateString, storedDateString } from '../transactions/maxfin-import.helpers.js';
@@ -90,11 +90,11 @@ async function resolveCategory(householdId: string, type: 'INCOME' | 'EXPENSE', 
       where: { id: toCustomCategoryId(requested)!, householdId, type },
       select: { id: true },
     });
-    if (!category) throw new BadRequestError(`Custom category not found for ${type.toLowerCase()} transactions in this household`);
+    if (!category) throw new CodedError('CATEGORY_UNAVAILABLE', `Custom category not found for ${type.toLowerCase()} transactions in this household`);
     return requested;
   }
   if (!getCategoriesByType(categoryType).includes(requested as CategoryName)) {
-    throw new BadRequestError(`Category ${requested} is not an ${type.toLowerCase()} category`);
+    throw new CodedError('SETTLEMENT_CATEGORY_WRONG_TYPE', `Category ${requested} is not an ${type.toLowerCase()} category`);
   }
   return requested;
 }
@@ -119,10 +119,10 @@ export async function createSettlement(
   const person = await findPersonOrThrow(prisma, householdId, personId);
   if (isLinkedTo(person, userId)) throw new PersonIsSelfError();
   const amountCents = toCents(input.amount);
-  if (amountCents < 1) throw new BadRequestError('Amount must be at least 0.01');
+  if (amountCents < 1) throw new CodedError('SETTLEMENT_AMOUNT_INVALID', 'Amount must be at least 0.01');
   const date = parseLocalDateString(input.date);
   const type = settlementTransactionType(input.direction);
-  const linkedMessage = 'That transaction is already linked to a settlement';
+  const linked = { code: 'SETTLEMENT_LINK_TAKEN', message: 'That transaction is already linked to a settlement' } as const;
 
   let transactionId: string | null = null;
   let createdTransactionId: string | null = null;
@@ -134,14 +134,15 @@ export async function createSettlement(
     });
     if (!transaction) throw new NotFoundError('Transaction');
     // An expense another person paid is settled by the person's balance, never by a payment linked to it (P44)
-    if (transaction.paidByPersonId) throw new BadRequestError('That expense was paid by another person: it cannot be linked to a settlement');
+    if (transaction.paidByPersonId) throw new CodedError('SETTLEMENT_LINK_PAID_BY_OTHER', 'That expense was paid by another person: it cannot be linked to a settlement');
     if (transaction.type !== type) {
-      throw new BadRequestError(
+      throw new CodedError(
+        type === 'INCOME' ? 'SETTLEMENT_LINK_NEEDS_INCOME' : 'SETTLEMENT_LINK_NEEDS_EXPENSE',
         `A ${input.direction === 'RECEIVED' ? 'received' : 'paid'} settlement links an ${type.toLowerCase()} transaction`,
       );
     }
     if (await prisma.settlement.findFirst({ where: { transactionId: transaction.id }, select: { id: true } })) {
-      throw new ConflictError(linkedMessage);
+      throw new CodedError(linked.code, linked.message);
     }
     transactionId = transaction.id;
   } else if (input.createTransaction) {
@@ -166,7 +167,7 @@ export async function createSettlement(
 
   let row;
   try {
-    row = await conflictOnUnique(linkedMessage, 'The person was removed meanwhile; try again', () =>
+    row = await conflictOnUnique(linked, { code: 'SETTLEMENT_PERSON_REMOVED', message: 'The person was removed meanwhile; try again' }, () =>
       prisma.settlement.create({
         data: {
           householdId,
