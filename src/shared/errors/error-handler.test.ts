@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 
-import { BadRequestError, TooManyRequestsError } from './app-error.js';
+import { BadRequestError, CodedError, NotFoundError, TooManyRequestsError } from './app-error.js';
 import { errorHandler } from './error-handler.js';
 
 function run(error: Error | FastifyError) {
@@ -86,5 +86,32 @@ describe('errorHandler', () => {
     const { status } = run(fastifyError(503, 'FST_ERR_SOMETHING', 'unavailable'));
 
     expect(status).toHaveBeenCalledWith(500);
+  });
+
+  // P49 ticket 02: the data that goes inside the sentence also goes in `params`, so the app can write its own text.
+  it('sends the params of a CodedError with the status of the catalog', () => {
+    const { status, send } = run(new CodedError('SIMILAR_SALARY_RECURRENCE', 'Fulana is inactive', { name: 'Fulana', max: 3 }));
+
+    expect(status).toHaveBeenCalledWith(409);
+    expect(send).toHaveBeenCalledWith({
+      success: false,
+      error: { code: 'SIMILAR_SALARY_RECURRENCE', message: 'Fulana is inactive', params: { name: 'Fulana', max: 3 } },
+    });
+  });
+
+  it('answers an error without params exactly as before (no params field)', () => {
+    const coded = run(new CodedError('OPEN_FINANCE_AUTH_FAILED', 'Pluggy refused the server credentials'));
+    expect(coded.status).toHaveBeenCalledWith(502);
+    expect(coded.send).toHaveBeenCalledWith({
+      success: false,
+      error: { code: 'OPEN_FINANCE_AUTH_FAILED', message: 'An unexpected error occurred' },
+    });
+
+    const missing = run(new NotFoundError('Transaction'));
+    expect(missing.status).toHaveBeenCalledWith(404);
+    expect(missing.send).toHaveBeenCalledWith({
+      success: false,
+      error: { code: 'TRANSACTION_NOT_FOUND', message: 'Transaction not found' },
+    });
   });
 });

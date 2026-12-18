@@ -25,6 +25,8 @@ const errorResponseSchema = {
       properties: {
         code: { type: 'string' },
         message: { type: 'string' },
+        // P49: the values the app puts in its own text (fields the schema does not name are dropped)
+        params: { type: 'object', additionalProperties: true },
       },
     },
   },

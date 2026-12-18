@@ -1,0 +1,121 @@
+/**
+ * P49: the catalog of every error code the server sends. The app translates by code (never by the English `message`), so a
+ * refusal must carry a code of this list. Each code has one HTTP status; `params` names the values the app interpolates
+ * (`error.params`). A published code is never renamed nor reused for another reason.
+ *
+ * The copy the frontend reads is `error-codes.json` at the repository root, generated from here (`npm run errors:catalog`);
+ * `error-codes.guard.test.ts` fails when it is out of date.
+ */
+type CatalogEntry = { readonly status: number; readonly params?: readonly string[] };
+
+export const ERROR_CODES = {
+  // Generic codes (BAD_REQUEST and CONFLICT only for the files still in generic-code-pending.json)
+  BAD_REQUEST: { status: 400 },
+  VALIDATION_ERROR: { status: 400 },
+  UNAUTHORIZED: { status: 401 },
+  INVALID_TOKEN: { status: 401 },
+  EMAIL_NOT_VERIFIED: { status: 401 },
+  FORBIDDEN: { status: 403 },
+  INSUFFICIENT_ROLE: { status: 403 },
+  NOT_FOUND: { status: 404 },
+  CONFLICT: { status: 409 },
+  PAYLOAD_TOO_LARGE: { status: 413 },
+  UNSUPPORTED_MEDIA_TYPE: { status: 415 },
+  RATE_LIMIT_EXCEEDED: { status: 429 },
+  TOO_MANY_REQUESTS: { status: 429 },
+  INTERNAL_ERROR: { status: 500 },
+
+  // Not found, by resource (see NOT_FOUND_RESOURCES)
+  ACCOUNT_NOT_FOUND: { status: 404 },
+  TRANSACTION_NOT_FOUND: { status: 404 },
+  RECURRING_NOT_FOUND: { status: 404 },
+  SAVINGS_GOAL_NOT_FOUND: { status: 404 },
+  PERSON_NOT_FOUND: { status: 404 },
+  USER_NOT_FOUND: { status: 404 },
+  EMPLOYMENT_NOT_FOUND: { status: 404 },
+  CATEGORY_NOT_FOUND: { status: 404 },
+  CATEGORY_GROUP_NOT_FOUND: { status: 404 },
+  POSITION_NOT_FOUND: { status: 404 },
+  HOUSEHOLD_NOT_FOUND: { status: 404 },
+  CAPTURE_NOT_FOUND: { status: 404 },
+  BUDGET_NOT_FOUND: { status: 404 },
+  MEMBER_NOT_FOUND: { status: 404 },
+  INVITE_NOT_FOUND: { status: 404 },
+  SETTLEMENT_NOT_FOUND: { status: 404 },
+
+  // People and categories (classes of app-error.ts)
+  PERSON_IS_SELF: { status: 400 },
+  CATEGORY_IN_USE: { status: 400 },
+  CATEGORY_MERGE_SELF: { status: 400 },
+  CATEGORY_MERGE_TYPE_MISMATCH: { status: 400 },
+  CATEGORY_MERGE_TARGET_INVALID: { status: 400 },
+  CATEGORY_MERGE_BUDGET_UNRESOLVABLE: { status: 400 },
+  CATEGORY_MERGE_SHARE_OVER_LIMIT: { status: 400 },
+  CATEGORY_NAME_TAKEN: { status: 409 },
+
+  // Captures confirmed from the phone notice (CaptureNotQuickError)
+  CAPTURE_INCOMPLETE: { status: 409 },
+  CAPTURE_OWN_TRANSFER: { status: 409 },
+  CAPTURE_INVESTMENT: { status: 409 },
+  CAPTURE_OVER_LIMIT: { status: 409 },
+  CAPTURE_BILL_PAYMENT: { status: 409 },
+
+  // Payroll (SimilarSalaryRecurrenceError; its three `details` fields move to params in ticket 16)
+  SIMILAR_SALARY_RECURRENCE: { status: 409 },
+
+  // Open Finance (Pluggy failures)
+  OPEN_FINANCE_NOT_CONFIGURED: { status: 503 },
+  OPEN_FINANCE_AUTH_FAILED: { status: 502 },
+  OPEN_FINANCE_UNAVAILABLE: { status: 502 },
+
+  // Local login
+  REGISTRATION_DISABLED: { status: 403 },
+} as const satisfies Record<string, CatalogEntry>;
+
+export type ErrorCode = keyof typeof ERROR_CODES;
+
+/**
+ * The `NotFoundError(resource)` labels (as they are written in the code) that name a resource the app knows. A label
+ * outside the list keeps `NOT_FOUND`. 'Account not found' is a label that already says "not found" (fixed in ticket 10).
+ */
+export const NOT_FOUND_RESOURCES: Readonly<Record<string, ErrorCode>> = {
+  Account: 'ACCOUNT_NOT_FOUND',
+  'Source account': 'ACCOUNT_NOT_FOUND',
+  'Destination account': 'ACCOUNT_NOT_FOUND',
+  'Credit card account': 'ACCOUNT_NOT_FOUND',
+  'Investment account': 'ACCOUNT_NOT_FOUND',
+  Card: 'ACCOUNT_NOT_FOUND',
+  'Account not found': 'ACCOUNT_NOT_FOUND',
+  Transaction: 'TRANSACTION_NOT_FOUND',
+  Transactions: 'TRANSACTION_NOT_FOUND',
+  'Payment transaction': 'TRANSACTION_NOT_FOUND',
+  Installments: 'TRANSACTION_NOT_FOUND',
+  'Recurring transaction': 'RECURRING_NOT_FOUND',
+  'Skipped occurrence': 'RECURRING_NOT_FOUND',
+  'Savings goal': 'SAVINGS_GOAL_NOT_FOUND',
+  Person: 'PERSON_NOT_FOUND',
+  User: 'USER_NOT_FOUND',
+  Employment: 'EMPLOYMENT_NOT_FOUND',
+  Category: 'CATEGORY_NOT_FOUND',
+  'Target category': 'CATEGORY_NOT_FOUND',
+  'Category group': 'CATEGORY_GROUP_NOT_FOUND',
+  Position: 'POSITION_NOT_FOUND',
+  Household: 'HOUSEHOLD_NOT_FOUND',
+  Capture: 'CAPTURE_NOT_FOUND',
+  Budget: 'BUDGET_NOT_FOUND',
+  Member: 'MEMBER_NOT_FOUND',
+  Membership: 'MEMBER_NOT_FOUND',
+  Invite: 'INVITE_NOT_FOUND',
+  Settlement: 'SETTLEMENT_NOT_FOUND',
+};
+
+/** A refusal sent by hand (`reply.code(status).send(body)`) instead of thrown: the status comes from the catalog. */
+export function errorReply<C extends ErrorCode>(code: C, message: string) {
+  const status: (typeof ERROR_CODES)[C]['status'] = ERROR_CODES[code].status;
+  return { status, body: { success: false as const, error: { code, message } } };
+}
+
+/** The code of `NotFoundError(resource)`: the resource's own, or NOT_FOUND. */
+export function notFoundCode(resource: string): ErrorCode {
+  return Object.prototype.hasOwnProperty.call(NOT_FOUND_RESOURCES, resource) ? NOT_FOUND_RESOURCES[resource] : 'NOT_FOUND';
+}

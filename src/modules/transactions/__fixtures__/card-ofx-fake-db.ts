@@ -7,6 +7,7 @@
  */
 import { vi } from 'vitest';
 import { effectiveClosingDay } from '../../accounts/closing-day.js';
+import { NotFoundError } from '../../../shared/errors/app-error.js';
 
 export interface FakeTransaction {
   id: string;
@@ -118,6 +119,11 @@ export function resetStore(): void {
   store.categories = [];
   store.recurrences = [];
   sequence = 0;
+}
+
+/** What the real transactions service throws for a missing row (code TRANSACTION_NOT_FOUND, status 404). */
+function notFound(resource: string): Error {
+  return new NotFoundError(resource);
 }
 
 function prismaError(code: string, message: string): Error {
@@ -434,12 +440,12 @@ export const fakeServices = {
     await options?.guard?.(fakePrisma);
     const before = store.transactions.length;
     store.transactions = store.transactions.filter((t) => !(t.id === id && t.householdId === householdId));
-    if (store.transactions.length === before) throw prismaError('NOT_FOUND', 'Transaction not found');
+    if (store.transactions.length === before) throw notFound('Transaction');
     store.refs = store.refs.filter((r) => r.transactionId !== id);
   }),
   updateTransaction: vi.fn(async (id: string, householdId: string, input: Record<string, unknown>, options?: { beforeWrite?: (tx: unknown) => Promise<void>; inTransaction?: (tx: unknown) => Promise<void> }) => {
     const t = store.transactions.find((row) => row.id === id && row.householdId === householdId);
-    if (!t) throw prismaError('NOT_FOUND', 'Transaction not found');
+    if (!t) throw notFound('Transaction');
     const saved = snapshot();
     try {
       await options?.beforeWrite?.(fakePrisma);
@@ -475,7 +481,7 @@ export const fakeServices = {
   /** Deletes the payment and, like the real one (P30), leaves every card purchase as it was. */
   undoCreditCardPayment: vi.fn(async (input: { accountId: string; transactionId: string }, householdId: string) => {
     const payment = store.transactions.find((t) => t.id === input.transactionId && t.householdId === householdId);
-    if (!payment?.attachmentUrl) throw prismaError('NOT_FOUND', 'Payment transaction not found');
+    if (!payment?.attachmentUrl) throw notFound('Payment transaction');
     store.transactions = store.transactions.filter((t) => t.id !== payment.id);
     return { undoneTransaction: { ...payment } };
   }),

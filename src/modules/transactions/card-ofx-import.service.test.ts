@@ -932,7 +932,7 @@ describe('card OFX import: a month without sheet rows', () => {
     tx('fut-a4').paid = false;
     const preview = await buildCardOfxPreview({ account: card, buffer: NOV_OFX() });
     const consume = preview.proposals.find((p) => p.target?.transactionId === 'fut-a4')!;
-    fakeServices.updateTransaction.mockRejectedValueOnce(Object.assign(new Error('Transaction not found'), { statusCode: 404, code: 'NOT_FOUND' }));
+    fakeServices.updateTransaction.mockRejectedValueOnce(Object.assign(new Error('Transaction not found'), { statusCode: 404, code: 'TRANSACTION_NOT_FOUND' }));
 
     const result = await confirmCardOfxImport({
       request: confirmRequest(preview, { selectedGroups: [consume.group], payment: null }),
@@ -2212,7 +2212,7 @@ describe('card OFX import: recurrence occurrences', () => {
 
     occurrence.amount = 50;
     fakeServices.updateTransaction.mockImplementationOnce(async () => {
-      throw Object.assign(new Error('Transaction not found'), { code: 'NOT_FOUND' });
+      throw Object.assign(new Error('Transaction not found'), { statusCode: 404, code: 'TRANSACTION_NOT_FOUND' });
     });
     const gone = await confirmCardOfxImport({ request: confirmRequest(preview, { payment: null }), account: card });
     expect(gone).toMatchObject({ enriched: 0, skipped: 1 });

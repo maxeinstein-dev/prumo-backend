@@ -207,7 +207,7 @@ describe('routes keyed by an id alone', () => {
 
     expect(missing.statusCode).toBe(404);
     expect(foreign.statusCode).toBe(404);
-    expect(foreign.json().error).toMatchObject({ code: 'NOT_FOUND', message: missing.json().error.message });
+    expect(foreign.json().error).toMatchObject({ code: 'PERSON_NOT_FOUND', message: missing.json().error.message });
     expect(m.updatePerson).not.toHaveBeenCalled();
     expect(m.editor).not.toHaveBeenCalled();
   });

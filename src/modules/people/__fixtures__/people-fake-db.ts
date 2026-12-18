@@ -293,7 +293,7 @@ export const fakePrisma = {
 export const fakeServices = {
   createTransaction: vi.fn(async (input: Record<string, unknown>) => {
     const account = store.account!.find((a) => a.id === input.accountId && a.householdId === input.householdId);
-    if (!account) throw Object.assign(new Error('Account not found'), { statusCode: 404, code: 'NOT_FOUND' });
+    if (!account) throw Object.assign(new Error('Account not found'), { statusCode: 404, code: 'ACCOUNT_NOT_FOUND' });
     const row = build('transaction', {
       householdId: input.householdId,
       accountId: input.accountId,
@@ -312,7 +312,7 @@ export const fakeServices = {
   }),
   deleteTransaction: vi.fn(async (id: string, householdId: string) => {
     const row = store.transaction!.find((t) => t.id === id && t.householdId === householdId);
-    if (!row) throw Object.assign(new Error('Transaction not found'), { statusCode: 404, code: 'NOT_FOUND' });
+    if (!row) throw Object.assign(new Error('Transaction not found'), { statusCode: 404, code: 'TRANSACTION_NOT_FOUND' });
     const account = store.account!.find((a) => a.id === row.accountId);
     if (account && row.paid) {
       const sign = row.type === 'INCOME' ? -1 : 1;
