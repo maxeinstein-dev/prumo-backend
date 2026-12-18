@@ -905,7 +905,7 @@ describe('card OFX import: a month without sheet rows', () => {
     tx('fut-a4').amount = 49.99;
     const preview = await buildCardOfxPreview({ account: card, buffer: NOV_OFX() });
     const consume = preview.proposals.find((p) => p.target?.transactionId === 'fut-a4')!;
-    fakeServices.updateTransaction.mockRejectedValueOnce(Object.assign(new Error('changed'), { code: 'CONFLICT', statusCode: 409 }));
+    fakeServices.updateTransaction.mockRejectedValueOnce(Object.assign(new Error('changed'), { code: 'TRANSACTION_CHANGED_ELSEWHERE', statusCode: 409 }));
 
     const result = await confirmCardOfxImport({
       request: confirmRequest(preview, { selectedGroups: [consume.group], payment: null }),

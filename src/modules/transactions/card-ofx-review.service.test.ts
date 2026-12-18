@@ -223,7 +223,7 @@ describe('applyReviewActions', () => {
   });
 
   it('counts a move that lost the claim (409) as skipped', async () => {
-    fakeServices.updateTransaction.mockRejectedValueOnce(Object.assign(new Error('changed'), { code: 'CONFLICT', statusCode: 409 }));
+    fakeServices.updateTransaction.mockRejectedValueOnce(Object.assign(new Error('changed'), { code: 'TRANSACTION_CHANGED_ELSEWHERE', statusCode: 409 }));
 
     const result = await applyReviewActions({ account: card, actions: [{ transactionId: rows.a.id, action: 'move', targetAccountId: CASH }] });
 

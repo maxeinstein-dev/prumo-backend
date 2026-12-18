@@ -5,6 +5,16 @@
     "params": []
   },
   {
+    "code": "ACCOUNT_OWNER_NOT_SHARING",
+    "status": 403,
+    "params": []
+  },
+  {
+    "code": "ACCOUNT_USE_NOT_ALLOWED",
+    "status": 403,
+    "params": []
+  },
+  {
     "code": "BAD_REQUEST",
     "status": 400,
     "params": []
@@ -90,6 +100,11 @@
     "params": []
   },
   {
+    "code": "CATEGORY_UNAVAILABLE",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "CONFLICT",
     "status": 409,
     "params": []
@@ -115,6 +130,21 @@
     "params": []
   },
   {
+    "code": "HOUSEHOLD_REQUIRED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "INSTALLMENT_AMOUNT_TOO_SMALL",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "INSTALLMENT_ONLY_CARD",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "INSUFFICIENT_ROLE",
     "status": 403,
     "params": []
@@ -132,6 +162,11 @@
   {
     "code": "INVITE_NOT_FOUND",
     "status": 404,
+    "params": []
+  },
+  {
+    "code": "INVOICE_PAYMENT_BY_PAY_ROUTE",
+    "status": 400,
     "params": []
   },
   {
@@ -317,13 +352,103 @@
     "params": []
   },
   {
+    "code": "SPLIT_NOT_YOURS",
+    "status": 403,
+    "params": []
+  },
+  {
+    "code": "SPLIT_USER_NOT_MEMBER",
+    "status": 400,
+    "params": [
+      "userId"
+    ]
+  },
+  {
+    "code": "SPLIT_USER_NO_HOUSEHOLD",
+    "status": 400,
+    "params": [
+      "userId"
+    ]
+  },
+  {
+    "code": "SPLIT_USER_NO_SHARED_ACCOUNT",
+    "status": 400,
+    "params": [
+      "userId"
+    ]
+  },
+  {
+    "code": "SPLIT_USER_ROLE",
+    "status": 400,
+    "params": [
+      "userId"
+    ]
+  },
+  {
     "code": "TOO_MANY_REQUESTS",
     "status": 429,
     "params": []
   },
   {
+    "code": "TRANSACTION_BATCH_UNKNOWN_ACCOUNT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "TRANSACTION_BUSY",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "TRANSACTION_CHANGED_ELSEWHERE",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "TRANSACTION_COMPETENCE_OUT_OF_RANGE",
+    "status": 400,
+    "params": [
+      "months"
+    ]
+  },
+  {
+    "code": "TRANSACTION_COMPETENCE_TYPE",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "TRANSACTION_NOT_FOUND",
     "status": 404,
+    "params": []
+  },
+  {
+    "code": "TRANSACTION_NOT_SPLIT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "TRANSACTION_REFUND_ONLY_INCOME",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "TRANSACTION_TYPE_CHANGE_NOT_ALLOWED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "TRANSFER_CURRENCY_MISMATCH",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "TRANSFER_INCOME_CATEGORY",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "TRANSFER_SAME_ACCOUNT",
+    "status": 400,
     "params": []
   },
   {

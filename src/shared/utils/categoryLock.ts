@@ -1,5 +1,5 @@
 import type { Prisma } from '../../generated/prisma/client.js';
-import { BadRequestError } from '../errors/index.js';
+import { CodedError } from '../errors/index.js';
 import { isCustomCategoryName, toCustomCategoryId } from './categoryHelpers.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -18,8 +18,8 @@ export async function lockCustomCategory(
 ): Promise<'INCOME' | 'EXPENSE' | null> {
   if (!categoryName || !isCustomCategoryName(categoryName)) return null;
   const id = toCustomCategoryId(categoryName)!;
-  if (!UUID.test(id)) throw new BadRequestError('Custom category not found or does not belong to this household');
+  if (!UUID.test(id)) throw new CodedError('CATEGORY_UNAVAILABLE', 'Custom category not found or does not belong to this household');
   const rows = await tx.$queryRaw<Array<{ id: string; type: string }>>`SELECT id, type::text AS type FROM categories WHERE id = ${id}::uuid AND household_id = ${householdId}::uuid FOR SHARE`;
-  if (rows.length === 0) throw new BadRequestError('Custom category not found or does not belong to this household');
+  if (rows.length === 0) throw new CodedError('CATEGORY_UNAVAILABLE', 'Custom category not found or does not belong to this household');
   return rows[0].type as 'INCOME' | 'EXPENSE';
 }

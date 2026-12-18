@@ -206,7 +206,7 @@ vi.mock('../transactions/transactions.service.js', () => ({
     store.createCalls += 1;
     await Promise.resolve();
     store.beforeCreate?.();
-    if (input.fromAccountId === input.toAccountId) throw Object.assign(new Error('Cannot transfer to the same account'), { statusCode: 400, code: 'BAD_REQUEST' });
+    if (input.fromAccountId === input.toAccountId) throw Object.assign(new Error('Cannot transfer to the same account'), { statusCode: 400, code: 'TRANSFER_SAME_ACCOUNT' });
     if (input.sourceRef && store.transactions.some((t) => t.householdId === input.householdId && t.sourceRef === input.sourceRef)) {
       throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
     }

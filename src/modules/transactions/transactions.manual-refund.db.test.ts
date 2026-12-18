@@ -107,7 +107,7 @@ describe.skipIf(!adminUrl)('manual refund on a real database', () => {
     const before = await prisma.transaction.count({ where: { householdId } });
     await expect(
       post({ accountId: checkingId, type: 'EXPENSE', categoryName: 'GROCERIES', amount: 30, description: 'errado', date: '2026-12-11', isRefund: true }),
-    ).rejects.toThrow(/Estorno só vale para receita/);
+    ).rejects.toMatchObject({ code: 'TRANSACTION_REFUND_ONLY_INCOME', statusCode: 400, message: expect.stringMatching(/Estorno só vale para receita/) });
     expect(await prisma.transaction.count({ where: { householdId } })).toBe(before);
   });
 

@@ -53,10 +53,7 @@
   "modules/transactions/maxfin-realign.service.ts": 8,
   "modules/transactions/parsers/csv.parser.ts": 2,
   "modules/transactions/parsers/ofx-card.parser.ts": 1,
-  "modules/transactions/transaction-splits.service.ts": 1,
-  "modules/transactions/transactions.service.ts": 22,
   "shared/services/balance.service.ts": 15,
-  "shared/utils/categoryLock.ts": 2,
   "shared/xlsx/workbook.ts": 4,
   "shared/xlsx/xml-scanner.ts": 1,
   "shared/xlsx/zip.ts": 4
