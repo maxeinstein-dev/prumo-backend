@@ -84,6 +84,35 @@
     "params": []
   },
   {
+    "code": "ALLOCATION_SHARE_OUT_OF_RANGE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "ALLOCATION_SHARE_TOO_MANY_DECIMALS",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "ALLOCATION_SUM_NOT_100",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "ALLOCATION_TYPE_NOT_PLANNABLE",
+    "status": 400,
+    "params": [
+      "assetClass"
+    ]
+  },
+  {
+    "code": "ALLOCATION_TYPE_REPEATED",
+    "status": 400,
+    "params": [
+      "assetClass"
+    ]
+  },
+  {
     "code": "AMOUNT_NOT_A_NUMBER",
     "status": 400,
     "params": []
@@ -404,6 +433,26 @@
   {
     "code": "CONFLICT",
     "status": 409,
+    "params": []
+  },
+  {
+    "code": "CONTRIBUTION_AMOUNT_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CONTRIBUTION_PURCHASE_AMOUNT_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CONTRIBUTION_PURCHASE_REPEATED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CONTRIBUTION_PURCHASE_WHOLE_QUOTAS",
+    "status": 400,
     "params": []
   },
   {
@@ -820,6 +869,16 @@
     "params": []
   },
   {
+    "code": "PORTFOLIO_OWNER_NOT_MEMBER",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PORTFOLIO_OWNER_ONLY",
+    "status": 403,
+    "params": []
+  },
+  {
     "code": "POSITION_ACCOUNT_INACTIVE",
     "status": 400,
     "params": []
@@ -930,6 +989,62 @@
   {
     "code": "RATE_LIMIT_EXCEEDED",
     "status": 429,
+    "params": []
+  },
+  {
+    "code": "RATING_ASSET_CLASS_UNSUPPORTED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RATING_OUT_OF_RANGE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RATING_QUESTIONS_TOO_MANY",
+    "status": 400,
+    "params": [
+      "max"
+    ]
+  },
+  {
+    "code": "RATING_QUESTIONS_TYPE_UNSUPPORTED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RATING_QUESTION_EMPTY",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RATING_QUESTION_OTHER_TYPE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RATING_QUESTION_REPEATED",
+    "status": 400,
+    "params": [
+      "question"
+    ]
+  },
+  {
+    "code": "RATING_QUESTION_TOO_LONG",
+    "status": 400,
+    "params": [
+      "max"
+    ]
+  },
+  {
+    "code": "RATING_RULE_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RATING_RULE_TYPE_UNSUPPORTED",
+    "status": 400,
     "params": []
   },
   {
@@ -1353,6 +1468,55 @@
     "params": [
       "userId"
     ]
+  },
+  {
+    "code": "STUDY_ALREADY_HELD",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "STUDY_ALREADY_IN_LIST",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "STUDY_CHOOSE_ACCOUNT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "STUDY_LIST_FULL",
+    "status": 400,
+    "params": [
+      "max"
+    ]
+  },
+  {
+    "code": "STUDY_NAME_TOO_LONG",
+    "status": 400,
+    "params": [
+      "max"
+    ]
+  },
+  {
+    "code": "STUDY_NEEDS_INVESTMENT_ACCOUNT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "STUDY_REMOVE_NOT_STUDY",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "STUDY_TICKER_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "STUDY_TYPE_UNSUPPORTED",
+    "status": 400,
+    "params": []
   },
   {
     "code": "TOO_MANY_REQUESTS",

@@ -323,6 +323,41 @@ export const ERROR_CODES = {
   MOVEMENT_EXISTS: { status: 409 },
   MOVEMENT_DELETE_BREAKS_SALE: { status: 400 },
   QUOTE_ONLY_STOCK_EXCHANGE: { status: 400 },
+  // P49 ticket 15: the portfolio by person: the allocation plan by type, the yes/no questions and the notes of FIIs and
+  // stocks (with the rules answered from public data), "Registrar compras" and the study list. PORTFOLIO_OWNER_ONLY: an
+  // editor changing the plan or the data of another member; PORTFOLIO_OWNER_NOT_MEMBER: the person is not in the
+  // household. RATING_RULE_INVALID is the one code of the three checks of a rule (fii-data.ts): the screen only offers
+  // known indicators and comparisons, so none of them is a choice of the person.
+  ALLOCATION_TYPE_NOT_PLANNABLE: { status: 400, params: ['assetClass'] },
+  ALLOCATION_TYPE_REPEATED: { status: 400, params: ['assetClass'] },
+  ALLOCATION_SHARE_OUT_OF_RANGE: { status: 400 },
+  ALLOCATION_SHARE_TOO_MANY_DECIMALS: { status: 400 },
+  ALLOCATION_SUM_NOT_100: { status: 400 },
+  PORTFOLIO_OWNER_NOT_MEMBER: { status: 400 },
+  PORTFOLIO_OWNER_ONLY: { status: 403 },
+  RATING_QUESTIONS_TYPE_UNSUPPORTED: { status: 400 },
+  RATING_QUESTIONS_TOO_MANY: { status: 400, params: ['max'] },
+  RATING_QUESTION_EMPTY: { status: 400 },
+  RATING_QUESTION_TOO_LONG: { status: 400, params: ['max'] },
+  RATING_QUESTION_REPEATED: { status: 400, params: ['question'] },
+  RATING_QUESTION_OTHER_TYPE: { status: 400 },
+  RATING_RULE_TYPE_UNSUPPORTED: { status: 400 },
+  RATING_RULE_INVALID: { status: 400 },
+  RATING_ASSET_CLASS_UNSUPPORTED: { status: 400 },
+  RATING_OUT_OF_RANGE: { status: 400 },
+  CONTRIBUTION_AMOUNT_INVALID: { status: 400 },
+  CONTRIBUTION_PURCHASE_AMOUNT_INVALID: { status: 400 },
+  CONTRIBUTION_PURCHASE_WHOLE_QUOTAS: { status: 400 },
+  CONTRIBUTION_PURCHASE_REPEATED: { status: 400 },
+  STUDY_TICKER_INVALID: { status: 400 },
+  STUDY_TYPE_UNSUPPORTED: { status: 400 },
+  STUDY_NAME_TOO_LONG: { status: 400, params: ['max'] },
+  STUDY_NEEDS_INVESTMENT_ACCOUNT: { status: 400 },
+  STUDY_CHOOSE_ACCOUNT: { status: 400 },
+  STUDY_ALREADY_IN_LIST: { status: 409 },
+  STUDY_ALREADY_HELD: { status: 409 },
+  STUDY_LIST_FULL: { status: 400, params: ['max'] },
+  STUDY_REMOVE_NOT_STUDY: { status: 400 },
 
   // Open Finance (Pluggy failures)
   OPEN_FINANCE_NOT_CONFIGURED: { status: 503 },

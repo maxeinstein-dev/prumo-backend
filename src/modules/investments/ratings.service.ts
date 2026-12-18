@@ -1,6 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, NotFoundError } from '../../shared/errors/index.js';
+import { CodedError, NotFoundError } from '../../shared/errors/index.js';
 import { PLANNABLE_CLASSES, type PlannableClass } from './allocation.js';
 import { answerQuestions, validateRule, type QuestionRule } from './fii-data.js';
 import { loadRuleData } from './fii-data.loader.js';
@@ -84,18 +84,18 @@ export async function getRatingQuestions(householdId: string, ownerUserId: strin
  * one starts unanswered. The ratings by answers change with it, since they are read from the questions.
  */
 export async function replaceRatingQuestions(householdId: string, ownerUserId: string, assetClass: PlannableClass, input: readonly QuestionInput[]) {
-  if (!(PLANNABLE_CLASSES as readonly string[]).includes(assetClass)) throw new BadRequestError('Only FIIs, stocks and the fixed-income types have questions');
+  if (!(PLANNABLE_CLASSES as readonly string[]).includes(assetClass)) throw new CodedError('RATING_QUESTIONS_TYPE_UNSUPPORTED', 'Only FIIs, stocks and the fixed-income types have questions');
   const questions = validateQuestions(input).map((q) => {
     if (!q.rule) return { ...q, rule: null };
-    if (!RULE_CLASSES.includes(assetClass)) throw new BadRequestError('Only the questions of FIIs and stocks can be answered from public data');
+    if (!RULE_CLASSES.includes(assetClass)) throw new CodedError('RATING_RULE_TYPE_UNSUPPORTED', 'Only the questions of FIIs and stocks can be answered from public data');
     return { ...q, rule: validateRule(q.rule, assetClass as 'REAL_ESTATE_FUND' | 'STOCK') };
   });
   const member = await prisma.householdMember.findFirst({ where: { householdId, userId: ownerUserId }, select: { id: true } });
-  if (!member) throw new BadRequestError('The questions must belong to a member of the household');
+  if (!member) throw new CodedError('PORTFOLIO_OWNER_NOT_MEMBER', 'The questions must belong to a member of the household');
   await prisma.$transaction(async (tx) => {
     const current = await questionsOf(tx, householdId, ownerUserId, assetClass);
     const ids = new Set(current.map((q) => q.id));
-    for (const q of questions) if (q.id && !ids.has(q.id)) throw new BadRequestError('A question kept must be one of this type');
+    for (const q of questions) if (q.id && !ids.has(q.id)) throw new CodedError('RATING_QUESTION_OTHER_TYPE', 'A question kept must be one of this type');
     const kept = new Set(questions.flatMap((q) => (q.id ? [q.id] : [])));
     await tx.ratingQuestion.deleteMany({ where: { id: { in: current.filter((q) => !kept.has(q.id)).map((q) => q.id) } } });
     for (const [sortOrder, q] of questions.entries()) {
@@ -147,10 +147,10 @@ export interface RatingInput {
 export async function savePositionRating(position: Position, ownerUserId: string, input: RatingInput) {
   // P43 L1: ETF, BDR and crypto have no notes: only FIIs and stocks are weighed by rating in "Quanto comprar".
   if (['ETF', 'BDR', 'CRYPTO'].includes(classOf(position))) {
-    throw new BadRequestError('ETFs, BDRs and crypto have no notes: only FIIs and stocks are rated');
+    throw new CodedError('RATING_ASSET_CLASS_UNSUPPORTED', 'ETFs, BDRs and crypto have no notes: only FIIs and stocks are rated');
   }
   if (input.rating !== undefined && input.rating !== null && (!Number.isInteger(input.rating) || input.rating < 0 || input.rating > 10)) {
-    throw new BadRequestError('A rating goes from 0 to 10, in whole numbers');
+    throw new CodedError('RATING_OUT_OF_RANGE', 'A rating goes from 0 to 10, in whole numbers');
   }
   const answers = input.answers ?? [];
   // Carteira L19: an answer to a question with a rule remembers the informe the data had, so it lasts until the next one.
@@ -158,7 +158,7 @@ export async function savePositionRating(position: Position, ownerUserId: string
   if (answers.length > 0) {
     const mine = await questionsOf(prisma, position.householdId, ownerUserId, classOf(position));
     const ids = new Set(mine.map((q) => q.id));
-    if (answers.some((a) => !ids.has(a.questionId))) throw new BadRequestError('Answer only the questions of the type of this asset');
+    if (answers.some((a) => !ids.has(a.questionId))) throw new CodedError('RATING_QUESTION_OTHER_TYPE', 'Answer only the questions of the type of this asset');
     const answered = (await answersOf([{ id: position.id, ticker: position.ticker ?? null, questions: mine }], [])).get(position.id)!;
     for (const a of answered) autoRefOf.set(a.id, a.auto && a.auto.yes !== null ? a.auto.ref : null);
   }
@@ -219,7 +219,7 @@ export interface RegisterInput {
  * (same asset, day and quantity, or amount for fixed income); then the contribution goes to the history. All or nothing.
  */
 export async function registerContribution(householdId: string, ownerUserId: string, input: RegisterInput) {
-  if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) throw new BadRequestError('A contribution must be above zero');
+  if (!Number.isInteger(input.amountCents) || input.amountCents <= 0) throw new CodedError('CONTRIBUTION_AMOUNT_INVALID', 'A contribution must be above zero');
   const purchases = input.purchases.map((p) => ({ ...p, date: input.date }));
   const ids = purchases.map((p) => p.positionId);
   const positions = await Promise.all(ids.map((id) => loadPosition(id)));

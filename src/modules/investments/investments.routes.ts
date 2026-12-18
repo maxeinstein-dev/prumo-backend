@@ -27,7 +27,7 @@ import {
 } from './investments.schema.js';
 import * as service from './investments.service.js';
 import { getAllocation, replaceAllocation } from './allocation.js';
-import { ForbiddenError } from '../../shared/errors/index.js';
+import { CodedError } from '../../shared/errors/index.js';
 import { loadPortfolio } from './portfolio.loader.js';
 import { loadPortfolioEvolution } from './portfolio-evolution.loader.js';
 import { loadPortfolioIncome } from './portfolio-income.loader.js';
@@ -183,7 +183,7 @@ export async function investmentRoutes(app: FastifyInstance) {
     const membership = await requireEditor(request, householdId);
     const ownerUserId = query.owner ?? membership.userId;
     if (ownerUserId !== membership.userId && membership.role !== 'OWNER') {
-      throw new ForbiddenError("Only the owner of the household changes another member's plan");
+      throw new CodedError('PORTFOLIO_OWNER_ONLY', "Only the owner of the household changes another member's plan");
     }
     return reply.send({ success: true, data: await replaceAllocation(householdId, ownerUserId, body.targets) });
   });
@@ -191,7 +191,7 @@ export async function investmentRoutes(app: FastifyInstance) {
   /** Whose data a write is about: who asks, or another member only when who asks owns the household. */
   const writableOwner = (membership: { userId: string; role: string }, owner: string | undefined): string => {
     const ownerUserId = owner ?? membership.userId;
-    if (ownerUserId !== membership.userId && membership.role !== 'OWNER') throw new ForbiddenError("Only the owner of the household changes another member's data");
+    if (ownerUserId !== membership.userId && membership.role !== 'OWNER') throw new CodedError('PORTFOLIO_OWNER_ONLY', "Only the owner of the household changes another member's data");
     return ownerUserId;
   };
 

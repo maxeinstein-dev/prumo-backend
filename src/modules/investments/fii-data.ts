@@ -1,4 +1,4 @@
-import { BadRequestError } from '../../shared/errors/index.js';
+import { CodedError } from '../../shared/errors/index.js';
 import { evaluateStockRule, STOCK_INDICATORS, type StockIndicator, type StockRuleData } from './stock-data.js';
 
 /**
@@ -327,9 +327,9 @@ export function fiiDataFromCvm(input: {
 export function validateRule(rule: unknown, assetClass: 'REAL_ESTATE_FUND' | 'STOCK' = 'REAL_ESTATE_FUND'): QuestionRule {
   const r = rule as Partial<QuestionRule> | null;
   const allowed: readonly string[] = assetClass === 'STOCK' ? STOCK_INDICATORS : INDICATORS;
-  if (!r || !allowed.includes(r.indicator as string)) throw new BadRequestError('Unknown indicator for this type of asset');
-  if (!OPS.includes(r.op as Op)) throw new BadRequestError('The comparison is one of >=, <=, >, <');
-  if (typeof r.limit !== 'number' || !Number.isFinite(r.limit)) throw new BadRequestError('The limit must be a number');
+  if (!r || !allowed.includes(r.indicator as string)) throw new CodedError('RATING_RULE_INVALID', 'Unknown indicator for this type of asset');
+  if (!OPS.includes(r.op as Op)) throw new CodedError('RATING_RULE_INVALID', 'The comparison is one of >=, <=, >, <');
+  if (typeof r.limit !== 'number' || !Number.isFinite(r.limit)) throw new CodedError('RATING_RULE_INVALID', 'The limit must be a number');
   return { indicator: r.indicator as Indicator, op: r.op as Op, limit: r.limit };
 }
 

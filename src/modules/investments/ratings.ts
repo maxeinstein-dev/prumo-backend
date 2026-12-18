@@ -1,4 +1,4 @@
-import { BadRequestError } from '../../shared/errors/index.js';
+import { CodedError } from '../../shared/errors/index.js';
 
 /**
  * The rating of an asset and the purchases of a contribution (carteira L16b, specs/investimentos-carteira-fase2.md
@@ -46,14 +46,14 @@ export interface QuestionInput {
 
 /** The questions of a type as the user wrote them, trimmed and in order. An empty list clears them. */
 export function validateQuestions(questions: readonly QuestionInput[]): QuestionInput[] {
-  if (questions.length > MAX_QUESTIONS) throw new BadRequestError(`At most ${MAX_QUESTIONS} questions per type`);
+  if (questions.length > MAX_QUESTIONS) throw new CodedError('RATING_QUESTIONS_TOO_MANY', `At most ${MAX_QUESTIONS} questions per type`, { max: MAX_QUESTIONS });
   const seen = new Set<string>();
   return questions.map((q) => {
     const text = q.text.trim();
-    if (text === '') throw new BadRequestError('A question cannot be empty');
-    if (text.length > MAX_QUESTION_LENGTH) throw new BadRequestError(`A question has at most ${MAX_QUESTION_LENGTH} characters`);
+    if (text === '') throw new CodedError('RATING_QUESTION_EMPTY', 'A question cannot be empty');
+    if (text.length > MAX_QUESTION_LENGTH) throw new CodedError('RATING_QUESTION_TOO_LONG', `A question has at most ${MAX_QUESTION_LENGTH} characters`, { max: MAX_QUESTION_LENGTH });
     const key = text.toLocaleLowerCase('pt-BR');
-    if (seen.has(key)) throw new BadRequestError(`The question "${text}" is there twice`);
+    if (seen.has(key)) throw new CodedError('RATING_QUESTION_REPEATED', `The question "${text}" is there twice`, { question: text });
     seen.add(key);
     const rule = q.rule === undefined ? {} : { rule: q.rule };
     return q.id ? { id: q.id, text, ...rule } : { text, ...rule };
@@ -83,9 +83,9 @@ export interface ExistingBuy {
 export function planPurchases(purchases: readonly PurchaseInput[], existing: readonly ExistingBuy[]) {
   const assets = new Set<string>();
   for (const p of purchases) {
-    if (!Number.isInteger(p.amountCents) || p.amountCents <= 0) throw new BadRequestError('A purchase must be above zero');
-    if (p.quantity !== null && (!Number.isInteger(p.quantity) || p.quantity <= 0)) throw new BadRequestError('A purchase on the exchange is of whole quotas');
-    if (assets.has(p.positionId)) throw new BadRequestError('The same asset is in the purchases twice');
+    if (!Number.isInteger(p.amountCents) || p.amountCents <= 0) throw new CodedError('CONTRIBUTION_PURCHASE_AMOUNT_INVALID', 'A purchase must be above zero');
+    if (p.quantity !== null && (!Number.isInteger(p.quantity) || p.quantity <= 0)) throw new CodedError('CONTRIBUTION_PURCHASE_WHOLE_QUOTAS', 'A purchase on the exchange is of whole quotas');
+    if (assets.has(p.positionId)) throw new CodedError('CONTRIBUTION_PURCHASE_REPEATED', 'The same asset is in the purchases twice');
     assets.add(p.positionId);
   }
   const already = (p: PurchaseInput) =>
