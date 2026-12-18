@@ -1,21 +1,21 @@
-import { BadRequestError } from '../../shared/errors/app-error.js';
+import { CodedError } from '../../shared/errors/app-error.js';
 
 /** Largest amount a share or settlement may carry (reais); keeps cents well inside safe integers and the decimal(12,2) column. */
 export const MAX_AMOUNT = 1_000_000_000;
 
 /**
  * Reais (a number with at most 2 decimals) to integer cents.
- * @throws BadRequestError when the value is not finite or carries sub-cent precision.
+ * @throws CodedError (AMOUNT_NOT_A_NUMBER, AMOUNT_TOO_MANY_DECIMALS) when the value is not finite or carries sub-cent precision.
  */
 export function toCents(value: number, label = 'Amount'): number {
-  if (!Number.isFinite(value)) throw new BadRequestError(`${label} must be a number`);
+  if (!Number.isFinite(value)) throw new CodedError('AMOUNT_NOT_A_NUMBER', `${label} must be a number`);
   const scaled = value * 100;
   const cents = Math.round(scaled);
   // The product carries float noise that grows with the magnitude (123456789.57 * 100 is off by ~1e-5): allow a few
   // ulps, far below the half cent a real sub-cent value is off by.
   const tolerance = Math.max(1e-6, Math.abs(scaled) * Number.EPSILON * 8);
   if (Math.abs(scaled - cents) > tolerance) {
-    throw new BadRequestError(`${label} must have at most 2 decimal places`);
+    throw new CodedError('AMOUNT_TOO_MANY_DECIMALS', `${label} must have at most 2 decimal places`);
   }
   return cents;
 }

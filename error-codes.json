@@ -84,6 +84,16 @@
     "params": []
   },
   {
+    "code": "AMOUNT_NOT_A_NUMBER",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "AMOUNT_TOO_MANY_DECIMALS",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "BAD_REQUEST",
     "status": 400,
     "params": []
@@ -356,6 +366,19 @@
     "params": []
   },
   {
+    "code": "PERSON_LABEL_TOO_LONG",
+    "status": 400,
+    "params": [
+      "label",
+      "max"
+    ]
+  },
+  {
+    "code": "PERSON_NAME_NO_LETTERS",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "PERSON_NOT_FOUND",
     "status": 404,
     "params": []
@@ -411,6 +434,16 @@
     "params": []
   },
   {
+    "code": "SETTLEMENT_LINK_KEEPS_EXPENSE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "SETTLEMENT_LINK_KEEPS_INCOME",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "SETTLEMENT_NOT_FOUND",
     "status": 404,
     "params": []
@@ -421,8 +454,146 @@
     "params": []
   },
   {
+    "code": "SPLIT_AMOUNT_BELOW_SHARES",
+    "status": 400,
+    "params": [
+      "amount",
+      "shares",
+      "direction"
+    ]
+  },
+  {
+    "code": "SPLIT_AMOUNT_TOO_SMALL",
+    "status": 400,
+    "params": [
+      "amount",
+      "parts",
+      "direction"
+    ]
+  },
+  {
+    "code": "SPLIT_CHANGED_MEANWHILE",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "SPLIT_EXPENSE_TO_INCOME",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "SPLIT_FIELD_REQUIRED",
+    "status": 400,
+    "params": [
+      "position",
+      "personId",
+      "field"
+    ]
+  },
+  {
+    "code": "SPLIT_MY_SHARES_OUT_OF_RANGE",
+    "status": 400,
+    "params": [
+      "max"
+    ]
+  },
+  {
+    "code": "SPLIT_NEW_ONLY_EXPENSE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "SPLIT_NOT_ALLOWED_FOR_TYPE",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "SPLIT_NOT_YOURS",
     "status": 403,
+    "params": []
+  },
+  {
+    "code": "SPLIT_PAID_BY_OTHER",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "SPLIT_PART_TOO_SMALL",
+    "status": 400,
+    "params": [
+      "position",
+      "personId"
+    ]
+  },
+  {
+    "code": "SPLIT_PERCENT_DECIMALS",
+    "status": 400,
+    "params": [
+      "position",
+      "personId"
+    ]
+  },
+  {
+    "code": "SPLIT_PERCENT_OUT_OF_RANGE",
+    "status": 400,
+    "params": [
+      "position",
+      "personId"
+    ]
+  },
+  {
+    "code": "SPLIT_PERCENT_OVER_100",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "SPLIT_PERSON_INACTIVE",
+    "status": 400,
+    "params": [
+      "name"
+    ]
+  },
+  {
+    "code": "SPLIT_PERSON_REPEATED",
+    "status": 400,
+    "params": [
+      "personId"
+    ]
+  },
+  {
+    "code": "SPLIT_SHARES_OUT_OF_RANGE",
+    "status": 400,
+    "params": [
+      "position",
+      "personId",
+      "max"
+    ]
+  },
+  {
+    "code": "SPLIT_STRATEGY_UNKNOWN",
+    "status": 400,
+    "params": [
+      "strategy"
+    ]
+  },
+  {
+    "code": "SPLIT_SUM_OVER_TOTAL",
+    "status": 400,
+    "params": [
+      "total",
+      "sum"
+    ]
+  },
+  {
+    "code": "SPLIT_TOO_MANY_PEOPLE",
+    "status": 400,
+    "params": [
+      "max"
+    ]
+  },
+  {
+    "code": "SPLIT_TOTAL_INVALID",
+    "status": 400,
     "params": []
   },
   {

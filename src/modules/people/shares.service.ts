@@ -1,5 +1,5 @@
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, NotFoundError, PersonIsSelfError } from '../../shared/errors/app-error.js';
+import { CodedError, NotFoundError, PersonIsSelfError } from '../../shared/errors/app-error.js';
 import { conflictOnUnique, decimalFromCents, isLinkedTo, type Db } from './people.common.js';
 import type { PutSharesInput } from './people.schema.js';
 import type { SharePreviewResponse, TransactionShareDto, TransactionSharesResponse } from './people.types.js';
@@ -16,6 +16,10 @@ interface TransactionFacts {
 }
 
 const PAYER_EXPENSE_SHARES_LOCKED = 'This expense was paid by another person: its split is kept by the app. Change who paid, or delete the expense';
+const NOT_SHAREABLE = 'Only income and expense transactions can be shared';
+
+const paidByOther = () => new CodedError('SPLIT_PAID_BY_OTHER', PAYER_EXPENSE_SHARES_LOCKED);
+const notShareable = () => new CodedError('SPLIT_NOT_ALLOWED_FOR_TYPE', NOT_SHAREABLE);
 
 /** Household that owns a transaction, to authorize routes keyed by the transaction id alone; null when there is none. */
 export async function findTransactionHousehold(transactionId: string): Promise<string | null> {
@@ -30,9 +34,7 @@ async function loadTransaction(db: Db, householdId: string, transactionId: strin
     select: { id: true, type: true, amount: true, paidByPersonId: true },
   });
   if (!transaction) throw new NotFoundError('Transaction');
-  if (transaction.type !== 'INCOME' && transaction.type !== 'EXPENSE') {
-    throw new BadRequestError('Only income and expense transactions can be shared');
-  }
+  if (transaction.type !== 'INCOME' && transaction.type !== 'EXPENSE') throw notShareable();
   return { id: transaction.id, type: transaction.type, amountCents: storedToCents(transaction.amount), paidByPersonId: transaction.paidByPersonId };
 }
 
@@ -51,7 +53,9 @@ async function assertPeopleUsable(db: Db, householdId: string, personIds: string
     const person = byId.get(id);
     if (!person) throw new NotFoundError('Person');
     if (isLinkedTo(person, userId)) throw new PersonIsSelfError();
-    if (!person.isActive) throw new BadRequestError(`${person.name} is inactive: reactivate the person before sharing with them`);
+    if (!person.isActive) {
+      throw new CodedError('SPLIT_PERSON_INACTIVE', `${person.name} is inactive: reactivate the person before sharing with them`, { name: person.name });
+    }
   }
 }
 
@@ -106,7 +110,7 @@ export async function previewTransactionShares(
   userId?: string,
 ): Promise<SharePreviewResponse> {
   const transaction = await loadTransaction(prisma, householdId, transactionId);
-  if (transaction.paidByPersonId) throw new BadRequestError(PAYER_EXPENSE_SHARES_LOCKED);
+  if (transaction.paidByPersonId) throw paidByOther();
   const result = await resolveSplit(prisma, householdId, transaction, input, userId);
   return {
     shares: result.parts.map((part) => ({ personId: part.personId, amount: fromCents(part.amountCents) })),
@@ -126,10 +130,10 @@ export async function putTransactionShares(
 ): Promise<TransactionSharesResponse> {
   // Early answers (404, inactive person, "you", bad split) without opening a transaction
   const first = await loadTransaction(prisma, householdId, transactionId);
-  if (first.paidByPersonId) throw new BadRequestError(PAYER_EXPENSE_SHARES_LOCKED);
+  if (first.paidByPersonId) throw paidByOther();
   await resolveSplit(prisma, householdId, first, input, userId);
 
-  const { transaction, installmentsUpdated } = await conflictOnUnique('The shares of this transaction changed meanwhile; try again', () =>
+  const { transaction, installmentsUpdated } = await conflictOnUnique({ code: 'SPLIT_CHANGED_MEANWHILE', message: 'The shares of this transaction changed meanwhile; try again' }, () =>
     prisma.$transaction(async (tx) => {
       const current = await replaceSharesOf(tx, householdId, transactionId, input, userId);
       if (!input.nextInstallments) return { transaction: current.facts, installmentsUpdated: undefined };
@@ -176,11 +180,9 @@ async function replaceSharesOf(
   const locked = await tx.$queryRaw<Array<{ amount: { toString(): string }; type: string; paid_by_person_id: string | null }>>`SELECT amount, type::text AS type, paid_by_person_id FROM transactions WHERE id = ${transactionId}::uuid FOR UPDATE`;
   const row = locked[0];
   if (!row) throw new NotFoundError('Transaction');
-  if (row.type !== 'INCOME' && row.type !== 'EXPENSE') {
-    throw new BadRequestError('Only income and expense transactions can be shared');
-  }
+  if (row.type !== 'INCOME' && row.type !== 'EXPENSE') throw notShareable();
   // Re-checked under the lock: the payer may have been set after the early answer
-  if (row.paid_by_person_id) throw new BadRequestError(PAYER_EXPENSE_SHARES_LOCKED);
+  if (row.paid_by_person_id) throw paidByOther();
   const facts: TransactionFacts = { id: transactionId, type: row.type, amountCents: storedToCents(Number(row.amount.toString())), paidByPersonId: null };
   const result = await resolveSplit(tx, householdId, facts, input, userId);
 
@@ -211,7 +213,7 @@ export interface NewTransactionSplit {
 /**
  * The parts a split of a NEW transaction gives, checked before the transaction is written: only an expense (the
  * people owe me their part), active people of the household, parts within the amount.
- * @throws BadRequestError / PersonIsSelfError / NotFoundError('Person')
+ * @throws CodedError (SPLIT_*) / PersonIsSelfError / NotFoundError('Person')
  */
 export async function checkNewTransactionSplit(
   db: Db,
@@ -221,7 +223,7 @@ export async function checkNewTransactionSplit(
   /** The user who creates it: the person linked to them ("you") cannot be in the split (PERSON_IS_SELF). */
   userId: string,
 ): Promise<SplitResult['parts']> {
-  if (transaction.type !== 'EXPENSE') throw new BadRequestError('Only an expense can be split when it is created');
+  if (transaction.type !== 'EXPENSE') throw new CodedError('SPLIT_NEW_ONLY_EXPENSE', 'Only an expense can be split when it is created');
   await assertPeopleUsable(db, householdId, split.entries.map((e) => e.personId), userId);
   return computeSplit({ totalCents: transaction.amountCents, strategy: split.strategy, entries: split.entries }).parts;
 }
@@ -267,7 +269,7 @@ function formatReais(cents: number): string {
  *
  * The check and the update are two steps: a share written in between (PUT shares) locks the row and recomputes
  * against the current amount, but an update that already passed this guard can still land after it.
- * @throws BadRequestError telling to reduce or remove the shares, or to unlink the settlement, first.
+ * @throws CodedError telling to reduce or remove the shares, or to unlink the settlement, first.
  */
 export async function assertUpdateKeepsShares(
   householdId: string,
@@ -289,7 +291,8 @@ export async function assertUpdateKeepsShares(
     if (settlement) {
       const needed = settlement.direction === 'RECEIVED' ? 'INCOME' : 'EXPENSE';
       if (change.type !== needed) {
-        throw new BadRequestError(
+        throw new CodedError(
+          needed === 'INCOME' ? 'SETTLEMENT_LINK_KEEPS_INCOME' : 'SETTLEMENT_LINK_KEEPS_EXPENSE',
           `This transaction is linked to a settlement you ${settlement.direction === 'RECEIVED' ? 'received' : 'paid'}, so it must stay an ${needed.toLowerCase()}. Delete the settlement first.`,
         );
       }
@@ -303,7 +306,7 @@ export async function assertUpdateKeepsShares(
   if (shares.length === 0) return;
 
   if (typeChanges && current.type === 'EXPENSE' && change.type === 'INCOME') {
-    throw new BadRequestError('This transaction has shares, so it cannot become an income. Remove the shares first.');
+    throw new CodedError('SPLIT_EXPENSE_TO_INCOME', 'This transaction has shares, so it cannot become an income. Remove the shares first.');
   }
   if (amountChanges) {
     const newCents = Math.round(change.amount! * 100);
@@ -315,15 +318,19 @@ export async function assertUpdateKeepsShares(
         const scaled = oldCents > 0 ? scaleParts(ofDirection.map((s) => storedToCents(s.amount)), oldCents, newCents) : null;
         if (scaled === null || scaled.fits) continue;
         const who = direction === 'THEY_OWE_ME' ? 'people owe you' : 'you owe people';
-        throw new BadRequestError(
+        throw new CodedError(
+          'SPLIT_AMOUNT_TOO_SMALL',
           `The new amount (${formatReais(newCents)}) is too small for the parts of this split (${ofDirection.length} parts that ${who}, at least 0.01 each). Remove the shares first.`,
+          { amount: fromCents(newCents), parts: ofDirection.length, direction },
         );
       }
       const sum = ofDirection.reduce((total, s) => total + storedToCents(s.amount), 0);
       if (sum > newCents) {
         const who = direction === 'THEY_OWE_ME' ? 'people owe you' : 'you owe people';
-        throw new BadRequestError(
+        throw new CodedError(
+          'SPLIT_AMOUNT_BELOW_SHARES',
           `The new amount (${formatReais(newCents)}) is lower than the shares of this transaction (${formatReais(sum)} that ${who}). Reduce the shares first.`,
+          { amount: fromCents(newCents), shares: fromCents(sum), direction },
         );
       }
     }
