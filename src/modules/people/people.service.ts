@@ -1,8 +1,8 @@
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/app-error.js';
+import { CodedError, NotFoundError } from '../../shared/errors/app-error.js';
 import { storedDateString } from '../transactions/maxfin-import.helpers.js';
 import { buildLedger, compareLedgerRows, computeBalance, type BalanceCents } from './balance.js';
-import { MAX_PEOPLE_PER_HOUSEHOLD, buildKeyRows, conflictOnUnique, isLinkedTo, labelKey, type Db } from './people.common.js';
+import { MAX_PEOPLE_PER_HOUSEHOLD, buildKeyRows, conflictOnUnique, isLinkedTo, labelKey, peopleLimitReached, type Db } from './people.common.js';
 import type { LedgerEntryDto, LedgerPage, PersonBalanceDto, PersonDto } from './people.types.js';
 import { fromCents, storedToCents } from './money.js';
 
@@ -22,7 +22,7 @@ interface AliasRow {
   isName: boolean;
 }
 
-const NAME_CONFLICT = 'That name or alias is already used by another person';
+const NAME_CONFLICT = { code: 'PERSON_NAME_TAKEN_MEANWHILE', message: 'That name or alias is already used by another person' } as const;
 
 /** `viewerUserId`: the user the answer is for; the person linked to them is "you" (isMe). */
 function toPersonDto(person: PersonRow, aliases: AliasRow[], viewerUserId?: string): PersonDto {
@@ -91,7 +91,7 @@ async function assertKeysFree(db: Db, householdId: string, keys: string[], excep
     select: { personId: true, label: true },
   });
   const clash = taken.find((row) => row.personId !== exceptPersonId);
-  if (clash) throw new ConflictError(`"${clash.label}" is already used by another person`);
+  if (clash) throw new CodedError('PERSON_NAME_TAKEN', `"${clash.label}" is already used by another person`, { name: clash.label });
 }
 
 export async function createPerson(input: { householdId: string; name: string; aliases?: string[] }, viewerUserId?: string): Promise<PersonDto> {
@@ -101,7 +101,7 @@ export async function createPerson(input: { householdId: string; name: string; a
     prisma.$transaction(async (tx) => {
       await assertKeysFree(tx, householdId, rows.map((r) => r.key));
       if ((await tx.person.count({ where: { householdId } })) >= MAX_PEOPLE_PER_HOUSEHOLD) {
-        throw new BadRequestError(`A household can have at most ${MAX_PEOPLE_PER_HOUSEHOLD} people`);
+        throw peopleLimitReached();
       }
       const person = await tx.person.create({ data: { householdId, name: rows[0]!.label } });
       await tx.personAlias.createMany({
@@ -117,10 +117,10 @@ export async function createPerson(input: { householdId: string; name: string; a
  * else a new one, named after the user and linked, made inside `tx`. Never a second: the household/user pair is
  * serialized with an advisory lock, so two first requests at once end with one person.
  * When the user's name is already the name of another (unlinked) person, the new one is "<name> (eu)" instead of
- * stealing that person. Needs the user (`BadRequestError` without one).
+ * stealing that person. Needs the user (EMPLOYMENT_OWNER_REQUIRED without one).
  */
 export async function ensureSelfPerson(tx: Db, householdId: string, userId: string | undefined, locale: 'pt-BR' | 'en-US' = 'pt-BR'): Promise<string> {
-  if (!userId) throw new BadRequestError('Inform the owner of the employment');
+  if (!userId) throw new CodedError('EMPLOYMENT_OWNER_REQUIRED', 'Inform the owner of the employment');
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`self-person:${householdId}:${userId}`}))`;
   const mine = await tx.person.findFirst({ where: { householdId, userId }, orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }], select: { id: true, isActive: true } });
   if (mine) {
@@ -129,7 +129,7 @@ export async function ensureSelfPerson(tx: Db, householdId: string, userId: stri
     return mine.id;
   }
   if ((await tx.person.count({ where: { householdId } })) >= MAX_PEOPLE_PER_HOUSEHOLD) {
-    throw new BadRequestError(`A household can have at most ${MAX_PEOPLE_PER_HOUSEHOLD} people`);
+    throw peopleLimitReached();
   }
   const user = await tx.user.findUnique({ where: { id: userId }, select: { displayName: true, email: true } });
   const fallback = locale === 'en-US' ? 'Me' : 'Eu';
@@ -186,7 +186,7 @@ export async function updatePerson(
       if (input.isMe !== undefined && viewerUserId !== undefined) {
         const mine = isLinkedTo(person, viewerUserId);
         if (input.isMe) {
-          if (person.userId !== null && !mine) throw new ConflictError('This person is linked to another user');
+          if (person.userId !== null && !mine) throw new CodedError('PERSON_ALREADY_LINKED', 'This person is linked to another user');
           await tx.person.updateMany({ where: { householdId, userId: viewerUserId, id: { not: personId } }, data: { userId: null } });
           if (!mine) link = { userId: viewerUserId };
         } else if (mine) {
@@ -231,7 +231,7 @@ async function deletePersonLocked(householdId: string, personId: string, viewerU
     const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM people WHERE id = ${personId}::uuid FOR UPDATE`;
     if (locked.length === 0) throw new NotFoundError('Person');
     const employments = await tx.employment.count({ where: { personId } });
-    if (employments > 0) throw new ConflictError('This person owns an employment: move or delete it first (or deactivate the person)');
+    if (employments > 0) throw new CodedError('PERSON_OWNS_EMPLOYMENT', 'This person owns an employment: move or delete it first (or deactivate the person)');
     // A person in the default split of a recurrence (P19) is kept too: deleting would cascade the rule away in silence
     // P44: a pending expense they paid has no share yet, but points at them (foreign key): the person is kept as well
     const [shares, settlements, defaultSplitRules, paidExpenses, paidRecurrences] = await Promise.all([
@@ -312,7 +312,7 @@ function ledgerCursor(row: { date: string; createdAt: number; id: string }): str
 
 function parseLedgerCursor(cursor: string): { date: string; createdAt: number; id: string } {
   const match = /^(\d{4}-\d{2}-\d{2})\|(\d{1,16})\|(.+)$/.exec(cursor);
-  if (!match) throw new BadRequestError('Invalid cursor');
+  if (!match) throw new CodedError('PERSON_LEDGER_CURSOR_INVALID', 'Invalid cursor');
   return { date: match[1]!, createdAt: Number(match[2]), id: match[3]! };
 }
 
