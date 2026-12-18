@@ -157,6 +157,26 @@ export const ERROR_CODES = {
   PERSON_NAME_NO_LETTERS: { status: 400 },
   PERSON_LABEL_TOO_LONG: { status: 400, params: ['label', 'max'] },
 
+  // P49 ticket 05: the capture box and the confirm from the statement (confirm, link, transfer pair, dismiss, restore);
+  // its installments reuse INSTALLMENT_ONLY_CARD and INSTALLMENT_AMOUNT_TOO_SMALL (ticket 04, same sentences).
+  // `status` is the capture's state in lower case (pending, confirmed, dismissed, ignored, study): the app translates it.
+  CAPTURE_NOT_PENDING: { status: 409, params: ['status'] },
+  CAPTURE_NOT_DISMISSED: { status: 409, params: ['status'] },
+  CAPTURE_CHANGED_ELSEWHERE: { status: 409 },
+  CAPTURE_CONFIRMED_AS_OTHER: { status: 409 },
+  CAPTURE_TRANSACTION_REMOVED: { status: 409 },
+  CAPTURE_IS_XP: { status: 400 },
+  CAPTURE_REFUND_NOT_SETTLEMENT: { status: 400 },
+  CAPTURE_SETTLEMENT_PERSON_INACTIVE: { status: 400, params: ['name'] },
+  CAPTURE_INSTALLMENTS_ONLY_EXPENSE: { status: 400 },
+  CAPTURE_INSTALLMENTS_NO_REFERENCE_MONTH: { status: 400 },
+  CAPTURE_LINK_ONLY_INCOME_OR_EXPENSE: { status: 400 },
+  CAPTURE_LINK_INSTALLMENT_OR_REFUND: { status: 400 },
+  CAPTURE_LINK_MISMATCH: { status: 409 },
+  CAPTURE_LINK_TAKEN: { status: 409 },
+  CAPTURE_TRANSFER_NOT_PENDING: { status: 409 },
+  CAPTURE_TRANSFER_PAIR_INVALID: { status: 400 },
+
   // Open Finance (Pluggy failures)
   OPEN_FINANCE_NOT_CONFIGURED: { status: 503 },
   OPEN_FINANCE_AUTH_FAILED: { status: 502 },

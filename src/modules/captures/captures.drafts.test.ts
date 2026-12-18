@@ -581,6 +581,8 @@ describe('POST /captures/:id/confirm', () => {
     addCapture(1, { status });
     const res = await confirm(1);
     expect(res.statusCode).toBe(409);
+    // P49 05: the app translates by the code; the state goes in params (the sentence stays the same)
+    expect(res.json().error).toEqual({ code: 'CAPTURE_NOT_PENDING', message: `A ${status.toLowerCase()} capture cannot be confirmed`, params: { status: status.toLowerCase() } });
     expect(store.transactions).toHaveLength(0);
     expect(store.captures[0]!.status).toBe(status);
   });
@@ -590,6 +592,7 @@ describe('POST /captures/:id/confirm', () => {
     const res = await confirm(1);
     expect(res.statusCode).toBe(409);
     expect(res.json().error.message).toMatch(/deleted/);
+    expect(res.json().error.code).toBe('CAPTURE_TRANSACTION_REMOVED');
     expect(store.transactions).toHaveLength(0);
   });
 
@@ -652,7 +655,9 @@ describe('dismiss and restore', () => {
 
   it.each(['CONFIRMED', 'IGNORED'])('refuses to dismiss a %s capture with 409', async (status) => {
     addCapture(1, { status });
-    expect((await postTo(`/captures/${capId(1)}/dismiss`)).statusCode).toBe(409);
+    const res = await postTo(`/captures/${capId(1)}/dismiss`);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toMatchObject({ code: 'CAPTURE_NOT_PENDING', params: { status: status.toLowerCase() } });
     expect(store.captures[0]!.status).toBe(status);
   });
 
@@ -1125,7 +1130,9 @@ describe('own transfer between two captures', () => {
     outflow(1);
     income(2);
     store.beforeCreate = () => { store.captures[1]!.status = 'DISMISSED'; };
-    expect((await transfer()).statusCode).toBe(409);
+    const res = await transfer();
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toMatchObject({ code: 'CAPTURE_TRANSFER_NOT_PENDING', message: 'One of the captures is no longer pending' });
     expect(store.transactions).toHaveLength(0);
     expect(store.captures.map((c) => c.status)).toEqual(['PENDING', 'DISMISSED']);
   });

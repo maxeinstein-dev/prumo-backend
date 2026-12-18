@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { AppError, BadRequestError, ConflictError, NotFoundError, PersonIsSelfError, type ErrorCode } from '../../shared/errors/index.js';
+import { AppError, CodedError, NotFoundError, PersonIsSelfError, type ErrorCode } from '../../shared/errors/index.js';
 import { buildPaginationArgs, createPaginatedResponse } from '../../shared/utils/pagination.js';
 import { createInstallmentRowsInTx, createTransaction, createTransfer, getTransactionWithHousehold, resolveAccountForTransaction } from '../transactions/transactions.service.js';
 import type { CreateTransactionInput } from '../transactions/transactions.schema.js';
@@ -392,9 +392,9 @@ export const isUniqueViolation = (error: unknown): boolean => (error as { code?:
  * 409: the capture is CONFIRMED but its transaction was deleted afterwards (the FK sets transaction_id to NULL).
  * Deleting a transaction leaves the capture as is; it is out of the PENDING list and cannot be confirmed again.
  */
-export class CaptureTransactionRemovedError extends ConflictError {
+export class CaptureTransactionRemovedError extends CodedError {
   constructor() {
-    super('The transaction created from this capture was deleted; the capture stays confirmed and cannot be confirmed again');
+    super('CAPTURE_TRANSACTION_REMOVED', 'The transaction created from this capture was deleted; the capture stays confirmed and cannot be confirmed again');
   }
 }
 
@@ -441,12 +441,12 @@ export async function confirmCapture(
     return confirmedResult(householdId, capture.id, capture.transactionId, false);
   }
   if (capture.status !== 'PENDING') {
-    throw new ConflictError(`A ${capture.status.toLowerCase()} capture cannot be confirmed`);
+    throw new CodedError('CAPTURE_NOT_PENDING', `A ${capture.status.toLowerCase()} capture cannot be confirmed`, { status: capture.status.toLowerCase() });
   }
 
   // P21 L6: an XP draft is an investment movement, never a lançamento (it would count the money twice).
   if (isXpKind((capture.parsed as { kind?: unknown } | null)?.kind)) {
-    throw new BadRequestError('An XP capture is confirmed as an investment movement (POST /captures/:id/confirm-investment), not as a transaction');
+    throw new CodedError('CAPTURE_IS_XP', 'An XP capture is confirmed as an investment movement (POST /captures/:id/confirm-investment), not as a transaction');
   }
 
   // P19: the split ("Metade com", "É de") is checked before anything is written, and written with the transaction
@@ -459,7 +459,7 @@ export async function confirmCapture(
   const splitFacts = { type: asRefund ? 'INCOME' : (fields.type ?? ''), amountCents: Math.round(fields.amount * 100) };
   if (split) await checkNewTransactionSplit(prisma, householdId, splitFacts, split, userId);
   if (settlement) {
-    if (asRefund) throw new BadRequestError('A refund is not a settlement with a person');
+    if (asRefund) throw new CodedError('CAPTURE_REFUND_NOT_SETTLEMENT', 'A refund is not a settlement with a person');
     await assertSettlementPerson(householdId, settlement.personId, userId);
   }
 
@@ -474,7 +474,7 @@ export async function confirmCapture(
             where: { id: capture.id, householdId, status: 'PENDING' },
             data: { status: 'CONFIRMED', transactionId: created.id },
           });
-          if (claimed.count !== 1) throw new ConflictError('The capture is no longer pending');
+          if (claimed.count !== 1) throw new CodedError('CAPTURE_CHANGED_ELSEWHERE', 'The capture is no longer pending');
           if (split) await writeNewTransactionSharesInTx(tx, householdId, created.id, splitFacts, split, userId);
           if (settlement) {
             await tx.settlement.create({
@@ -504,7 +504,7 @@ async function assertSettlementPerson(householdId: string, personId: string, use
   const [person] = await prisma.person.findMany({ where: { householdId, id: { in: [personId] } }, select: { id: true, name: true, isActive: true, userId: true } });
   if (!person) throw new NotFoundError('Person');
   if (person.userId && person.userId === userId) throw new PersonIsSelfError();
-  if (!person.isActive) throw new BadRequestError(`${person.name} is inactive: reactivate the person before a settlement with them`);
+  if (!person.isActive) throw new CodedError('CAPTURE_SETTLEMENT_PERSON_INACTIVE', `${person.name} is inactive: reactivate the person before a settlement with them`, { name: person.name });
 }
 
 /**
@@ -525,17 +525,17 @@ async function confirmInInstallments(
 ): Promise<ConfirmResult> {
   const { householdId, userId } = scope;
   if ((capture.parsed as { kind?: unknown } | null)?.kind === 'REFUND' && fields.type !== 'EXPENSE') {
-    throw new BadRequestError('Installments are only for an expense: this capture is a refund');
+    throw new CodedError('CAPTURE_INSTALLMENTS_ONLY_EXPENSE', 'Installments are only for an expense: this capture is a refund');
   }
-  if (fields.type === 'INCOME') throw new BadRequestError('Installments are only for an expense');
+  if (fields.type === 'INCOME') throw new CodedError('CAPTURE_INSTALLMENTS_ONLY_EXPENSE', 'Installments are only for an expense');
   if (fields.competenceMonth) {
-    throw new BadRequestError('A purchase in installments has no single reference month: its installments are dated one per month');
+    throw new CodedError('CAPTURE_INSTALLMENTS_NO_REFERENCE_MONTH', 'A purchase in installments has no single reference month: its installments are dated one per month');
   }
   // The same resolution createTransaction does: an account of the household, or a personal account of a member who
   // allowed access (404/403 as in the normal path); then it must still be a credit card.
   const resolved = await resolveAccountForTransaction(householdId, fields.accountId, userId);
   if (!resolved || resolved.type !== 'CREDIT') {
-    throw new BadRequestError('Installments are only for a credit card account');
+    throw new CodedError('INSTALLMENT_ONLY_CARD', 'Installments are only for a credit card account');
   }
   const account = { id: resolved.id, type: resolved.type };
 
@@ -544,7 +544,7 @@ async function confirmInInstallments(
     installments,
     installmentAmount === undefined ? undefined : Math.round(installmentAmount * 100),
   );
-  if (amounts.some((cents) => cents < 1)) throw new BadRequestError('The amount is too small to be divided in that many installments');
+  if (amounts.some((cents) => cents < 1)) throw new CodedError('INSTALLMENT_AMOUNT_TOO_SMALL', 'The amount is too small to be divided in that many installments');
   if (split) {
     // Every installment gets the split of ITS value: the first one may be a few cents larger than the others.
     for (const cents of new Set(amounts)) await checkNewTransactionSplit(prisma, householdId, { type: 'EXPENSE', amountCents: cents }, split, userId);
@@ -580,9 +580,9 @@ async function confirmInInstallments(
             where: { id: capture.id, householdId, status: 'PENDING' },
             data: { status: 'CONFIRMED', transactionId: created.id },
           });
-          if (claimed.count !== 1) throw new ConflictError('The capture is no longer pending');
+          if (claimed.count !== 1) throw new CodedError('CAPTURE_CHANGED_ELSEWHERE', 'The capture is no longer pending');
           if ((created as { type?: string }).type && (created as { type?: string }).type !== 'EXPENSE') {
-            throw new BadRequestError('Installments are only for an expense');
+            throw new CodedError('CAPTURE_INSTALLMENTS_ONLY_EXPENSE', 'Installments are only for an expense');
           }
           const ids = await createInstallmentRowsInTx(tx, {
             householdId,
@@ -634,7 +634,7 @@ async function resolveSourceRefConflict(householdId: string, captureId: string, 
   } else if (current.status === 'CONFIRMED' && current.transactionId === owner.id) {
     return confirmedResult(householdId, captureId, owner.id, false);
   }
-  throw new ConflictError('The capture was changed by another request');
+  throw new CodedError('CAPTURE_CHANGED_ELSEWHERE', 'The capture was changed by another request');
 }
 
 /**
@@ -656,11 +656,11 @@ export async function linkCaptureToTransaction(
   if (capture.status === 'CONFIRMED') {
     if (!capture.transactionId) throw new CaptureTransactionRemovedError();
     if (capture.transactionId === transactionId) return confirmedResult(householdId, capture.id, capture.transactionId, false);
-    throw new ConflictError('The capture was already confirmed as another transaction');
+    throw new CodedError('CAPTURE_CONFIRMED_AS_OTHER', 'The capture was already confirmed as another transaction');
   }
-  if (capture.status !== 'PENDING') throw new ConflictError(`A ${capture.status.toLowerCase()} capture cannot be linked`);
+  if (capture.status !== 'PENDING') throw new CodedError('CAPTURE_NOT_PENDING', `A ${capture.status.toLowerCase()} capture cannot be linked`, { status: capture.status.toLowerCase() });
   if (isXpKind((capture.parsed as { kind?: unknown } | null)?.kind)) {
-    throw new BadRequestError('An XP capture is confirmed as an investment movement, not linked to a transaction');
+    throw new CodedError('CAPTURE_IS_XP', 'An XP capture is confirmed as an investment movement, not linked to a transaction');
   }
 
   await prisma.$transaction(async (tx) => {
@@ -668,21 +668,21 @@ export async function linkCaptureToTransaction(
     await tx.$queryRaw`SELECT id FROM transactions WHERE id = ${transactionId}::uuid AND household_id = ${householdId}::uuid FOR UPDATE`;
     const target = await tx.transaction.findFirst({ where: { id: transactionId, householdId }, select: { id: true, type: true, installmentId: true, isRefund: true } });
     if (!target) throw new NotFoundError('Transaction');
-    if (target.type !== 'INCOME' && target.type !== 'EXPENSE') throw new BadRequestError('Only an income or an expense can be linked to a capture');
-    if (target.installmentId || target.isRefund) throw new BadRequestError('A part of a purchase in installments or a refund cannot be linked to a capture');
+    if (target.type !== 'INCOME' && target.type !== 'EXPENSE') throw new CodedError('CAPTURE_LINK_ONLY_INCOME_OR_EXPENSE', 'Only an income or an expense can be linked to a capture');
+    if (target.installmentId || target.isRefund) throw new CodedError('CAPTURE_LINK_INSTALLMENT_OR_REFUND', 'A part of a purchase in installments or a refund cannot be linked to a capture');
     // The server checks the pair itself, with the rule of the search (same amount and type, up to three days apart)
     const facts = captureFacts(capture.parsed, capture.postedAt);
     const same = facts ? await tx.transaction.count({ where: { ...sameEntryWhere(householdId, facts), id: transactionId } }) : 0;
-    if (same !== 1) throw new ConflictError('This transaction does not look like the capture: the amount, the type or the day differ');
+    if (same !== 1) throw new CodedError('CAPTURE_LINK_MISMATCH', 'This transaction does not look like the capture: the amount, the type or the day differ');
     const taken =
       (await tx.capturedNotification.count({ where: { householdId, transactionId, id: { not: capture.id } } })) +
       (await tx.capturePayment.count({ where: { householdId, transactionId } }));
-    if (taken > 0) throw new ConflictError('This transaction already belongs to another capture');
+    if (taken > 0) throw new CodedError('CAPTURE_LINK_TAKEN', 'This transaction already belongs to another capture');
     const claimed = await tx.capturedNotification.updateMany({
       where: { id: capture.id, householdId, status: 'PENDING' },
       data: { status: 'CONFIRMED', transactionId },
     });
-    if (claimed.count !== 1) throw new ConflictError('The capture is no longer pending');
+    if (claimed.count !== 1) throw new CodedError('CAPTURE_CHANGED_ELSEWHERE', 'The capture is no longer pending');
   });
   return confirmedResult(householdId, capture.id, transactionId, false);
 }
@@ -708,12 +708,12 @@ export async function confirmTransferPair(householdId: string, input: ConfirmTra
     o.status === 'CONFIRMED' && i.status === 'CONFIRMED' && !!o.transactionId && o.transactionId === i.transactionId;
   if (together(outCapture, inCapture)) return transferResult(householdId, [outCapture.id, inCapture.id], outCapture.transactionId!, false);
   if (outCapture.status !== 'PENDING' || inCapture.status !== 'PENDING') {
-    throw new ConflictError('Both captures must be pending to be confirmed as a transfer');
+    throw new CodedError('CAPTURE_TRANSFER_NOT_PENDING', 'Both captures must be pending to be confirmed as a transfer');
   }
   const outReading = readingOf(outCapture.parsed);
   const inReading = readingOf(inCapture.parsed);
   if (outCapture.id === inCapture.id || !isTransferOut(outCapture) || !isTransferIn(inCapture) || outReading!.cents !== inReading!.cents) {
-    throw new BadRequestError('The captures are not an outflow and an own income of the same amount');
+    throw new CodedError('CAPTURE_TRANSFER_PAIR_INVALID', 'The captures are not an outflow and an own income of the same amount');
   }
 
   const sourceRef = captureSourceRef(outCapture.dedupKey);
@@ -734,7 +734,7 @@ export async function confirmTransferPair(householdId: string, input: ConfirmTra
             where: { id: { in: [outCapture.id, inCapture.id] }, householdId, status: 'PENDING' },
             data: { status: 'CONFIRMED', transactionId: created.id },
           });
-          if (claimed.count !== 2) throw new ConflictError('One of the captures is no longer pending');
+          if (claimed.count !== 2) throw new CodedError('CAPTURE_TRANSFER_NOT_PENDING', 'One of the captures is no longer pending');
         },
       }
     );
@@ -744,7 +744,7 @@ export async function confirmTransferPair(householdId: string, input: ConfirmTra
     // Another confirmation won the race: answer its transfer when it took both captures.
     const [o, i] = await Promise.all([loadCapture(householdId, outCapture.id), loadCapture(householdId, inCapture.id)]);
     if (together(o, i)) return transferResult(householdId, [o.id, i.id], o.transactionId!, false);
-    throw new ConflictError('The outflow was already confirmed some other way');
+    throw new CodedError('CAPTURE_CHANGED_ELSEWHERE', 'The outflow was already confirmed some other way');
   }
 }
 
@@ -760,7 +760,7 @@ export async function dismissCapture(householdId: string, id: string) {
   });
   const capture = await loadCapture(householdId, id);
   if (count !== 1 && capture.status !== 'DISMISSED') {
-    throw new ConflictError(`A ${capture.status.toLowerCase()} capture cannot be dismissed`);
+    throw new CodedError('CAPTURE_NOT_PENDING', `A ${capture.status.toLowerCase()} capture cannot be dismissed`, { status: capture.status.toLowerCase() });
   }
   return toCaptureDto(capture, []);
 }
@@ -773,7 +773,7 @@ export async function restoreCapture(householdId: string, id: string) {
   });
   const capture = await loadCapture(householdId, id);
   if (count !== 1) {
-    throw new ConflictError(`Only a dismissed capture can be restored (this one is ${capture.status.toLowerCase()})`);
+    throw new CodedError('CAPTURE_NOT_DISMISSED', `Only a dismissed capture can be restored (this one is ${capture.status.toLowerCase()})`, { status: capture.status.toLowerCase() });
   }
   return toCaptureDto(capture, []);
 }
@@ -1001,7 +1001,7 @@ export async function confirmFromDevice(scope: { householdId: string; userId: st
     if (!capture.transactionId) throw new CaptureTransactionRemovedError();
     return confirmedResult(scope.householdId, capture.id, capture.transactionId, false);
   }
-  if (capture.status !== 'PENDING') throw new ConflictError(`A ${capture.status.toLowerCase()} capture cannot be confirmed`);
+  if (capture.status !== 'PENDING') throw new CodedError('CAPTURE_NOT_PENDING', `A ${capture.status.toLowerCase()} capture cannot be confirmed`, { status: capture.status.toLowerCase() });
   const quick = (await quickBodies(scope.householdId, [capture])).get(capture.id)!;
   if (!quick.ok) throw new CaptureNotQuickError(quick.reason);
   // Through the same schema as the screen: the day becomes the date the transaction takes, and the body is checked again

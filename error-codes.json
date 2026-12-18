@@ -109,8 +109,28 @@
     "params": []
   },
   {
+    "code": "CAPTURE_CHANGED_ELSEWHERE",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_CONFIRMED_AS_OTHER",
+    "status": 409,
+    "params": []
+  },
+  {
     "code": "CAPTURE_INCOMPLETE",
     "status": 409,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_INSTALLMENTS_NO_REFERENCE_MONTH",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_INSTALLMENTS_ONLY_EXPENSE",
+    "status": 400,
     "params": []
   },
   {
@@ -119,9 +139,48 @@
     "params": []
   },
   {
+    "code": "CAPTURE_IS_XP",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_LINK_INSTALLMENT_OR_REFUND",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_LINK_MISMATCH",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_LINK_ONLY_INCOME_OR_EXPENSE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_LINK_TAKEN",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_NOT_DISMISSED",
+    "status": 409,
+    "params": [
+      "status"
+    ]
+  },
+  {
     "code": "CAPTURE_NOT_FOUND",
     "status": 404,
     "params": []
+  },
+  {
+    "code": "CAPTURE_NOT_PENDING",
+    "status": 409,
+    "params": [
+      "status"
+    ]
   },
   {
     "code": "CAPTURE_OVER_LIMIT",
@@ -131,6 +190,33 @@
   {
     "code": "CAPTURE_OWN_TRANSFER",
     "status": 409,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_REFUND_NOT_SETTLEMENT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_SETTLEMENT_PERSON_INACTIVE",
+    "status": 400,
+    "params": [
+      "name"
+    ]
+  },
+  {
+    "code": "CAPTURE_TRANSACTION_REMOVED",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_TRANSFER_NOT_PENDING",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_TRANSFER_PAIR_INVALID",
+    "status": 400,
     "params": []
   },
   {
