@@ -11,7 +11,7 @@
  * Everything that writes such a row goes through this module: the pure checks here, and `syncPayerShareInTx`, the only
  * place that writes the managed share (the amount of the row is the single source of its value).
  */
-import { BadRequestError, NotFoundError, PersonIsSelfError } from '../../shared/errors/app-error.js';
+import { CodedError, NotFoundError, PersonIsSelfError } from '../../shared/errors/app-error.js';
 import { decimalFromCents, isLinkedTo, type Db } from '../people/people.common.js';
 import { storedToCents } from '../people/money.js';
 
@@ -31,16 +31,16 @@ export interface PayerCreateFacts {
   paid?: boolean | null;
 }
 
-/** @throws BadRequestError when a new transaction with a payer breaks the rule above. */
+/** @throws CodedError when a new transaction with a payer breaks the rule above. */
 export function assertPayerExpenseCreate(facts: PayerCreateFacts): void {
-  if (facts.type !== 'EXPENSE') throw new BadRequestError('Only an expense can be paid by another person');
-  if (facts.accountId) throw new BadRequestError('An expense paid by another person leaves no account: do not send an account');
-  if (facts.isSplit) throw new BadRequestError('An expense paid by another person cannot also be split with other people');
+  if (facts.type !== 'EXPENSE') throw new CodedError('PAYER_ONLY_EXPENSE', 'Only an expense can be paid by another person');
+  if (facts.accountId) throw new CodedError('PAYER_NO_ACCOUNT', 'An expense paid by another person leaves no account: do not send an account');
+  if (facts.isSplit) throw new CodedError('PAYER_SPLIT_NOT_ALLOWED', 'An expense paid by another person cannot also be split with other people');
   if (facts.installmentId || facts.installmentNumber || facts.totalInstallments) {
-    throw new BadRequestError('An expense paid by another person cannot be an installment');
+    throw new CodedError('PAYER_INSTALLMENT', 'An expense paid by another person cannot be an installment');
   }
-  if (facts.attachmentUrl) throw new BadRequestError('An expense paid by another person cannot carry a card invoice mark or attachment link');
-  if (facts.isRefund) throw new BadRequestError('An expense paid by another person cannot be a refund');
+  if (facts.attachmentUrl) throw new CodedError('PAYER_INVOICE_PAYMENT', 'An expense paid by another person cannot carry a card invoice mark or attachment link');
+  if (facts.isRefund) throw new CodedError('PAYER_REFUND', 'An expense paid by another person cannot be a refund');
 }
 
 /** What an edit of an existing transaction may change that matters here. */
@@ -60,19 +60,19 @@ export interface PayerUpdateChange {
  * Guard of the user-facing update of a transaction that has a payer: it stays an expense with no account and no
  * installment. Changing who paid (or going back to "I paid") is the conversion route (L2), never this edit. Amount, text,
  * category, date and `paid` are free: the share follows them (`syncPayerShareInTx`). A row with no payer is not checked.
- * @throws BadRequestError
+ * @throws CodedError
  */
 export function assertPayerExpenseUpdate(current: { paidByPersonId?: string | null; type?: string }, change: PayerUpdateChange): void {
   if (!current.paidByPersonId) return;
   if (change.type !== undefined && change.type !== 'EXPENSE') {
-    throw new BadRequestError('An expense paid by another person must stay an expense: it cannot become an income');
+    throw new CodedError('PAYER_ONLY_EXPENSE', 'An expense paid by another person must stay an expense: it cannot become an income');
   }
-  if (change.accountId) throw new BadRequestError('An expense paid by another person leaves no account: it cannot be moved to one');
+  if (change.accountId) throw new CodedError('PAYER_NO_ACCOUNT', 'An expense paid by another person leaves no account: it cannot be moved to one');
   if (change.installmentId || change.installmentNumber || change.totalInstallments) {
-    throw new BadRequestError('An expense paid by another person cannot be an installment');
+    throw new CodedError('PAYER_INSTALLMENT', 'An expense paid by another person cannot be an installment');
   }
-  if (change.attachmentUrl) throw new BadRequestError('An expense paid by another person cannot carry a card invoice mark or attachment link');
-  if (change.isRefund) throw new BadRequestError('An expense paid by another person cannot be a refund');
+  if (change.attachmentUrl) throw new CodedError('PAYER_INVOICE_PAYMENT', 'An expense paid by another person cannot carry a card invoice mark or attachment link');
+  if (change.isRefund) throw new CodedError('PAYER_REFUND', 'An expense paid by another person cannot be a refund');
 }
 
 /**
@@ -83,7 +83,7 @@ export async function assertPayerUsable(db: Db, householdId: string, personId: s
   const person = await db.person.findFirst({ where: { id: personId, householdId }, select: { id: true, name: true, isActive: true, userId: true } });
   if (!person) throw new NotFoundError('Person');
   if (isLinkedTo(person, userId)) throw new PersonIsSelfError();
-  if (!person.isActive) throw new BadRequestError(`${person.name} is inactive: reactivate the person before choosing them as who paid`);
+  if (!person.isActive) throw new CodedError('PAYER_PERSON_INACTIVE', `${person.name} is inactive: reactivate the person before choosing them as who paid`, { name: person.name });
 }
 
 /**

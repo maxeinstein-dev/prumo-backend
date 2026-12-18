@@ -160,6 +160,88 @@
     "params": []
   },
   {
+    "code": "PAYER_ACCOUNT_REQUIRED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYER_ALREADY_SELF",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYER_BACK_TO_CARD",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYER_CARD_PURCHASE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYER_FROM_BANK",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "PAYER_HAS_SPLIT",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "PAYER_INSTALLMENT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYER_INVOICE_PAYMENT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYER_LINKED_TO_SETTLEMENT",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "PAYER_NOTHING_TO_SETTLE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYER_NO_ACCOUNT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYER_ONLY_EXPENSE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYER_PERSON_INACTIVE",
+    "status": 400,
+    "params": [
+      "name"
+    ]
+  },
+  {
+    "code": "PAYER_REFUND",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYER_SETTLE_ON_CARD",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "PAYER_SPLIT_NOT_ALLOWED",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "PAYLOAD_TOO_LARGE",
     "status": 413,
     "params": []
@@ -197,6 +279,21 @@
   {
     "code": "RECURRING_OCCURRENCE_MOVED",
     "status": 409,
+    "params": []
+  },
+  {
+    "code": "RECURRING_PAYER_ONLY_EXPENSE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RECURRING_PAYER_ON_CARD",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RECURRING_PAYER_WITH_DEFAULT_SPLIT",
+    "status": 400,
     "params": []
   },
   {

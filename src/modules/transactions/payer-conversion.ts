@@ -15,7 +15,7 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { lockAccountsInOrder } from '../../shared/db/lock-accounts.js';
-import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/app-error.js';
+import { CodedError, NotFoundError } from '../../shared/errors/app-error.js';
 import { updateBalanceForNormalTransaction } from '../../shared/services/balance.service.js';
 import { AccountType, TransactionType } from '../../shared/enums/index.js';
 import { storedToCents } from '../people/money.js';
@@ -59,18 +59,18 @@ export async function convertPayer(
   const target = input.paidByPersonId;
   const dryRun = input.dryRun === true;
   if (target !== null && input.accountId) {
-    throw new BadRequestError('An expense paid by another person leaves no account: do not send an account');
+    throw new CodedError('PAYER_NO_ACCOUNT', 'An expense paid by another person leaves no account: do not send an account');
   }
   if (target === null && !input.accountId) {
     // "I paid" needs the account the money leaves (checked again below once the row is known to have changed)
     const probe = await prisma.transaction.findFirst({ where: { id: transactionId, householdId }, select: { paidByPersonId: true, accountId: true } });
     if (!probe) throw new NotFoundError('Transaction');
-    if (probe.paidByPersonId) throw new BadRequestError('Say which account paid: accountId is required to go back to "I paid"');
+    if (probe.paidByPersonId) throw new CodedError('PAYER_ACCOUNT_REQUIRED', 'Say which account paid: accountId is required to go back to "I paid"');
   }
   // Same rules as creating one: an active account the user may write on (404 / 403); a card is not accepted in v1
   const newAccount = input.accountId ? await resolveAccountForTransaction(householdId, input.accountId, userId) : null;
   if (newAccount && newAccount.type === AccountType.CREDIT) {
-    throw new BadRequestError('An expense paid by another person cannot go back to a credit card in this version: choose a bank account');
+    throw new CodedError('PAYER_BACK_TO_CARD', 'An expense paid by another person cannot go back to a credit card in this version: choose a bank account');
   }
 
   return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
@@ -96,18 +96,18 @@ export async function convertPayer(
     if (target !== null && row.paidByPersonId === target) return none;
     if (target === null && row.paidByPersonId === null) {
       if (input.accountId && row.accountId !== input.accountId) {
-        throw new BadRequestError('This expense is already paid by you: to change its account edit the transaction');
+        throw new CodedError('PAYER_ALREADY_SELF', 'This expense is already paid by you: to change its account edit the transaction');
       }
       return none;
     }
 
-    if (row.type !== TransactionType.EXPENSE) throw new BadRequestError('Only an expense can be paid by another person');
-    if (row.isRefund) throw new BadRequestError('An expense paid by another person cannot be a refund');
+    if (row.type !== TransactionType.EXPENSE) throw new CodedError('PAYER_ONLY_EXPENSE', 'Only an expense can be paid by another person');
+    if (row.isRefund) throw new CodedError('PAYER_REFUND', 'An expense paid by another person cannot be a refund');
     if (row.installmentId || row.installmentNumber || row.totalInstallments) {
-      throw new BadRequestError('An expense paid by another person cannot be an installment');
+      throw new CodedError('PAYER_INSTALLMENT', 'An expense paid by another person cannot be an installment');
     }
     if (isInvoicePayment(row) || row.attachmentUrl) {
-      throw new BadRequestError('The payment of a card invoice cannot be paid by another person');
+      throw new CodedError('PAYER_INVOICE_PAYMENT', 'The payment of a card invoice cannot be paid by another person');
     }
     if (target !== null) await assertPayerUsable(tx, householdId, target, userId);
 
@@ -122,13 +122,13 @@ export async function convertPayer(
 
     if (row.paidByPersonId === null) {
       // me -> person: refuse what the account really lost, then give it back
-      if (row.account?.type === AccountType.CREDIT) throw new BadRequestError('A card purchase cannot be paid by another person in this version');
+      if (row.account?.type === AccountType.CREDIT) throw new CodedError('PAYER_CARD_PURCHASE', 'A card purchase cannot be paid by another person in this version');
       if (cameFromTheBank(row.sourceRef) || row._count.externalRefs > 0 || row._count.capturePayments > 0 || row._count.capturedNotifications > 0) {
-        throw new ConflictError('This expense came from the bank or from a notification: the money really left the account, so it cannot be converted');
+        throw new CodedError('PAYER_FROM_BANK', 'This expense came from the bank or from a notification: the money really left the account, so it cannot be converted');
       }
-      if (row.settlement) throw new ConflictError('This expense is linked to a settlement: unlink it before choosing who paid');
+      if (row.settlement) throw new CodedError('PAYER_LINKED_TO_SETTLEMENT', 'This expense is linked to a settlement: unlink it before choosing who paid');
       if (row.isSplit || row._count.splits > 0 || row._count.shares > 0) {
-        throw new ConflictError('Remove the split of this expense before choosing who paid');
+        throw new CodedError('PAYER_HAS_SPLIT', 'Remove the split of this expense before choosing who paid');
       }
       if (row.paid && row.account) await settleAccount(row.account.id, row.account.name, amount);
       if (!dryRun) {

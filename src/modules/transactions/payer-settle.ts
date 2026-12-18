@@ -17,7 +17,7 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { lockAccountsInOrder } from '../../shared/db/lock-accounts.js';
-import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/app-error.js';
+import { CodedError, NotFoundError } from '../../shared/errors/app-error.js';
 import { updateBalanceForNormalTransaction } from '../../shared/services/balance.service.js';
 import { AccountType, TransactionType } from '../../shared/enums/index.js';
 import { decimalFromCents } from '../people/people.common.js';
@@ -34,7 +34,7 @@ export interface SettlePayerResult {
 export async function settlePayer(householdId: string, transactionId: string, input: SettlePayerInput, userId: string): Promise<SettlePayerResult> {
   const account = input.payer === 'me' ? await resolveAccountForTransaction(householdId, input.accountId!, userId) : null;
   if (account && account.type === AccountType.CREDIT) {
-    throw new BadRequestError('The baixa of an expense paid by you cannot go to a credit card in this version: choose a bank account');
+    throw new CodedError('PAYER_SETTLE_ON_CARD', 'The baixa of an expense paid by you cannot go to a credit card in this version: choose a bank account');
   }
   const totalCents = Math.round(input.amount * 100);
 
@@ -53,11 +53,11 @@ export async function settlePayer(householdId: string, transactionId: string, in
     // Already settled (a second tap, or two at the same time): nothing to do
     if (row.paid) {
       if (row.paidByPersonId || row.recurringTransactionId) return { changed: false };
-      throw new BadRequestError('This expense has no payer to settle');
+      throw new CodedError('PAYER_NOTHING_TO_SETTLE', 'This expense has no payer to settle');
     }
-    if (!row.paidByPersonId) throw new BadRequestError('This expense has no payer to settle');
-    if (row.type !== TransactionType.EXPENSE) throw new BadRequestError('Only an expense can be paid by another person');
-    if (row._count.shares > 0 || row._count.splits > 0) throw new ConflictError('Remove the split of this expense before settling who paid');
+    if (!row.paidByPersonId) throw new CodedError('PAYER_NOTHING_TO_SETTLE', 'This expense has no payer to settle');
+    if (row.type !== TransactionType.EXPENSE) throw new CodedError('PAYER_ONLY_EXPENSE', 'Only an expense can be paid by another person');
+    if (row._count.shares > 0 || row._count.splits > 0) throw new CodedError('PAYER_HAS_SPLIT', 'Remove the split of this expense before settling who paid');
     await assertPayerUsable(tx, householdId, row.paidByPersonId, userId);
 
     if (input.payer === 'person') {

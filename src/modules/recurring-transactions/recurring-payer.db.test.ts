@@ -284,12 +284,16 @@ describe.skipIf(!adminUrl)('P44 L4: recorrencia com pagador', { timeout: 60_000 
       const rec = await recurrence(w);
       const { transaction } = await runJob(rec.id, w, '2026-12-08');
       expect((await settle(transaction.id, { payer: 'me', amount: 120 })).statusCode).toBe(400); // no account
-      expect((await settle(transaction.id, { payer: 'me', amount: 120, accountId: w.cardId })).statusCode).toBe(400); // card
+      const onCard = await settle(transaction.id, { payer: 'me', amount: 120, accountId: w.cardId });
+      expect(onCard.statusCode).toBe(400); // card
+      expect(onCard.json().error.code).toBe('PAYER_SETTLE_ON_CARD');
       expect((await settle(transaction.id, { payer: 'person', amount: 0 })).statusCode).toBe(400);
       expect((await settle(transaction.id, { payer: 'person', accountId: w.accountId, amount: 10 })).statusCode).toBe(400); // person pays: no account
       expect((await settle(randomUUID(), { payer: 'person', amount: 10 })).statusCode).toBe(404);
       const plain = await prisma.transaction.create({ data: { householdId: w.householdId, type: 'EXPENSE', accountId: w.accountId, categoryName: 'UTILITIES', amount: 10, paid: false, date: utc('2026-12-02') } });
-      expect((await settle(plain.id, { payer: 'me', amount: 10, accountId: w.accountId })).statusCode).toBe(400); // never had a payer
+      const noPayer = await settle(plain.id, { payer: 'me', amount: 10, accountId: w.accountId });
+      expect(noPayer.statusCode).toBe(400); // never had a payer
+      expect(noPayer.json().error.code).toBe('PAYER_NOTHING_TO_SETTLE');
       expect(await balanceOf(w.accountId)).toBe(1000);
     });
   });
@@ -372,9 +376,9 @@ describe.skipIf(!adminUrl)('P44 L4: recorrencia com pagador', { timeout: 60_000 
 
     it('creating refuses a default split, a card as the reference account, an inactive person and "you"; accepts the account as reference', async () => {
       const w = await world();
-      await expect(service.createRecurringTransaction(createInput(w, { defaultShares: [{ personId: w.person2Id, percent: 50 }] }), USER_ID)).rejects.toMatchObject({ statusCode: 400 });
-      await expect(service.createRecurringTransaction(createInput(w, { accountId: w.cardId }), USER_ID)).rejects.toMatchObject({ statusCode: 400 });
-      await expect(service.createRecurringTransaction(createInput(w, { paidByPersonId: w.inactiveId }), USER_ID)).rejects.toMatchObject({ statusCode: 400 });
+      await expect(service.createRecurringTransaction(createInput(w, { defaultShares: [{ personId: w.person2Id, percent: 50 }] }), USER_ID)).rejects.toMatchObject({ statusCode: 400, code: 'RECURRING_PAYER_WITH_DEFAULT_SPLIT' });
+      await expect(service.createRecurringTransaction(createInput(w, { accountId: w.cardId }), USER_ID)).rejects.toMatchObject({ statusCode: 400, code: 'RECURRING_PAYER_ON_CARD' });
+      await expect(service.createRecurringTransaction(createInput(w, { paidByPersonId: w.inactiveId }), USER_ID)).rejects.toMatchObject({ statusCode: 400, code: 'PAYER_PERSON_INACTIVE' });
       await expect(service.createRecurringTransaction(createInput(w, { paidByPersonId: w.meId }), USER_ID)).rejects.toMatchObject({ statusCode: 400 });
       await expect(service.createRecurringTransaction(createInput(w, { paidByPersonId: randomUUID() }), USER_ID)).rejects.toMatchObject({ statusCode: 404 });
       const ok = await service.createRecurringTransaction(createInput(w), USER_ID);
