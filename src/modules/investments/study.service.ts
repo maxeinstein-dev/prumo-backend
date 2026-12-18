@@ -1,5 +1,5 @@
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
+import { CodedError, NotFoundError } from '../../shared/errors/index.js';
 import { readPortfolioRows } from './portfolio.loader.js';
 import { dy12mOnPricePct } from './fii-data.js';
 import { loadRuleData } from './fii-data.loader.js';
@@ -36,13 +36,13 @@ export async function createStudyAsset(
 ) {
   const asset = validateStudyAsset(input);
   const accounts = await accountsOf(householdId, ownerUserId);
-  if (accounts.length === 0) throw new BadRequestError('The study list needs an investment account of this person');
+  if (accounts.length === 0) throw new CodedError('STUDY_NEEDS_INVESTMENT_ACCOUNT', 'The study list needs an investment account of this person');
   let accountId: string;
   if (input.accountId) {
     if (!accounts.some((a) => a.id === input.accountId)) throw new NotFoundError('Investment account');
     accountId = input.accountId;
   } else if (accounts.length > 1) {
-    throw new BadRequestError('Choose the investment account of the asset');
+    throw new CodedError('STUDY_CHOOSE_ACCOUNT', 'Choose the investment account of the asset');
   } else {
     accountId = accounts[0]!.id;
   }
@@ -51,8 +51,12 @@ export async function createStudyAsset(
     prisma.investmentPosition.count({ where: { accountId: { in: ids }, study: true } }),
     prisma.investmentPosition.findFirst({ where: { accountId: { in: ids }, ticker: asset.ticker, closedAt: null }, select: { study: true } }),
   ]);
-  if (twin) throw new ConflictError(twin.study ? 'This ticker is already in the study list' : 'This ticker is already held');
-  if (count >= MAX_STUDY_ASSETS) throw new BadRequestError(`At most ${MAX_STUDY_ASSETS} assets in the study list`);
+  if (twin) {
+    throw twin.study
+      ? new CodedError('STUDY_ALREADY_IN_LIST', 'This ticker is already in the study list')
+      : new CodedError('STUDY_ALREADY_HELD', 'This ticker is already held');
+  }
+  if (count >= MAX_STUDY_ASSETS) throw new CodedError('STUDY_LIST_FULL', `At most ${MAX_STUDY_ASSETS} assets in the study list`, { max: MAX_STUDY_ASSETS });
   const created = await prisma.investmentPosition.create({
     data: { householdId, accountId, kind: 'STOCK_EXCHANGE', assetClass: asset.assetClass, ticker: asset.ticker, name: asset.name, study: true },
   });
@@ -106,6 +110,6 @@ export async function removeStudyAsset(householdId: string, positionId: string) 
     select: { study: true, _count: { select: { movements: true } } },
   });
   if (!row) throw new NotFoundError('Position');
-  if (!row.study || row._count.movements > 0) throw new BadRequestError('Only an asset of the study list can be taken off it');
+  if (!row.study || row._count.movements > 0) throw new CodedError('STUDY_REMOVE_NOT_STUDY', 'Only an asset of the study list can be taken off it');
   await prisma.investmentPosition.delete({ where: { id: positionId } });
 }

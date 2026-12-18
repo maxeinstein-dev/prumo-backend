@@ -1,12 +1,6 @@
 {
   "modules/auth/local.service.ts": 2,
   "modules/households/households.service.ts": 21,
-  "modules/investments/allocation.ts": 6,
-  "modules/investments/fii-data.ts": 3,
-  "modules/investments/ratings.service.ts": 8,
-  "modules/investments/ratings.ts": 7,
-  "modules/investments/study.service.ts": 5,
-  "modules/investments/study.ts": 3,
   "modules/open-finance/open-finance.links.ts": 4,
   "modules/open-finance/open-finance.savings.service.ts": 1,
   "modules/payroll/payroll.salary-recurrence.ts": 3,

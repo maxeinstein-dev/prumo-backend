@@ -1,6 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError } from '../../shared/errors/index.js';
+import { CodedError } from '../../shared/errors/index.js';
 import type { AssetClass } from './investments.asset-class.js';
 
 /**
@@ -35,14 +35,14 @@ export function validatePlan(targets: readonly PlanTarget[]): void {
   const seen = new Set<string>();
   let total = 0;
   for (const t of targets) {
-    if (!(PLAN_CLASSES as readonly string[]).includes(t.assetClass)) throw new BadRequestError(`The class ${t.assetClass} cannot be planned (other is never planned)`);
-    if (seen.has(t.assetClass)) throw new BadRequestError(`The class ${t.assetClass} is in the plan twice`);
+    if (!(PLAN_CLASSES as readonly string[]).includes(t.assetClass)) throw new CodedError('ALLOCATION_TYPE_NOT_PLANNABLE', `The class ${t.assetClass} cannot be planned (other is never planned)`, { assetClass: t.assetClass });
+    if (seen.has(t.assetClass)) throw new CodedError('ALLOCATION_TYPE_REPEATED', `The class ${t.assetClass} is in the plan twice`, { assetClass: t.assetClass });
     seen.add(t.assetClass);
-    if (!Number.isFinite(t.percent) || t.percent < 0 || t.percent > 100) throw new BadRequestError('A planned share goes from 0 to 100');
-    if (Math.abs(hundredths(t.percent) - t.percent * 100) > 1e-6) throw new BadRequestError('A planned share has at most two decimal places');
+    if (!Number.isFinite(t.percent) || t.percent < 0 || t.percent > 100) throw new CodedError('ALLOCATION_SHARE_OUT_OF_RANGE', 'A planned share goes from 0 to 100');
+    if (Math.abs(hundredths(t.percent) - t.percent * 100) > 1e-6) throw new CodedError('ALLOCATION_SHARE_TOO_MANY_DECIMALS', 'A planned share has at most two decimal places');
     total += hundredths(t.percent);
   }
-  if (total !== 10000) throw new BadRequestError('The plan must add up to 100');
+  if (total !== 10000) throw new CodedError('ALLOCATION_SUM_NOT_100', 'The plan must add up to 100');
 }
 
 export type PlanStatus = 'BELOW' | 'ON' | 'ABOVE';
@@ -85,7 +85,7 @@ export async function planOf(householdId: string, ownerUserId: string): Promise<
 export async function replaceAllocation(householdId: string, ownerUserId: string, targets: readonly PlanTarget[]) {
   validatePlan(targets);
   const member = await prisma.householdMember.findFirst({ where: { householdId, userId: ownerUserId }, select: { id: true } });
-  if (!member) throw new BadRequestError('The plan must belong to a member of the household');
+  if (!member) throw new CodedError('PORTFOLIO_OWNER_NOT_MEMBER', 'The plan must belong to a member of the household');
   // The order of the plan is the order of the classes on the screen.
   const ordered = [...targets].sort((a, b) => PLAN_CLASSES.indexOf(a.assetClass) - PLAN_CLASSES.indexOf(b.assetClass));
   await prisma.$transaction(async (tx) => {
