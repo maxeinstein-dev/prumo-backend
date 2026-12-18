@@ -14,7 +14,7 @@
  * row is reported as `failed` and the others are still tried.
  */
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError } from '../../shared/errors/app-error.js';
+import { CodedError } from '../../shared/errors/app-error.js';
 import { isFutureDraftRef } from './maxfin-import.helpers.js';
 import type {
   CardOfxReviewAction,
@@ -169,20 +169,20 @@ export async function applyReviewActions(params: {
 }): Promise<CardOfxReviewActionsResponse> {
   const { account, actions } = params;
   const { householdId } = account;
-  if (actions.length > MAX_REVIEW_ACTIONS) throw new BadRequestError(`At most ${MAX_REVIEW_ACTIONS} actions per request.`);
+  if (actions.length > MAX_REVIEW_ACTIONS) throw new CodedError('CARD_OFX_REVIEW_TOO_MANY', `At most ${MAX_REVIEW_ACTIONS} actions per request.`, { max: MAX_REVIEW_ACTIONS });
   const seen = new Set<string>();
   for (const action of actions) {
-    if (seen.has(action.transactionId)) throw new BadRequestError(`Duplicate action for ${action.transactionId}`);
+    if (seen.has(action.transactionId)) throw new CodedError('CARD_OFX_REVIEW_ACTION_REPEATED', `Duplicate action for ${action.transactionId}`);
     seen.add(action.transactionId);
     if (action.action === 'move' && !action.targetAccountId) {
-      throw new BadRequestError(`move needs targetAccountId (${action.transactionId})`);
+      throw new CodedError('CARD_OFX_REVIEW_MOVE_NEEDS_ACCOUNT', `move needs targetAccountId (${action.transactionId})`);
     }
   }
   // Validate every destination before the first write.
   for (const target of new Set(actions.filter((a) => a.action === 'move').map((a) => a.targetAccountId!))) {
     const status = await payingAccount(target, householdId);
-    if (status === 'missing') throw new BadRequestError('targetAccountId: account not found or inactive in this household.');
-    if (status === 'credit') throw new BadRequestError('targetAccountId: a row cannot be moved to a credit card.');
+    if (status === 'missing') throw new CodedError('ACCOUNT_DESTINATION_UNAVAILABLE', 'targetAccountId: account not found or inactive in this household.');
+    if (status === 'credit') throw new CodedError('CARD_OFX_REVIEW_MOVE_TO_CARD', 'targetAccountId: a row cannot be moved to a credit card.');
   }
 
   const ids = actions.map((a) => a.transactionId);

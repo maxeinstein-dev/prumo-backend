@@ -1,4 +1,4 @@
-import { BadRequestError } from '../../../shared/errors/app-error.js';
+import { CodedError } from '../../../shared/errors/app-error.js';
 import {
   buildUtcDate,
   parseAmountText,
@@ -82,7 +82,7 @@ const looksNumeric = (cell: string) => /\d/.test(cell) && /^[\s\-+()R$\d.,]+$/.t
  * names the columns (any order, extra columns ignored); without it the file has exactly date, description and amount.
  * A header that does not name the three columns is not guessed by position: the result has no rows and `needsMapping`,
  * and the file is read again with `mapping` (the positions the user chose; the header line is skipped).
- * @throws BadRequestError (400) for a mapping that is not three different columns of the header.
+ * @throws IMPORT_CSV_COLUMNS_REPEATED or IMPORT_CSV_HEADER_MISSING (400) for a mapping that is not three different columns of the header.
  */
 export function parseCsvStatement(text: string, mapping?: CsvMapping): ParseResult {
   const result: ParseResult = { rows: [], skipped: [] };
@@ -104,7 +104,7 @@ export function parseCsvStatement(text: string, mapping?: CsvMapping): ParseResu
     if (mapping) {
       const chosen = [mapping.date, mapping.description, mapping.amount, ...(mapping.debit === undefined ? [] : [mapping.debit])];
       if (chosen.some((at) => !Number.isInteger(at) || at < 0 || at >= firstCells.length) || new Set(chosen).size !== chosen.length) {
-        throw new BadRequestError('The column mapping must pick different columns of the header (date, description and amount, and optionally a debit column).');
+        throw new CodedError('IMPORT_CSV_COLUMNS_REPEATED', 'The column mapping must pick different columns of the header (date, description and amount, and optionally a debit column).');
       }
       columns = { ...mapping };
       exactCells = null;
@@ -130,7 +130,7 @@ export function parseCsvStatement(text: string, mapping?: CsvMapping): ParseResu
       return result;
     }
   } else if (mapping) {
-    throw new BadRequestError('The column mapping only applies to a CSV with a header line.');
+    throw new CodedError('IMPORT_CSV_HEADER_MISSING', 'The column mapping only applies to a CSV with a header line.');
   }
 
   const needed = Math.max(columns.date, columns.description, columns.amount, columns.debit ?? 0) + 1;

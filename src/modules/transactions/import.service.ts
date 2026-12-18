@@ -1,6 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, ConflictError } from '../../shared/errors/app-error.js';
+import { CodedError } from '../../shared/errors/app-error.js';
 import { CategoryName, TransactionType } from '../../shared/enums/index.js';
 import { parseCsvStatement } from './parsers/csv.parser.js';
 import { isCardStatementOfx } from './parsers/ofx-card.parser.js';
@@ -93,14 +93,15 @@ export function amountsEqual(a: number, b: number, tolerance = AMOUNT_TOLERANCE)
 
 /**
  * Parse an uploaded statement file. Selects the parser by extension.
- * @throws BadRequestError (400) for unsupported extensions or a CSV header that names no columns.
+ * @throws IMPORT_FILE_TYPE_UNSUPPORTED or IMPORT_FILE_EMPTY (400), or a CSV mapping refusal of the parser.
  */
 export function parseImportBuffer(filename: string, buffer: Buffer, mapping?: CsvMapping): ParseResult {
   const dot = filename.lastIndexOf('.');
   const ext = dot >= 0 ? filename.slice(dot).toLowerCase() : '';
 
   if (ext !== '.ofx' && ext !== '.csv') {
-    throw new BadRequestError(
+    throw new CodedError(
+      'IMPORT_FILE_TYPE_UNSUPPORTED',
       `Unsupported file type "${ext || filename}". Only .ofx and .csv files are accepted.`,
     );
   }
@@ -109,7 +110,7 @@ export function parseImportBuffer(filename: string, buffer: Buffer, mapping?: Cs
   const parsed = ext === '.ofx' ? parseOfxStatement(text) : parseCsvStatement(text, mapping);
 
   if (!parsed.needsMapping && parsed.rows.length === 0 && parsed.skipped.length === 0) {
-    throw new BadRequestError('No readable transactions found in the file.');
+    throw new CodedError('IMPORT_FILE_EMPTY', 'No readable transactions found in the file.');
   }
 
   return parsed;
@@ -119,7 +120,7 @@ export function parseImportBuffer(filename: string, buffer: Buffer, mapping?: Cs
  * A credit card invoice (an OFX holding CCSTMTRS) sent to any account must go through the card importer: stored as raw
  * statement rows on a CREDIT account it would duplicate everything the monthly sheet already put on the card, and on a
  * checking account it would put the card purchases there and the invoice payment in as income.
- * @throws BadRequestError (400) pointing to POST /transactions/import/card-ofx/preview.
+ * @throws IMPORT_FILE_IS_CARD_INVOICE or IMPORT_FILE_MIXED_OFX (400) pointing to POST /transactions/import/card-ofx/preview.
  */
 export function assertNotCardInvoice(_accountType: string, filename: string, buffer: Buffer): void {
   if (!filename.toLowerCase().endsWith('.ofx')) return;
@@ -127,12 +128,14 @@ export function assertNotCardInvoice(_accountType: string, filename: string, buf
   const text = buffer.toString('latin1');
   if (!isCardStatementOfx(text)) return;
   if (/<BANKMSGSRSV1>/i.test(text)) {
-    throw new BadRequestError(
+    throw new CodedError(
+      'IMPORT_FILE_MIXED_OFX',
       'This OFX holds both a bank statement (BANKMSGSRSV1) and a credit card statement (CCSTMTRS), so nothing was read from it: ' +
         'the card invoice goes through the invoice import (POST /transactions/import/card-ofx/preview), and the bank statement needs its own file.',
     );
   }
-  throw new BadRequestError(
+  throw new CodedError(
+    'IMPORT_FILE_IS_CARD_INVOICE',
     'This OFX is a credit card invoice (CCSTMTRS), not a bank statement: import it on the card\'s invoice screen ' +
       '(POST /transactions/import/card-ofx/preview), which reconciles it with the transactions already on the card ' +
       'instead of duplicating them. Nothing was read from this file.',
@@ -284,7 +287,7 @@ export async function confirmImport(
   const result = await prisma.$transaction(
     async (lock) => {
       const [{ locked }] = await lock.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext(${`statement-import:${accountId}`})) AS locked`;
-      if (!locked) throw new ConflictError('An import is already running for this account.');
+      if (!locked) throw new CodedError('IMPORT_ALREADY_RUNNING', 'An import is already running for this account.');
 
       const flags = await flagDuplicates(accountId, householdId, rows);
       const ids: string[] = [];

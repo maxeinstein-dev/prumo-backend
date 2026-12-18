@@ -5,7 +5,7 @@ import {
   requireEditor,
   getUserByFirebaseUid,
 } from '../../shared/middleware/authorization.middleware.js';
-import { BadRequestError } from '../../shared/errors/app-error.js';
+import { CodedError } from '../../shared/errors/app-error.js';
 import {
   MAX_CARD_OFX_LINES,
   buildCardOfxPreview,
@@ -166,10 +166,10 @@ export async function cardOfxImportRoutes(app: FastifyInstance) {
     const { filename = 'upload.ofx', buffer, accountIdRaw, optionsRaw } = await readCardOfxUpload(request);
 
     if (!buffer) {
-      throw new BadRequestError('A card invoice (.ofx) is required in the "file" field.');
+      throw new CodedError('IMPORT_FILE_MISSING', 'A card invoice (.ofx) is required in the "file" field.');
     }
     if (!filename.toLowerCase().endsWith('.ofx')) {
-      throw new BadRequestError('Only .ofx card invoices are accepted here.');
+      throw new CodedError('IMPORT_FILE_NOT_OFX', 'Only .ofx card invoices are accepted here.');
     }
 
     const accountId = z.string().uuid().parse(accountIdRaw);

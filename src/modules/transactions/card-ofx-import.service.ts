@@ -12,7 +12,7 @@ import { prisma } from '../../shared/db/prisma.js';
 import { effectiveClosingDay } from '../accounts/closing-day.js';
 import { creditCardInvoiceWindow } from './credit-card-invoice-window.js';
 import { originNote, parseOriginNote } from './installment-invoice-check.js';
-import { BadRequestError, NotFoundError } from '../../shared/errors/app-error.js';
+import { CodedError, NotFoundError } from '../../shared/errors/app-error.js';
 import { AccountType, CategoryName, CategoryType, TransactionType, getCategoriesByType } from '../../shared/enums/index.js';
 import { isCustomCategoryName, toCustomCategoryId } from '../../shared/utils/categoryHelpers.js';
 import { decimalFromCents } from '../people/people.common.js';
@@ -116,7 +116,7 @@ export interface ResolvedCardAccount {
 /**
  * Load the card, authorize its household (the routes pass requireEditor) and only then check that it is a credit
  * card, so a caller outside the household learns nothing about the account.
- * @throws NotFoundError (404) when the account does not exist or is inactive; BadRequestError (400) when it is not
+ * @throws NotFoundError (404) when the account does not exist or is inactive; ACCOUNT_NOT_CREDIT_CARD (400) when it is not
  * a credit card.
  */
 export async function resolveCardAccount(accountId: string, authorize?: AuthorizeHousehold): Promise<ResolvedCardAccount> {
@@ -127,7 +127,7 @@ export async function resolveCardAccount(accountId: string, authorize?: Authoriz
   if (!account) throw new NotFoundError('Account');
   if (authorize) await authorize(account.householdId);
   if (account.type !== AccountType.CREDIT) {
-    throw new BadRequestError(`Account "${account.name}" is not a credit card: the card invoice import needs a CREDIT account.`);
+    throw new CodedError('ACCOUNT_NOT_CREDIT_CARD', `Account "${account.name}" is not a credit card: the card invoice import needs a CREDIT account.`);
   }
   return {
     id: account.id,
@@ -1099,11 +1099,13 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
   const { account } = params;
   const statement = parseCardOfx(params.buffer);
   if (statement.lines.length === 0) {
-    throw new BadRequestError('No readable transactions found in the card invoice.');
+    throw new CodedError('IMPORT_FILE_EMPTY', 'No readable transactions found in the card invoice.');
   }
   if (statement.lines.length > MAX_CARD_OFX_LINES) {
-    throw new BadRequestError(
+    throw new CodedError(
+      'CARD_OFX_TOO_MANY_LINES',
       `The invoice holds ${statement.lines.length} transactions; at most ${MAX_CARD_OFX_LINES} are imported at once.`,
+      { count: statement.lines.length, max: MAX_CARD_OFX_LINES },
     );
   }
   const warnings = [...statement.warnings];
@@ -1449,10 +1451,10 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
 // Confirm: validation
 // ---------------------------------------------------------------------------
 
-/** 'YYYY-MM' -> month. @throws BadRequestError on anything else. */
+/** 'YYYY-MM' -> month. @throws CARD_OFX_PREVIEW_STALE (400) on anything else. */
 export function parseMonthKey(key: string): MaxFinMonth {
   const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(key);
-  if (!match) throw new BadRequestError(`Invalid monthKey "${key}" (expected YYYY-MM)`);
+  if (!match) throw new CodedError('CARD_OFX_PREVIEW_STALE', `Invalid monthKey "${key}" (expected YYYY-MM)`);
   return { year: Number(match[1]), month: Number(match[2]) };
 }
 
@@ -1465,12 +1467,12 @@ export function validateConfirmLines(lines: CardOfxConfirmLine[]): CardOfxStatem
   const byContent = new Map<string, { refs: string[]; line: CardOfxConfirmLine }>();
   const seen = new Set<string>();
   for (const l of lines) {
-    if (seen.has(l.ref)) throw new BadRequestError(`Duplicate ref in lines: ${l.ref}`);
+    if (seen.has(l.ref)) throw new CodedError('CARD_OFX_PREVIEW_STALE', `Duplicate ref in lines: ${l.ref}`);
     seen.add(l.ref);
     try {
       parseLocalDateString(l.date);
     } catch {
-      throw new BadRequestError(`Line ${l.ref}: invalid date "${l.date}"`);
+      throw new CodedError('CARD_OFX_PREVIEW_STALE', `Line ${l.ref}: invalid date "${l.date}"`);
     }
     const signed = l.type === 'EXPENSE' ? -l.amount : l.amount;
     const kind = classifyCardOfxLine(l.memo, signed);
@@ -1483,7 +1485,7 @@ export function validateConfirmLines(lines: CardOfxConfirmLine[]): CardOfxStatem
       (installment === null
         ? l.installment === null
         : l.installment !== null && l.installment.number === installment.number && l.installment.total === installment.total);
-    if (!consistent) throw new BadRequestError(`Line ${l.ref} does not match its memo, amount and type`);
+    if (!consistent) throw new CodedError('CARD_OFX_PREVIEW_STALE', `Line ${l.ref} does not match its memo, amount and type`);
     const key = cardOfxContentKey(l.fitid, l.memo, signed, l.date);
     const entry = byContent.get(key) ?? { refs: [], line: l };
     entry.refs.push(l.ref);
@@ -1494,7 +1496,7 @@ export function validateConfirmLines(lines: CardOfxConfirmLine[]): CardOfxStatem
     const expected = refs.map((_, i) => cardOfxRef(line.fitid, line.memo, signed, line.date, i + 1)).sort();
     const sent = [...refs].sort();
     if (expected.some((ref, i) => ref !== sent[i])) {
-      throw new BadRequestError(`Line ${refs[0]} does not carry the ref of its content`);
+      throw new CodedError('CARD_OFX_PREVIEW_STALE', `Line ${refs[0]} does not carry the ref of its content`);
     }
   }
   return lines.map((l) => ({
@@ -1515,9 +1517,9 @@ export function parseSelectedGroups(groups: string[], lineRefs: ReadonlySet<stri
   const unique = Array.from(new Set(groups));
   for (const group of unique) {
     const parsed = parseGroupId(group);
-    if (!parsed) throw new BadRequestError(`Malformed group id: ${group.slice(0, 200)}`);
+    if (!parsed) throw new CodedError('CARD_OFX_PREVIEW_STALE', `Malformed group id: ${group.slice(0, 200)}`);
     const missing = parsed.refs.find((ref) => !lineRefs.has(ref));
-    if (missing) throw new BadRequestError(`Group ${group.slice(0, 200)} covers ${missing}, which is not in lines`);
+    if (missing) throw new CodedError('CARD_OFX_PREVIEW_STALE', `Group ${group.slice(0, 200)} covers ${missing}, which is not in lines`);
   }
   return unique;
 }
@@ -1563,12 +1565,12 @@ async function usableRecordedSource(payment: RecordedPayment, householdId: strin
   return (await payingAccount(payment.accountId, householdId)) === 'ok' ? payment.accountId : null;
 }
 
-/** The request's payment.sourceAccountId, validated. @throws BadRequestError (400) when missing or unusable. */
+/** The request's payment.sourceAccountId, validated. @throws CARD_OFX_PAYMENT_ACCOUNT_REQUIRED, ACCOUNT_SOURCE_UNAVAILABLE or INVOICE_PAY_FROM_CARD (400) when missing or unusable. */
 async function requestedSource(sourceAccountId: string | undefined, householdId: string, why: string): Promise<string> {
-  if (!sourceAccountId) throw new BadRequestError(`payment.sourceAccountId is required: ${why}.`);
+  if (!sourceAccountId) throw new CodedError('CARD_OFX_PAYMENT_ACCOUNT_REQUIRED', `payment.sourceAccountId is required: ${why}.`);
   const status = await payingAccount(sourceAccountId, householdId);
-  if (status === 'missing') throw new BadRequestError('payment.sourceAccountId: account not found or inactive in this household.');
-  if (status === 'credit') throw new BadRequestError('payment.sourceAccountId: an invoice cannot be paid from a credit card.');
+  if (status === 'missing') throw new CodedError('ACCOUNT_SOURCE_UNAVAILABLE', 'payment.sourceAccountId: account not found or inactive in this household.');
+  if (status === 'credit') throw new CodedError('INVOICE_PAY_FROM_CARD', 'payment.sourceAccountId: an invoice cannot be paid from a credit card.');
   return sourceAccountId;
 }
 
@@ -2104,13 +2106,13 @@ async function resolveOtherPeople(
   if (!entries || entries.length === 0) return byGroup;
   const kindOf = new Map(proposals.map((p) => [p.group, p.kind]));
   for (const entry of entries) {
-    if (byGroup.has(entry.group)) throw new BadRequestError('A group can belong to only one person');
-    if (!selected.has(entry.group)) throw new BadRequestError('A line of another person must be in the selected groups');
+    if (byGroup.has(entry.group)) throw new CodedError('CARD_OFX_SELECTION_INVALID', 'A group can belong to only one person');
+    if (!selected.has(entry.group)) throw new CodedError('CARD_OFX_SELECTION_INVALID', 'A line of another person must be in the selected groups');
     const kind = kindOf.get(entry.group);
     // A group that no longer exists was applied meanwhile by another confirm: it is skipped, so is its person.
     if (!kind) continue;
     if (!OTHER_PERSON_KINDS.has(kind)) {
-      throw new BadRequestError('Only new purchases and advance payments can belong to another person');
+      throw new CodedError('CARD_OFX_OTHER_PERSON_KIND', 'Only new purchases and advance payments can belong to another person');
     }
     byGroup.set(entry.group, entry.personId);
   }
@@ -2121,7 +2123,7 @@ async function resolveOtherPeople(
   for (const id of ids) {
     const person = found.get(id);
     if (!person) throw new NotFoundError('Person');
-    if (!person.isActive) throw new BadRequestError(`${person.name} is inactive: reactivate the person before assigning lines to them`);
+    if (!person.isActive) throw new CodedError('CARD_OFX_PERSON_INACTIVE', `${person.name} is inactive: reactivate the person before assigning lines to them`, { name: person.name });
   }
   return byGroup;
 }
@@ -2182,7 +2184,7 @@ export function confirmClosingDate(
   if (request.periodEnd) {
     const derived = invoiceMonthFromStatement(request.periodEnd, card).month;
     if (derived.year !== month.year || derived.month !== month.month) {
-      throw new BadRequestError(`periodEnd ${request.periodEnd} does not lead to the invoice month ${monthKey(month)} (the preview's rule gives ${monthKey(derived)}).`);
+      throw new CodedError('CARD_OFX_PREVIEW_STALE', `periodEnd ${request.periodEnd} does not lead to the invoice month ${monthKey(month)} (the preview's rule gives ${monthKey(derived)}).`);
     }
     return request.periodEnd;
   }
@@ -2199,7 +2201,7 @@ export function confirmClosingDate(
     const lastDay = new Date(Date.UTC(closingMonth.year, closingMonth.month, 0)).getUTCDate();
     const derived = `${String(closingMonth.year).padStart(4, '0')}-${String(closingMonth.month).padStart(2, '0')}-${String(Math.min(effective, lastDay)).padStart(2, '0')}`;
     if (lines.some((l) => l.date >= derived)) {
-      throw new BadRequestError(`periodEnd is required: a line is dated on or after ${derived}, the closing day derived for this card; send the preview's period.end.`);
+      throw new CodedError('CARD_OFX_PREVIEW_STALE', `periodEnd is required: a line is dated on or after ${derived}, the closing day derived for this card; send the preview's period.end.`);
     }
     return derived;
   }
@@ -2253,19 +2255,23 @@ export async function confirmCardOfxImport(params: ConfirmCardOfxParams): Promis
   const apart: ReconcileProposal[] = [];
   let missingApart = 0;
   for (const group of createInstead) {
-    if (selected.has(group)) throw new BadRequestError(`Group ${group.slice(0, 200)} is both selected and kept apart (createInstead)`);
+    if (selected.has(group)) throw new CodedError('CARD_OFX_SELECTION_INVALID', `Group ${group.slice(0, 200)} is both selected and kept apart (createInstead)`);
     const proposal = result.proposals.find((p) => p.group === group);
     if (!proposal) {
       missingApart += 1;
       continue;
     }
-    if (proposal.reason !== 'value-differs') throw new BadRequestError(`Group ${group.slice(0, 200)} is not a possible pair: createInstead applies to those only`);
+    if (proposal.reason !== 'value-differs') throw new CodedError('CARD_OFX_SELECTION_INVALID', `Group ${group.slice(0, 200)} is not a possible pair: createInstead applies to those only`);
     apart.push({ ...proposal, kind: 'create', target: null, absorbed: [], result: null, reason: null, defaultSelected: true, ambiguous: false, differenceCents: null, futureNumbers: [], futureBaseRef: null });
   }
   // A possible pair whose row cannot take another amount (split, installment, recurrence) is never "updated": 400, nothing written.
   const refused = ticked.find((p) => p.reason === 'value-differs' && p.updateBlocked);
   if (refused) {
-    throw new BadRequestError(`The amount of "${refused.target!.description}" cannot be updated from the statement (${updateBlockText(refused.updateBlocked!)}): create another purchase or leave it as is.`);
+    throw new CodedError(
+      'CARD_OFX_AMOUNT_UPDATE_BLOCKED',
+      `The amount of "${refused.target!.description}" cannot be updated from the statement (${updateBlockText(refused.updateBlocked!)}): create another purchase or leave it as is.`,
+      { description: refused.target!.description, block: refused.updateBlocked!.kind },
+    );
   }
   const toApply = [...ticked, ...apart];
   const otherPeople = await resolveOtherPeople(request.otherPeople, selected, result.proposals, householdId);

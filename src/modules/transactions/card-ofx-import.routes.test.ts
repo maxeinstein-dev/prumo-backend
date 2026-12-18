@@ -140,7 +140,7 @@ describe('POST /transactions/import/card-ofx/preview', () => {
     const res = await preview({ accountId: CARD_ID });
 
     expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ success: false, error: { code: 'BAD_REQUEST' } });
+    expect(res.json()).toMatchObject({ success: false, error: { code: 'IMPORT_FILE_MISSING' } });
     expect(mockedResolve).not.toHaveBeenCalled();
   });
 

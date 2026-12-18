@@ -5,7 +5,7 @@ import {
   requireEditor,
   getUserByFirebaseUid,
 } from '../../shared/middleware/authorization.middleware.js';
-import { BadRequestError } from '../../shared/errors/app-error.js';
+import { CodedError } from '../../shared/errors/app-error.js';
 import { getAccount } from '../accounts/accounts.service.js';
 import {
   assertNotCardInvoice,
@@ -106,7 +106,7 @@ function parseMappingField(raw: unknown): z.infer<typeof mappingBodySchema> | un
   try {
     return mappingBodySchema.parse(JSON.parse(raw));
   } catch {
-    throw new BadRequestError('The "mapping" field must be JSON like {"date":0,"description":1,"amount":2} (column positions).');
+    throw new CodedError('IMPORT_CSV_MAPPING_INVALID', 'The "mapping" field must be JSON like {"date":0,"description":1,"amount":2} (column positions).');
   }
 }
 
@@ -177,7 +177,8 @@ export async function importRoutes(app: FastifyInstance) {
     const accountId = z.string().uuid().parse(accountIdRaw);
 
     if (!buffer) {
-      throw new BadRequestError(
+      throw new CodedError(
+        'IMPORT_FILE_MISSING',
         'A statement file (.ofx or .csv) is required in the "file" field.',
       );
     }
