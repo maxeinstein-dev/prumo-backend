@@ -7,7 +7,7 @@ import { loadIncomeBasesFor } from './income-base.loader.js';
 import { monthOfDate } from '../../shared/utils/competence.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { NotFoundError, BadRequestError } from '../../shared/errors/index.js';
+import { NotFoundError, CodedError } from '../../shared/errors/index.js';
 import { CategoryType, GENERAL_BUDGET_CATEGORY, getCategoriesByType, getCategoryColor } from '../../shared/enums/index.js';
 import { isCustomCategoryName, toCustomCategoryId } from '../../shared/utils/categoryHelpers.js';
 import { lockCustomCategory } from '../../shared/utils/categoryLock.js';
@@ -57,13 +57,13 @@ function presentBudget<T extends StoredBudget>(budget: T, bases: IncomeBases, mo
 export async function createBudget(input: CreateBudgetInput, asOfMonth?: string) {
   // householdId must be provided (resolved in routes via ensurePersonalHousehold)
   if (!input.householdId) {
-    throw new BadRequestError('householdId is required');
+    throw new CodedError('REQUEST_INCOMPLETE', 'householdId is required');
   }
   const householdId = input.householdId;
 
   const { categoryName, monthlyLimit, incomeSharePercent, month, type, measure } = input;
   if ((monthlyLimit === undefined) === (incomeSharePercent === undefined)) {
-    throw new BadRequestError('Send the monthly limit or the income share, exactly one of them');
+    throw new CodedError('BUDGET_AMOUNT_OR_PERCENT', 'Send the monthly limit or the income share, exactly one of them');
   }
 
   // Verify category type matches budget type
@@ -73,12 +73,12 @@ export async function createBudget(input: CreateBudgetInput, asOfMonth?: string)
     const customId = toCustomCategoryId(categoryName)!;
     const cat = await prisma.category.findFirst({ where: { id: customId, householdId } });
     if (!cat || cat.type !== type) {
-      throw new BadRequestError(`Category does not match budget type (${type})`);
+      throw new CodedError('BUDGET_CATEGORY_WRONG_TYPE', `Category does not match budget type (${type})`, { type });
     }
   } else {
     const categoriesByType = getCategoriesByType(type);
     if (!categoriesByType.includes(categoryName as any)) {
-      throw new BadRequestError(`Category ${categoryName} does not match budget type (${type})`);
+      throw new CodedError('BUDGET_CATEGORY_WRONG_TYPE', `Category ${categoryName} does not match budget type (${type})`, { type });
     }
   }
 
@@ -98,7 +98,7 @@ export async function createBudget(input: CreateBudgetInput, asOfMonth?: string)
   });
 
   if (existingBudget) {
-    throw new BadRequestError('Budget already exists for this category and month');
+    throw new CodedError('BUDGET_EXISTS', 'Budget already exists for this category and month');
   }
 
   const budget = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
@@ -180,7 +180,7 @@ export async function updateBudget(budgetId: string, input: UpdateBudgetInput, m
     const finalType = input.type ?? current.type;
     const finalMeasure = input.measure ?? current.measure;
     if (finalMeasure === 'OWN_SHARE' && finalType !== 'EXPENSE') {
-      throw new BadRequestError('Only an expense budget can be measured by the own share');
+      throw new CodedError('BUDGET_OWN_SHARE_ONLY_EXPENSE', 'Only an expense budget can be measured by the own share');
     }
   }
 
@@ -203,7 +203,7 @@ export async function updateBudget(budgetId: string, input: UpdateBudgetInput, m
       if (!current) throw new NotFoundError('Budget');
       const first: Date = updateData.month ?? current.month;
       if (monthOfDate(updateData.endMonth) < monthOfDate(first)) {
-        throw new BadRequestError('The end month cannot be before the first month of the budget');
+        throw new CodedError('BUDGET_END_BEFORE_START', 'The end month cannot be before the first month of the budget');
       }
     }
   }

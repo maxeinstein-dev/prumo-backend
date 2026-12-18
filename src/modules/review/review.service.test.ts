@@ -484,3 +484,38 @@ describe('essential categories (P39 L2): what "where to cut" reads from the hous
     expect(raw.recurringTransaction.updateMany).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * P49 ticket 13: every refusal of the review ("Cancelei" and "Reduzir") carries its own code, with the same English
+ * sentence and the same status as before. A month the sentence names goes in `params`. Invented data only.
+ */
+describe('P49 ticket 13: the refusals of the review carry their own code', () => {
+  const food = () => ['08', '09', '10'].map((m, i) => tx({ id: `f${i}`, date: `2026-${m}-10`, categoryName: 'FOOD', amount: dec(-200) }));
+  const rent = () => ({ id: 'r-rent', description: 'Aluguel', categoryName: 'HOUSING', amount: dec(1500), frequency: 'MONTHLY', endDate: null, account: { name: 'Banco A' } });
+  const decideIn = (data: Parameters<typeof fakeDb>[0], over: Record<string, unknown>) =>
+    decide(fakeDb(data).db, { householdId: HH, kind: 'FIXED', key: 'streaming', month: '2026-11', endRecurrence: false, ...over } as never, NOW);
+  const reduceIn = (data: Parameters<typeof fakeDb>[0], over: Record<string, unknown>) =>
+    reduceCategory(fakeDb(data).db, { householdId: HH, categoryName: 'FOOD', month: '2026-11', percent: 10, ...over } as never, NOW);
+  const RANGE = 'The reviewed month must be between 2025-12 and 2026-12';
+  const cases: Array<[string, string, string, () => Promise<unknown>, Record<string, unknown>?]> = [
+    ['Cancelei on a kind that is not FIXED or ANT', 'REVIEW_KIND_NOT_CANCELLABLE', 'Only FIXED and ANT suggestions can be marked as cancelled', () => decideIn({}, { kind: 'INCREASE', key: 'X@2026-11' })],
+    ['Cancelei on a future month', 'REVIEW_MONTH_OUT_OF_RANGE', RANGE, () => decideIn({ recurrences: [streaming()] }, { month: '2027-01' }), { from: '2025-12', to: '2026-12' }],
+    ['Cancelei on an essential charge', 'REVIEW_ESSENTIAL_NOT_CANCELLABLE', 'This is an essential category: it can be renegotiated, not marked as cancelled', () =>
+      decideIn({ recurrences: [rent()], essential: ['HOUSING'] }, { key: 'aluguel', endRecurrence: true })],
+    ['Cancelei on a suggestion that costs nothing', 'REVIEW_NOTHING_TO_CANCEL', 'This suggestion costs nothing: there is nothing to cancel', () =>
+      decideIn({ recurrences: [streaming({ amount: dec(0) })] }, { month: '2026-12' })],
+    ['Reduzir on a month older than 12 months', 'REVIEW_MONTH_OUT_OF_RANGE', RANGE, () => reduceIn({ transactions: food() }, { month: '2025-10' }), { from: '2025-12', to: '2026-12' }],
+    ['Reduzir on an income category', 'REVIEW_REDUCE_ONLY_EXPENSE', 'Only an expense category can be reduced', () => reduceIn({ transactions: food() }, { categoryName: 'SALARY' })],
+    ['Reduzir when a later budget would take over', 'REVIEW_LATER_BUDGET', 'A budget of this category already starts in 2027-02 and would take over from then on: change that one instead', () =>
+      reduceIn({ transactions: food(), budgets: [{ id: 'b-future', categoryName: 'FOOD', type: 'EXPENSE', measure: 'WHOLE', month: utc('2027-02-01'), endMonth: null, monthlyLimit: dec(800) }] }, { confirmHigher: true }),
+    { month: '2027-02' }],
+    ['Reduzir above a lower budget without confirming', 'REVIEW_RAISE_NEEDS_CONFIRM', 'The budget in force has a lower limit than the reduction: confirm to raise it', () =>
+      reduceIn({ transactions: food(), budgets: [{ id: 'b-old', categoryName: 'FOOD', type: 'EXPENSE', measure: 'WHOLE', month: utc('2026-01-01'), endMonth: null, monthlyLimit: dec(150) }] }, {})],
+  ];
+
+  it.each(cases)('%s: %s', async (_label, code, message, run, params) => {
+    const error = await run().then(() => { throw new Error('expected a refusal'); }, (e: unknown) => e as Record<string, unknown>);
+    expect(error).toMatchObject({ code, statusCode: 400, message });
+    expect(error.params).toEqual(params);
+  });
+});

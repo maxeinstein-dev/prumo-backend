@@ -16,7 +16,7 @@ import { isInvoicePayment } from '../transactions/invoice-payment-link.js';
 import { NOT_PAID_SETTLEMENT_WHERE } from '../transactions/settlement-income.js';
 import { loadEssentialNames } from '../categories/categories.essential.service.js';
 import { DEFAULT_GROUPS, defaultAssignments } from '../category-groups/category-groups.defaults.js';
-import { BadRequestError, NotFoundError } from '../../shared/errors/app-error.js';
+import { CodedError, NotFoundError } from '../../shared/errors/app-error.js';
 import { lockCustomCategory } from '../../shared/utils/categoryLock.js';
 import { addMonths, effectiveMonthRangeWhere } from '../../shared/utils/competence.js';
 import { GENERAL_BUDGET_CATEGORY } from '../../shared/enums/index.js';
@@ -252,6 +252,12 @@ export async function undismiss(db: ReviewDb, { householdId, kind, key }: KindKe
 /** How far back the reviewed month of a "Cancelei" may be. */
 export const DECIDE_MAX_MONTHS_BACK = 12;
 
+/** "Cancelei" and "Reduzir" only on a month from 12 months back to the current one; the bounds go in `params`. */
+function monthOutOfRange(currentMonth: string): CodedError {
+  const from = addMonths(currentMonth, -DECIDE_MAX_MONTHS_BACK);
+  return new CodedError('REVIEW_MONTH_OUT_OF_RANGE', `The reviewed month must be between ${from} and ${currentMonth}`, { from, to: currentMonth });
+}
+
 /**
  * "Cancelei" on a FIXED or ANT suggestion of `month` (the reviewed month: up to 12 months back, never in the future).
  * The numbers come from the suggestion the server computes, never from the request, and the decision counts from the
@@ -266,10 +272,10 @@ export async function decide(
   now: Date = new Date(),
 ): Promise<DecisionCheck & { endedRecurrence: boolean }> {
   const { householdId, kind, key, month } = input;
-  if (!DECIDABLE_KINDS.includes(kind)) throw new BadRequestError('Only FIXED and ANT suggestions can be marked as cancelled');
+  if (!DECIDABLE_KINDS.includes(kind)) throw new CodedError('REVIEW_KIND_NOT_CANCELLABLE', 'Only FIXED and ANT suggestions can be marked as cancelled');
   const currentMonth = localDay(now).slice(0, 7);
   if (month > currentMonth || month < addMonths(currentMonth, -DECIDE_MAX_MONTHS_BACK)) {
-    throw new BadRequestError(`The reviewed month must be between ${addMonths(currentMonth, -DECIDE_MAX_MONTHS_BACK)} and ${currentMonth}`);
+    throw monthOutOfRange(currentMonth);
   }
 
   const c = await collect(db, householdId, month, now, false);
@@ -282,11 +288,11 @@ export async function decide(
   const suggestion: Suggestion | undefined = buildReview(c.input).suggestions.find((s) => s.kind === kind && s.key === key);
   if (!suggestion) throw new NotFoundError('Review suggestion');
   // An essential charge (housing, health...) is not cancelled: the screen only offers to renegotiate it
-  if (suggestion.essential) throw new BadRequestError('This is an essential category: it can be renegotiated, not marked as cancelled');
+  if (suggestion.essential) throw new CodedError('REVIEW_ESSENTIAL_NOT_CANCELLABLE', 'This is an essential category: it can be renegotiated, not marked as cancelled');
 
   const detail = suggestion.detail as { source?: string; recurrenceId?: string; totalCents?: number };
   const monthlyCents = kind === 'ANT' ? detail.totalCents ?? 0 : suggestion.monthlyCents ?? 0;
-  if (monthlyCents <= 0) throw new BadRequestError('This suggestion costs nothing: there is nothing to cancel');
+  if (monthlyCents <= 0) throw new CodedError('REVIEW_NOTHING_TO_CANCEL', 'This suggestion costs nothing: there is nothing to cancel');
   const recurrenceId = detail.source === 'recurrence' && detail.recurrenceId ? detail.recurrenceId : null;
   const endRecurrence = input.endRecurrence && recurrenceId !== null;
   const data = {
@@ -362,10 +368,10 @@ export async function reduceCategory(
   const { householdId, categoryName, month, percent } = input;
   const currentMonth = localDay(now).slice(0, 7);
   if (month > currentMonth || month < addMonths(currentMonth, -DECIDE_MAX_MONTHS_BACK)) {
-    throw new BadRequestError(`The reviewed month must be between ${addMonths(currentMonth, -DECIDE_MAX_MONTHS_BACK)} and ${currentMonth}`);
+    throw monthOutOfRange(currentMonth);
   }
   if (categoryName === GENERAL_BUDGET_CATEGORY || (await isIncomeCategory(db, householdId, categoryName))) {
-    throw new BadRequestError('Only an expense category can be reduced');
+    throw new CodedError('REVIEW_REDUCE_ONLY_EXPENSE', 'Only an expense category can be reduced');
   }
 
   const budgets = await db.budget.findMany({ where: { householdId } });
@@ -395,10 +401,10 @@ export async function reduceCategory(
   const answer = { categoryName, percent, baselineCents: baseline.cents, baselineMonths: baseline.months, limitCents, startMonth: currentMonth, currentLimitCents, higherThanCurrent, laterBudgetMonth, noBaseline: false };
   if (input.dryRun) return { ...answer, budgetId: null };
   if (laterBudgetMonth) {
-    throw new BadRequestError(`A budget of this category already starts in ${laterBudgetMonth} and would take over from then on: change that one instead`);
+    throw new CodedError('REVIEW_LATER_BUDGET', `A budget of this category already starts in ${laterBudgetMonth} and would take over from then on: change that one instead`, { month: laterBudgetMonth });
   }
   if (higherThanCurrent && !input.confirmHigher) {
-    throw new BadRequestError('The budget in force has a lower limit than the reduction: confirm to raise it');
+    throw new CodedError('REVIEW_RAISE_NEEDS_CONFIRM', 'The budget in force has a lower limit than the reduction: confirm to raise it');
   }
 
   const budget = await db.$transaction(async (tx) => {
