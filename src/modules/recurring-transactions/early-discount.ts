@@ -1,3 +1,4 @@
+import type { ErrorCode } from '../../shared/errors/error-codes.js';
 import { daysInMonth } from './recurring-dates.js';
 
 /**
@@ -97,19 +98,30 @@ export function amountOnDay(full: number, discount: EarlyDiscount | null, occurr
   return quote ? quote.discountedAmount : full;
 }
 
-/** The rule across fields: null when coherent, else the message of the first problem. */
-export function validateEarlyDiscount(input: { day: number; type: EarlyDiscountType; value: number; amount: number }): string | null {
+/** The first problem of a discount: the error code (P49) and the English sentence. */
+export interface EarlyDiscountProblem {
+  code: Extract<ErrorCode, `RECURRING_DISCOUNT_${string}`>;
+  message: string;
+}
+
+/** The rule across fields: null when coherent, else the first problem (its code and sentence). */
+export function earlyDiscountProblem(input: { day: number; type: EarlyDiscountType; value: number; amount: number }): EarlyDiscountProblem | null {
   const { day, type, value, amount } = input;
-  if (!Number.isInteger(day) || day < 1 || day > 31) return 'The discount day must be a whole number from 1 to 31';
-  if (!(amount > 0)) return 'A discount needs a recurrence amount greater than zero';
+  if (!Number.isInteger(day) || day < 1 || day > 31) return { code: 'RECURRING_DISCOUNT_DAY_INVALID', message: 'The discount day must be a whole number from 1 to 31' };
+  if (!(amount > 0)) return { code: 'RECURRING_DISCOUNT_NEEDS_AMOUNT', message: 'A discount needs a recurrence amount greater than zero' };
   if (type === 'PERCENT') {
-    if (!(value > 0 && value < 100)) return 'The discount percentage must be between 0 and 100 (exclusive)';
+    if (!(value > 0 && value < 100)) return { code: 'RECURRING_DISCOUNT_PERCENT_INVALID', message: 'The discount percentage must be between 0 and 100 (exclusive)' };
   } else {
-    if (!(value > 0)) return 'The fixed discount must be greater than zero';
-    if (!(value < amount)) return 'The fixed discount must be less than the amount';
+    if (!(value > 0)) return { code: 'RECURRING_DISCOUNT_FIXED_INVALID', message: 'The fixed discount must be greater than zero' };
+    if (!(value < amount)) return { code: 'RECURRING_DISCOUNT_OVER_AMOUNT', message: 'The fixed discount must be less than the amount' };
   }
   if (!takesEffect(toCents(amount), { day, type, value })) {
-    return 'The discount must leave an amount above zero and less than the amount (a percentage is rounded up to the cent)';
+    return { code: 'RECURRING_DISCOUNT_NO_EFFECT', message: 'The discount must leave an amount above zero and less than the amount (a percentage is rounded up to the cent)' };
   }
   return null;
+}
+
+/** The rule across fields: null when coherent, else the message of the first problem (the request schema's check). */
+export function validateEarlyDiscount(input: { day: number; type: EarlyDiscountType; value: number; amount: number }): string | null {
+  return earlyDiscountProblem(input)?.message ?? null;
 }

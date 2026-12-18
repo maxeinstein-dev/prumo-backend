@@ -1,6 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
-import { BadRequestError, NotFoundError, PersonIsSelfError } from '../../shared/errors/index.js';
-import { defaultSplitParts, validateDefaultShares, type DefaultShareInput, type DefaultShareRule } from './default-split.js';
+import { CodedError, NotFoundError, PersonIsSelfError } from '../../shared/errors/index.js';
+import { defaultSharesProblem, defaultSplitParts, type DefaultShareInput, type DefaultShareRule } from './default-split.js';
 
 type Db = Prisma.TransactionClient;
 
@@ -20,7 +20,7 @@ const num = (value: { toNumber(): number } | null | undefined): number | null =>
 /**
  * Validates a default split typed by the user (shape and the people: each an active person of the household, none of
  * them "you": the person linked to `userId`, the user saving the rule).
- * @throws BadRequestError / PersonIsSelfError / NotFoundError('Person')
+ * @throws CodedError / PersonIsSelfError / NotFoundError('Person')
  */
 export async function assertDefaultSharesUsable(
   db: Db,
@@ -33,8 +33,8 @@ export async function assertDefaultSharesUsable(
    */
   alreadyInSplit: ReadonlySet<string> = new Set(),
 ): Promise<void> {
-  const problem = validateDefaultShares(entries);
-  if (problem) throw new BadRequestError(problem);
+  const problem = defaultSharesProblem(entries);
+  if (problem) throw new CodedError(problem.code, problem.message, problem.params);
   if (entries.length === 0) return;
   const people = await db.person.findMany({
     where: { householdId, id: { in: entries.map((e) => e.personId) } },
@@ -45,7 +45,7 @@ export async function assertDefaultSharesUsable(
     const person = byId.get(entry.personId);
     if (!person) throw new NotFoundError('Person');
     if (!alreadyInSplit.has(person.id) && person.userId !== null && userId !== undefined && person.userId === userId) throw new PersonIsSelfError();
-    if (!person.isActive && !alreadyInSplit.has(person.id)) throw new BadRequestError(`${person.name} is inactive: reactivate the person before sharing with them`);
+    if (!person.isActive && !alreadyInSplit.has(person.id)) throw new CodedError('SPLIT_PERSON_INACTIVE', `${person.name} is inactive: reactivate the person before sharing with them`, { name: person.name });
   }
 }
 
