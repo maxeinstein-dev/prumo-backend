@@ -515,3 +515,108 @@ describe('deleting the study captures after 60 days', () => {
     expect(db.s.captures).toHaveLength(5);
   });
 });
+
+/**
+ * P49 ticket 06: every refusal of the XP confirmation carries its own code, with the same English sentence and the same
+ * status as before. The app translates by the code, never by the sentence. Invented data only.
+ */
+describe('P49 ticket 06: the refusals of the XP confirmation carry their own code', () => {
+  async function refusal(run: () => unknown): Promise<Record<string, unknown>> {
+    try {
+      await run();
+    } catch (error) {
+      return error as Record<string, unknown>;
+    }
+    throw new Error('expected a refusal');
+  }
+  const income = { date: '2026-11-24', amount: 12.34 };
+
+  it('a capture that is not an investment draft: CAPTURE_XP_NOT_INVESTMENT (400)', async () => {
+    account();
+    const p = position();
+    for (const kind of ['CARD_PURCHASE', 'XP_STUDY']) {
+      const error = await refusal(() => confirmInvestmentCapture(scope, capture(kind).id, { ...income, positionId: p.id }));
+      expect(error, kind).toMatchObject({ code: 'CAPTURE_XP_NOT_INVESTMENT', statusCode: 400, message: 'This capture is not an investment draft' });
+    }
+  });
+
+  it('a confirmed capture whose movement was deleted: CAPTURE_MOVEMENT_REMOVED (409)', async () => {
+    account();
+    const p = position();
+    const c = capture('XP_INCOME');
+    const first = await confirmInvestmentCapture(scope, c.id, { ...income, positionId: p.id });
+    db.s.movements = db.s.movements.filter((m) => m.id !== first.movement.id);
+    expect(await refusal(() => confirmInvestmentCapture(scope, c.id, { ...income, positionId: p.id }))).toMatchObject({
+      code: 'CAPTURE_MOVEMENT_REMOVED',
+      statusCode: 409,
+      message: 'The movement created from this capture was deleted; the capture stays confirmed and cannot be confirmed again',
+    });
+  });
+
+  it('a dismissed draft: CAPTURE_NOT_PENDING (409) with the status in params', async () => {
+    account();
+    const p = position();
+    const c = capture('XP_INCOME', { status: 'DISMISSED' });
+    expect(await refusal(() => confirmInvestmentCapture(scope, c.id, { ...income, positionId: p.id }))).toMatchObject({
+      code: 'CAPTURE_NOT_PENDING', statusCode: 409, message: 'A dismissed capture cannot be confirmed', params: { status: 'dismissed' },
+    });
+  });
+
+  it('neither or both of position and newPosition: CAPTURE_XP_POSITION_REQUIRED (400)', async () => {
+    account();
+    const p = position();
+    const c = capture('XP_INCOME');
+    for (const body of [income, { ...income, positionId: p.id, newPosition: { accountId: ACC } }]) {
+      expect(await refusal(() => confirmInvestmentCapture(scope, c.id, body))).toMatchObject({
+        code: 'CAPTURE_XP_POSITION_REQUIRED', statusCode: 400, message: 'Inform exactly one of positionId and newPosition',
+      });
+    }
+  });
+
+  it('a quantity on an income: CAPTURE_XP_INCOME_NO_QUANTITY (400)', async () => {
+    account();
+    const p = position();
+    const c = capture('XP_INCOME');
+    expect(await refusal(() => confirmInvestmentCapture(scope, c.id, { ...income, positionId: p.id, quantity: 1 }))).toMatchObject({
+      code: 'CAPTURE_XP_INCOME_NO_QUANTITY', statusCode: 400, message: 'An income carries only the amount',
+    });
+  });
+
+  it('a purchase without the quantity: CAPTURE_XP_QUANTITY_REQUIRED (400)', async () => {
+    account();
+    const p = position();
+    const c = capture('XP_REINVEST_DONE');
+    expect(await refusal(() => confirmInvestmentCapture(scope, c.id, { positionId: p.id, date: '2026-11-24', amount: 7.77 }))).toMatchObject({
+      code: 'CAPTURE_XP_QUANTITY_REQUIRED', statusCode: 400, message: 'Inform the quantity of the purchase',
+    });
+  });
+
+  it('a position of another ticker: CAPTURE_XP_TICKER_MISMATCH (400) with the ticker in params', async () => {
+    account();
+    const other = position({ ticker: 'ABCD11' });
+    const c = capture('XP_INCOME');
+    expect(await refusal(() => confirmInvestmentCapture(scope, c.id, { ...income, positionId: other.id }))).toMatchObject({
+      code: 'CAPTURE_XP_TICKER_MISMATCH', statusCode: 400, message: 'This draft is for TEST11: choose a position with that ticker', params: { ticker: 'TEST11' },
+    });
+  });
+
+  it('a closed position: CAPTURE_XP_POSITION_CLOSED (400)', async () => {
+    account();
+    const closed = position({ closedAt: day('2026-11-01') });
+    const c = capture('XP_INCOME');
+    expect(await refusal(() => confirmInvestmentCapture(scope, c.id, { ...income, positionId: closed.id }))).toMatchObject({
+      code: 'CAPTURE_XP_POSITION_CLOSED', statusCode: 400, message: 'The position is closed',
+    });
+  });
+
+  it('a capture claimed by another request meanwhile: CAPTURE_CHANGED_ELSEWHERE (409)', async () => {
+    account();
+    const p = position();
+    const c = capture('XP_INCOME');
+    db.prisma.capturedNotification.updateMany.mockImplementationOnce(async () => ({ count: 0 }));
+    expect(await refusal(() => confirmInvestmentCapture(scope, c.id, { ...income, positionId: p.id }))).toMatchObject({
+      code: 'CAPTURE_CHANGED_ELSEWHERE', statusCode: 409, message: 'The capture is no longer pending',
+    });
+    expect(db.s.movements).toHaveLength(0);
+  });
+});

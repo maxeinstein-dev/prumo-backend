@@ -1,9 +1,6 @@
 {
   "modules/auth/local.service.ts": 2,
   "modules/budgets/budgets.service.ts": 7,
-  "modules/captures/capture-yield.ts": 1,
-  "modules/captures/captures.payment.ts": 11,
-  "modules/captures/captures.xp.ts": 9,
   "modules/categories/categories.essential.service.ts": 1,
   "modules/category-groups/category-groups.service.ts": 5,
   "modules/dashboard/cash-flow.loader.ts": 2,

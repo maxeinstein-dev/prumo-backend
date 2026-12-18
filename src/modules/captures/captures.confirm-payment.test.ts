@@ -296,3 +296,118 @@ describe('capturePaymentOptions', () => {
     expect(await capturePaymentOptions(HH, 'cap-1')).toMatchObject({ eligible: false, candidates: [], suggestion: null });
   });
 });
+
+/**
+ * P49 ticket 06: every refusal of the capture as the payment of bills carries its own code, with the same English
+ * sentence and the same status as before. The difference between the bills and the debit goes in `params` (reais) with
+ * its direction, so the app shows it formatted. Invented data only.
+ */
+describe('P49 ticket 06: the refusals of the payment of bills carry their own code', () => {
+  async function refusal(run: () => unknown): Promise<Record<string, unknown>> {
+    try {
+      await run();
+    } catch (error) {
+      return error as Record<string, unknown>;
+    }
+    throw new Error('expected a refusal');
+  }
+  const pay = (items: Row[], over: Row = {}) => refusal(() => confirmCapturePayment(scope, 'cap-1', body(items, over)));
+
+  it('two bills that add up to more than the capture: CAPTURE_BILLS_SUM_MISMATCH (400), difference and direction in params', async () => {
+    const error = await pay([{ kind: 'recurrence', recurringId: CONDO, amount: 800 }, { kind: 'recurrence', recurringId: EXTRA, amount: 300.5 }]);
+    expect(error).toMatchObject({
+      code: 'CAPTURE_BILLS_SUM_MISMATCH', statusCode: 400,
+      message: 'The bills add up to more than the captured value (difference of 120.5)',
+      params: { difference: 120.5, direction: 'more' },
+    });
+    expect(s.calls).toEqual([]);
+  });
+
+  it('bills that add up to less than the capture: the same code with direction less', async () => {
+    expect(await pay([{ kind: 'recurrence', recurringId: CONDO, amount: 800 }])).toMatchObject({
+      code: 'CAPTURE_BILLS_SUM_MISMATCH', statusCode: 400,
+      message: 'The bills add up to less than the captured value (difference of 180)',
+      params: { difference: 180, direction: 'less' },
+    });
+  });
+
+  it('a bill another capture already paid: CAPTURE_BILL_ALREADY_PAID (409)', async () => {
+    s.capture = capture(76000);
+    s.txs = [{ id: PAID, householdId: HH, amount: dec(760), paid: true, recurringTransactionId: CONDO }];
+    s.links = [{ captureId: 'other', transactionId: PAID }];
+    expect(await pay([{ kind: 'existing', transactionId: PAID }])).toMatchObject({
+      code: 'CAPTURE_BILL_ALREADY_PAID', statusCode: 409, message: 'This bill was already paid by another capture',
+    });
+  });
+
+  it('a bill paid by another capture meanwhile: CAPTURE_BILL_ALREADY_PAID (409)', async () => {
+    s.capture = capture(18000);
+    s.txs = [{ id: PENDING_OCC, householdId: HH, amount: dec(180), paid: false, recurringTransactionId: EXTRA }];
+    const service = await import('../transactions/transactions.service.js');
+    vi.mocked(service.updateTransaction).mockImplementationOnce(async (id: string) => {
+      s.links.push({ captureId: 'other', transactionId: id });
+      return s.txs.find((t) => t.id === id) as never;
+    });
+    expect(await pay([{ kind: 'occurrence', transactionId: PENDING_OCC, amount: 180 }])).toMatchObject({
+      code: 'CAPTURE_BILL_ALREADY_PAID', statusCode: 409, message: 'One of the bills was paid by another capture meanwhile',
+    });
+  });
+
+  it('a capture that is not pending: CAPTURE_NOT_PENDING (409) with the status in params', async () => {
+    s.capture = capture(98000, { status: 'DISMISSED' });
+    expect(await pay([{ kind: 'recurrence', recurringId: CONDO, amount: 980 }])).toMatchObject({
+      code: 'CAPTURE_NOT_PENDING', statusCode: 409, message: 'A dismissed capture cannot be confirmed', params: { status: 'dismissed' },
+    });
+  });
+
+  it('a card purchase: CAPTURE_PAYMENT_NOT_OUTFLOW (400)', async () => {
+    s.capture = capture(98000, { parsed: { kind: 'CARD_PURCHASE', type: 'EXPENSE', amountCents: 98000, amount: 980 } });
+    expect(await pay([{ kind: 'recurrence', recurringId: CONDO, amount: 980 }])).toMatchObject({
+      code: 'CAPTURE_PAYMENT_NOT_OUTFLOW', statusCode: 400, message: 'Only an outflow with a value can be the payment of bills',
+    });
+  });
+
+  it('a row already made that is not paid yet: CAPTURE_BILL_NOT_PAID_YET (400)', async () => {
+    s.capture = capture(18000);
+    s.txs = [{ id: PENDING_OCC, householdId: HH, amount: dec(180), paid: false, recurringTransactionId: EXTRA }];
+    expect(await pay([{ kind: 'existing', transactionId: PENDING_OCC }])).toMatchObject({
+      code: 'CAPTURE_BILL_NOT_PAID_YET', statusCode: 400, message: 'A row that is not paid yet is an occurrence to pay, not a payment already made',
+    });
+  });
+
+  it('a row that is no bill (neither an invoice payment nor an occurrence): CAPTURE_BILL_NOT_PAYABLE (400)', async () => {
+    s.capture = capture(18000);
+    s.txs = [{ id: PAID, householdId: HH, amount: dec(180), paid: true, recurringTransactionId: null }];
+    expect(await pay([{ kind: 'existing', transactionId: PAID }])).toMatchObject({
+      code: 'CAPTURE_BILL_NOT_PAYABLE', statusCode: 400, message: 'Only an invoice payment or an occurrence of a recurrence can be linked',
+    });
+    expect(await pay([{ kind: 'occurrence', transactionId: PAID, amount: 180 }])).toMatchObject({
+      code: 'CAPTURE_BILL_NOT_PAYABLE', statusCode: 400, message: 'The row is not an occurrence of a recurrence',
+    });
+  });
+
+  it('paying without the account the money left from: CAPTURE_PAYMENT_ACCOUNT_REQUIRED (400)', async () => {
+    expect(await pay([{ kind: 'recurrence', recurringId: CONDO, amount: 800 }, { kind: 'recurrence', recurringId: EXTRA, amount: 180 }], { sourceAccountId: undefined })).toMatchObject({
+      code: 'CAPTURE_PAYMENT_ACCOUNT_REQUIRED', statusCode: 400, message: 'Inform the account the money left from',
+    });
+  });
+
+  it('paying from a credit card: CAPTURE_PAYMENT_FROM_CARD (400)', async () => {
+    expect(await pay([{ kind: 'recurrence', recurringId: CONDO, amount: 800 }, { kind: 'recurrence', recurringId: EXTRA, amount: 180 }], { sourceAccountId: CARD })).toMatchObject({
+      code: 'CAPTURE_PAYMENT_FROM_CARD', statusCode: 400, message: 'Bills are paid from a cash account, not from a credit card',
+    });
+  });
+
+  it('a capture claimed by another request meanwhile: CAPTURE_CHANGED_ELSEWHERE (409)', async () => {
+    const recurring = await import('../recurring-transactions/recurring-transactions.service.js');
+    vi.mocked(recurring.payNextOccurrence).mockImplementationOnce(async (recurringId: string, _hh: string, input?: Row) => {
+      s.capture!.status = 'CONFIRMED';
+      const row = { id: `occ-${recurringId.slice(0, 4)}`, householdId: HH, amount: dec(input?.amount), paid: true, recurringTransactionId: recurringId };
+      s.txs.push(row);
+      return { transaction: row } as never;
+    });
+    expect(await pay([{ kind: 'recurrence', recurringId: CONDO, amount: 800 }, { kind: 'recurrence', recurringId: EXTRA, amount: 180 }])).toMatchObject({
+      code: 'CAPTURE_CHANGED_ELSEWHERE', statusCode: 409, message: 'The capture is no longer pending',
+    });
+  });
+});
