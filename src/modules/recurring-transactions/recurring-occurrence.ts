@@ -1,6 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, CodedError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
+import { CodedError, NotFoundError } from '../../shared/errors/index.js';
 import { isInvoicePayment } from '../transactions/invoice-payment-link.js';
 import { ADOPT_DAYS_AFTER, ADOPT_DAYS_BEFORE, adoptWindowStart, followsLastAmount, matchAdoptable } from './recurring-adopt-match.js';
 import { recurrenceNameKeys } from './recurring-aliases.js';
@@ -23,6 +23,11 @@ import { calculateNextRunDate } from './recurring-transactions.service.js';
 
 const lockKey = (recurringId: string) => `recurring:${recurringId}`;
 
+/** The occurrence is no longer the next one (a second tap, the job, a skip): 409 with its own code (P49), nothing created. */
+const occurrenceMoved = () => new CodedError('RECURRING_OCCURRENCE_MOVED', 'This occurrence was already generated, paid or skipped');
+/** The entry already belongs to a recurrence (this one or another, also when another request linked it meanwhile). */
+const linkTaken = () => new CodedError('RECURRING_LINK_TAKEN', 'This transaction already belongs to a recurrence');
+
 /**
  * The occurrence of `due` was already entered. A monthly recurrence has one per month (one dated in it or one that refers to it);
  * any other frequency has no month to guard, so it is the occurrence of that exact date, like the job's own check.
@@ -42,9 +47,9 @@ const utcDay = (day: string) => new Date(`${day}T00:00:00.000Z`);
 async function loadActive(recurringId: string, householdId: string) {
   const recurring = await prisma.recurringTransaction.findFirst({ where: { id: recurringId, householdId } });
   if (!recurring) throw new NotFoundError('Recurring transaction');
-  if (!recurring.isActive) throw new BadRequestError('The recurring transaction is inactive');
+  if (!recurring.isActive) throw new CodedError('RECURRING_INACTIVE', 'The recurring transaction is inactive');
   if (recurring.endDate && dayString(recurring.endDate) < dayString(recurring.nextRunAt)) {
-    throw new BadRequestError('The recurring transaction has ended: there is no occurrence left');
+    throw new CodedError('RECURRING_ENDED', 'The recurring transaction has ended: there is no occurrence left');
   }
   return recurring;
 }
@@ -65,11 +70,11 @@ export async function skipNextOccurrence(recurringId: string, householdId: strin
     const current = await tx.recurringTransaction.findFirst({ where: { id: recurringId, householdId }, select: { nextRunAt: true } });
     if (!current) throw new NotFoundError('Recurring transaction');
     const due = dayString(current.nextRunAt);
-    if (input.dueDate && input.dueDate !== due) throw new ConflictError('This occurrence was already generated, paid or skipped');
+    if (input.dueDate && input.dueDate !== due) throw occurrenceMoved();
     // A month that already holds an occurrence (an entry linked to it, paid ahead or typed by hand) is not owed: skipping it
     // would leave the entry counted for nothing, and the next date would move past a month that is already settled
     if (await occurrenceHeld(tx, householdId, recurring, due)) {
-      throw new ConflictError('This occurrence was already entered: there is nothing to skip');
+      throw new CodedError('RECURRING_OCCURRENCE_HELD', 'This occurrence was already entered: there is nothing to skip');
     }
     const nextRunAt = calculateNextRunDate(localDate(due), recurring.frequency, anchorDayOf(recurring.startDate));
     await tx.recurringSkip.create({ data: { householdId, recurringTransactionId: recurringId, dueDate: utcDay(due) } });
@@ -97,9 +102,9 @@ export async function undoSkippedOccurrence(recurringId: string, householdId: st
     const current = await tx.recurringTransaction.findFirst({ where: { id: recurringId, householdId }, select: { nextRunAt: true } });
     if (!current) throw new NotFoundError('Recurring transaction');
     const after = calculateNextRunDate(localDate(input.dueDate), recurring.frequency, anchorDayOf(recurring.startDate));
-    if (dayString(current.nextRunAt) !== dayString(after)) throw new ConflictError('The recurrence already moved past this month: only the latest skip can be undone');
+    if (dayString(current.nextRunAt) !== dayString(after)) throw new CodedError('RECURRING_SKIP_NOT_LATEST', 'The recurrence already moved past this month: only the latest skip can be undone');
     if (await occurrenceHeld(tx, householdId, recurring, input.dueDate)) {
-      throw new ConflictError('This occurrence was already entered');
+      throw new CodedError('RECURRING_OCCURRENCE_HELD', 'This occurrence was already entered');
     }
     await tx.recurringSkip.delete({ where: { id: skip.id } });
     await tx.recurringTransaction.update({ where: { id: recurringId }, data: { nextRunAt: localDate(input.dueDate) } });
@@ -208,7 +213,7 @@ export async function linkExistingToOccurrence(recurringId: string, householdId:
   const recurring = await loadActive(recurringId, householdId);
   const entry = await prisma.transaction.findFirst({ where: { id: input.transactionId, householdId } });
   if (!entry) throw new NotFoundError('Transaction');
-  if (entry.recurringTransactionId) throw new ConflictError('This transaction already belongs to a recurrence');
+  if (entry.recurringTransactionId) throw linkTaken();
   const batch = await forecastBatch(prisma, [recurring]);
   const isIncome = batch.isIncome(recurring);
   assertCanBeOccurrence(entry, recurring, isIncome);
@@ -224,14 +229,14 @@ export async function linkExistingToOccurrence(recurringId: string, householdId:
   const tooEarly = monthly ? entryDay < adoptWindowStart(due) : offsetDays < -ADOPT_DAYS_BEFORE;
   const tooLate = monthly ? entryDay > lastDayOfMonth(due) : offsetDays > ADOPT_DAYS_AFTER;
   if (tooEarly || tooLate) {
-    throw new BadRequestError('The entry is dated too far from the due date: it is not this occurrence');
+    throw new CodedError('RECURRING_LINK_TOO_FAR', 'The entry is dated too far from the due date: it is not this occurrence');
   }
 
   return prisma.$transaction(async (tx: Prisma.TransactionClient) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey(recurring.id)}))`;
     const current = await tx.recurringTransaction.findFirst({ where: { id: recurringId, householdId }, select: { nextRunAt: true } });
-    if (!current || dayString(current.nextRunAt) !== due) throw new ConflictError('This occurrence was already generated, paid or skipped');
-    if (await occurrenceHeld(tx, householdId, recurring, due)) throw new ConflictError('This month already has an occurrence of the recurrence');
+    if (!current || dayString(current.nextRunAt) !== due) throw occurrenceMoved();
+    if (await occurrenceHeld(tx, householdId, recurring, due)) throw new CodedError('RECURRING_OCCURRENCE_HELD', 'This month already has an occurrence of the recurrence');
     const nextRunAt = await linkAndAdvanceInTx(tx, { householdId, recurring, entry: { id: entry.id, day: entryDay, competenceMonth: entry.competenceMonth }, due, reference, full });
     return { transaction: { id: entry.id, recurringTransactionId: recurring.id }, nextRunAt };
   });
@@ -245,13 +250,13 @@ function assertCanBeOccurrence(
   recurring: Pick<ActiveRecurrence, 'paidByPersonId'>,
   isIncome: boolean,
 ): void {
-  if (entry.type !== (isIncome ? 'INCOME' : 'EXPENSE')) throw new BadRequestError('The transaction is not the same kind as the recurrence');
+  if (entry.type !== (isIncome ? 'INCOME' : 'EXPENSE')) throw new CodedError('RECURRING_LINK_KIND_MISMATCH', 'The transaction is not the same kind as the recurrence');
   if (entry.isRefund || entry.installmentId || (entry.totalInstallments ?? 0) > 1 || isInvoicePayment(entry)) {
-    throw new BadRequestError('A refund, an installment or an invoice payment cannot be an occurrence of a recurrence');
+    throw new CodedError('RECURRING_LINK_NOT_ALLOWED', 'A refund, an installment or an invoice payment cannot be an occurrence of a recurrence');
   }
   // P44 L4: an entry paid by a person is only the occurrence of a recurrence with that same payer, and the other way round
   if ((entry.paidByPersonId ?? null) !== (recurring.paidByPersonId ?? null)) {
-    throw new ConflictError('The payer of this entry is not the payer of the recurrence: they cannot be linked');
+    throw new CodedError('RECURRING_LINK_PAYER_MISMATCH', 'The payer of this entry is not the payer of the recurrence: they cannot be linked');
   }
 }
 
@@ -275,7 +280,7 @@ async function linkAndAdvanceInTx(
     plannedAmount: full,
     advance: { from: due, to: dayString(nextRunAt) },
   });
-  if (!linked) throw new ConflictError('This transaction already belongs to a recurrence');
+  if (!linked) throw linkTaken();
   await tx.recurringTransaction.update({ where: { id: recurring.id }, data: { lastRunDate: localDate(due), nextRunAt } });
   return dayString(nextRunAt);
 }
@@ -299,8 +304,6 @@ export interface OccurrenceLaunch {
   isIncome: boolean;
 }
 
-/** The occurrence is no longer the next one (a second tap, the job, a skip): 409 with its own code (P49), nothing created. */
-const occurrenceMoved = () => new CodedError('RECURRING_OCCURRENCE_MOVED', 'This occurrence was already generated, paid or skipped');
 
 export async function prepareOccurrenceLaunch(householdId: string, input: { recurringId: string; dueDate: string }): Promise<OccurrenceLaunch> {
   // Unknown or of another household: 404; inactive or ended: 400 (loadActive, the same answers as "Já paguei")

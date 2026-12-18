@@ -131,7 +131,7 @@ describe.skipIf(!adminUrl)('actions on one occurrence of a recurrence (P34 L3), 
       const w = await world();
       const rec = await recurrence(w, { description: 'Servico Mensal', amount: 40, categoryName: 'ENTERTAINMENT' });
       await occurrence.skipNextOccurrence(rec.id, w.householdId, { dueDate: '2026-12-08' });
-      await expect(occurrence.skipNextOccurrence(rec.id, w.householdId, { dueDate: '2026-12-08' })).rejects.toMatchObject({ statusCode: 409 });
+      await expect(occurrence.skipNextOccurrence(rec.id, w.householdId, { dueDate: '2026-12-08' })).rejects.toMatchObject({ statusCode: 409, code: 'RECURRING_OCCURRENCE_MOVED' });
       const stored = await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: rec.id } });
       expect(stored.nextRunAt.toISOString().slice(0, 10)).toBe('2027-01-08');
       expect(await prisma.recurringSkip.count({ where: { recurringTransactionId: rec.id } })).toBe(1);
@@ -141,7 +141,7 @@ describe.skipIf(!adminUrl)('actions on one occurrence of a recurrence (P34 L3), 
       const w = await world();
       const other = await world();
       const paused = await recurrence(w, { description: 'Servico Mensal', amount: 40, isActive: false });
-      await expect(occurrence.skipNextOccurrence(paused.id, w.householdId)).rejects.toMatchObject({ statusCode: 400 });
+      await expect(occurrence.skipNextOccurrence(paused.id, w.householdId)).rejects.toMatchObject({ statusCode: 400, code: 'RECURRING_INACTIVE' });
       const mine = await recurrence(w, { description: 'Outro Servico', amount: 40 });
       await expect(occurrence.skipNextOccurrence(mine.id, other.householdId)).rejects.toMatchObject({ statusCode: 404 });
     });
@@ -208,13 +208,13 @@ describe.skipIf(!adminUrl)('actions on one occurrence of a recurrence (P34 L3), 
       const linked = await entry(w, { description: 'Aluguel', amount: 1500, date: '2026-12-08' });
       const mine = await recurrence(w, { description: 'Outra Conta', amount: 10 });
       await prisma.transaction.update({ where: { id: linked.id }, data: { recurringTransactionId: mine.id } });
-      await expect(occurrence.linkExistingToOccurrence(rent.id, w.householdId, { transactionId: linked.id })).rejects.toMatchObject({ statusCode: 409 });
+      await expect(occurrence.linkExistingToOccurrence(rent.id, w.householdId, { transactionId: linked.id })).rejects.toMatchObject({ statusCode: 409, code: 'RECURRING_LINK_TAKEN' });
 
       const foreign = await entry(other, { description: 'Aluguel', amount: 1500, date: '2026-12-08' });
       await expect(occurrence.linkExistingToOccurrence(rent.id, w.householdId, { transactionId: foreign.id })).rejects.toMatchObject({ statusCode: 404 });
 
       const income = await entry(w, { description: 'Aluguel', amount: 1500, date: '2026-12-08', type: 'INCOME' });
-      await expect(occurrence.linkExistingToOccurrence(rent.id, w.householdId, { transactionId: income.id })).rejects.toMatchObject({ statusCode: 400 });
+      await expect(occurrence.linkExistingToOccurrence(rent.id, w.householdId, { transactionId: income.id })).rejects.toMatchObject({ statusCode: 400, code: 'RECURRING_LINK_KIND_MISMATCH' });
       const stored = await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: rent.id } });
       expect(stored.nextRunAt.toISOString().slice(0, 10)).toBe('2026-12-08'); // nothing moved
     });
@@ -225,7 +225,7 @@ describe.skipIf(!adminUrl)('actions on one occurrence of a recurrence (P34 L3), 
       const first = await entry(w, { description: 'Aluguel', amount: 1500, date: '2026-12-08' });
       await prisma.transaction.update({ where: { id: first.id }, data: { recurringTransactionId: rent.id } });
       const second = await entry(w, { description: 'Aluguel', amount: 1500, date: '2026-12-09' });
-      await expect(occurrence.linkExistingToOccurrence(rent.id, w.householdId, { transactionId: second.id })).rejects.toMatchObject({ statusCode: 409 });
+      await expect(occurrence.linkExistingToOccurrence(rent.id, w.householdId, { transactionId: second.id })).rejects.toMatchObject({ statusCode: 409, code: 'RECURRING_OCCURRENCE_HELD' });
     });
   });
 
@@ -235,7 +235,7 @@ describe.skipIf(!adminUrl)('actions on one occurrence of a recurrence (P34 L3), 
       const rent = await recurrence(w, { description: 'Aluguel', amount: 1500 });
       const typed = await entry(w, { description: 'Aluguel', amount: 1500, date: '2026-12-05', paid: true });
       await prisma.transaction.update({ where: { id: typed.id }, data: { recurringTransactionId: rent.id } });
-      await expect(occurrence.skipNextOccurrence(rent.id, w.householdId)).rejects.toMatchObject({ statusCode: 409 });
+      await expect(occurrence.skipNextOccurrence(rent.id, w.householdId)).rejects.toMatchObject({ statusCode: 409, code: 'RECURRING_OCCURRENCE_HELD' });
       const stored = await prisma.recurringTransaction.findUniqueOrThrow({ where: { id: rent.id } });
       expect(stored.nextRunAt.toISOString().slice(0, 10)).toBe('2026-12-08');
       expect(await prisma.recurringSkip.count({ where: { recurringTransactionId: rent.id } })).toBe(0);
@@ -258,7 +258,7 @@ describe.skipIf(!adminUrl)('actions on one occurrence of a recurrence (P34 L3), 
       const rec = await recurrence(w, { description: 'Servico Mensal', amount: 40, categoryName: 'ENTERTAINMENT' });
       await occurrence.skipNextOccurrence(rec.id, w.householdId);
       await occurrence.skipNextOccurrence(rec.id, w.householdId);
-      await expect(occurrence.undoSkippedOccurrence(rec.id, w.householdId, { dueDate: '2026-12-08' })).rejects.toMatchObject({ statusCode: 409 }); // the recurrence already moved past January
+      await expect(occurrence.undoSkippedOccurrence(rec.id, w.householdId, { dueDate: '2026-12-08' })).rejects.toMatchObject({ statusCode: 409, code: 'RECURRING_SKIP_NOT_LATEST' }); // the recurrence already moved past January
       await expect(occurrence.undoSkippedOccurrence(rec.id, w.householdId, { dueDate: '2026-11-08' })).rejects.toMatchObject({ statusCode: 404 });
 
       const w2 = await world();
@@ -266,7 +266,7 @@ describe.skipIf(!adminUrl)('actions on one occurrence of a recurrence (P34 L3), 
       await occurrence.skipNextOccurrence(rent.id, w2.householdId);
       const paid = await entry(w2, { description: 'Aluguel', amount: 1500, date: '2026-12-09', paid: true });
       await prisma.transaction.update({ where: { id: paid.id }, data: { recurringTransactionId: rent.id } });
-      await expect(occurrence.undoSkippedOccurrence(rent.id, w2.householdId, { dueDate: '2026-12-08' })).rejects.toMatchObject({ statusCode: 409 });
+      await expect(occurrence.undoSkippedOccurrence(rent.id, w2.householdId, { dueDate: '2026-12-08' })).rejects.toMatchObject({ statusCode: 409, code: 'RECURRING_OCCURRENCE_HELD' });
       expect(await prisma.recurringSkip.count({ where: { recurringTransactionId: rent.id } })).toBe(1);
     });
 
@@ -274,7 +274,7 @@ describe.skipIf(!adminUrl)('actions on one occurrence of a recurrence (P34 L3), 
       const w = await world();
       const rent = await recurrence(w, { description: 'Aluguel', amount: 1500 });
       const far = await entry(w, { description: 'Aluguel', amount: 1500, date: '2026-11-18', paid: true });
-      await expect(occurrence.linkExistingToOccurrence(rent.id, w.householdId, { transactionId: far.id })).rejects.toMatchObject({ statusCode: 400 });
+      await expect(occurrence.linkExistingToOccurrence(rent.id, w.householdId, { transactionId: far.id })).rejects.toMatchObject({ statusCode: 400, code: 'RECURRING_LINK_TOO_FAR' });
       expect((await prisma.transaction.findUniqueOrThrow({ where: { id: far.id } })).recurringTransactionId).toBeNull();
     });
 
@@ -326,7 +326,7 @@ describe.skipIf(!adminUrl)('actions on one occurrence of a recurrence (P34 L3), 
       const weekly2 = await recurrence(w2, { description: 'Feira', amount: 80, due: '2026-12-08', frequency: 'WEEKLY' });
       const exact = await entry(w2, { description: 'Feira', amount: 80, date: '2026-12-08', paid: true });
       await prisma.transaction.update({ where: { id: exact.id }, data: { recurringTransactionId: weekly2.id } });
-      await expect(occurrence.skipNextOccurrence(weekly2.id, w2.householdId)).rejects.toMatchObject({ statusCode: 409 });
+      await expect(occurrence.skipNextOccurrence(weekly2.id, w2.householdId)).rejects.toMatchObject({ statusCode: 409, code: 'RECURRING_OCCURRENCE_HELD' });
       expect((await occurrence.listOccurrenceCandidates(weekly2.id, w2.householdId)).candidates).toEqual([]);
     });
 

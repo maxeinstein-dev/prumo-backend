@@ -705,6 +705,91 @@
     "params": []
   },
   {
+    "code": "RECURRING_DAILY_RATE_MONTHLY_ONLY",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RECURRING_DAILY_RATE_REQUIRED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RECURRING_DISCOUNT_DAY_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RECURRING_DISCOUNT_FIXED_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RECURRING_DISCOUNT_INCOMPLETE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RECURRING_DISCOUNT_NEEDS_AMOUNT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RECURRING_DISCOUNT_NO_EFFECT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RECURRING_DISCOUNT_OVER_AMOUNT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RECURRING_DISCOUNT_PERCENT_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RECURRING_ENDED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RECURRING_INACTIVE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RECURRING_LINK_KIND_MISMATCH",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RECURRING_LINK_NOT_ALLOWED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RECURRING_LINK_PAYER_MISMATCH",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "RECURRING_LINK_TAKEN",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "RECURRING_LINK_TOO_FAR",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RECURRING_NEXT_TOO_FAR",
+    "status": 409,
+    "params": []
+  },
+  {
     "code": "RECURRING_NOT_FOUND",
     "status": 404,
     "params": []
@@ -733,6 +818,32 @@
     "code": "RECURRING_PAYER_WITH_DEFAULT_SPLIT",
     "status": 400,
     "params": []
+  },
+  {
+    "code": "RECURRING_SKIP_NOT_LATEST",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "RECURRING_SPLIT_AMOUNT_INVALID",
+    "status": 400,
+    "params": [
+      "position",
+      "personId"
+    ]
+  },
+  {
+    "code": "RECURRING_SPLIT_MIXED_KINDS",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "RECURRING_SPLIT_PERCENT_OR_AMOUNT",
+    "status": 400,
+    "params": [
+      "position",
+      "personId"
+    ]
   },
   {
     "code": "REGISTRATION_DISABLED",

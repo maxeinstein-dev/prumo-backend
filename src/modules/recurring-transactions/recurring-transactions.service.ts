@@ -1,6 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { NotFoundError, BadRequestError, ConflictError, AppError } from '../../shared/errors/index.js';
+import { NotFoundError, CodedError, AppError } from '../../shared/errors/index.js';
 import { getCategoryColor, AccountType, TransactionType } from '../../shared/enums/index.js';
 import { isCustomCategoryName, toCustomCategoryId } from '../../shared/utils/categoryHelpers.js';
 import { lockCustomCategory } from '../../shared/utils/categoryLock.js';
@@ -106,7 +106,7 @@ export async function createRecurringTransaction(
 ) {
   // householdId must be provided (resolved in routes via ensurePersonalHousehold)
   if (!input.householdId) {
-    throw new BadRequestError('householdId is required');
+    throw new CodedError('REQUEST_INCOMPLETE', 'householdId is required');
   }
   const householdId = input.householdId;
 
@@ -152,7 +152,7 @@ export async function createRecurringTransaction(
   if (isCustomCategoryName(categoryName)) {
     const customId = toCustomCategoryId(categoryName)!;
     const cat = await prisma.category.findFirst({ where: { id: customId, householdId } });
-    if (!cat) throw new BadRequestError('Custom category not found or does not belong to this household');
+    if (!cat) throw new CodedError('CATEGORY_UNAVAILABLE', 'Custom category not found or does not belong to this household');
   }
 
   // P19: the default split is checked before anything is written
@@ -403,7 +403,7 @@ export async function updateRecurringTransaction(
   if (input.categoryName && isCustomCategoryName(input.categoryName)) {
     const customId = toCustomCategoryId(input.categoryName)!;
     const cat = await prisma.category.findFirst({ where: { id: customId, householdId } });
-    if (!cat) throw new BadRequestError('Custom category not found or does not belong to this household');
+    if (!cat) throw new CodedError('CATEGORY_UNAVAILABLE', 'Custom category not found or does not belong to this household');
   }
 
   const mergedStrategy = input.forecastStrategy ?? normalizeStrategy(existing.forecastStrategy);
@@ -614,7 +614,7 @@ export async function executeRecurringTransaction(
   // date past the end (the same rule of payNextOccurrence and the skip/link routes, which refuse an ended recurrence)
   const endDay = recurring.endDate ? dayString(recurring.endDate) : null;
   if (endDay && (endDay < dayString(recurring.nextRunAt) || (!payNow && recurring.frequency === 'MONTHLY' && endDay < dayString(transactionDate)))) {
-    throw new BadRequestError('The recurring transaction has ended: there is no occurrence left');
+    throw new CodedError('RECURRING_ENDED', 'The recurring transaction has ended: there is no occurrence left');
   }
   // The occurrence being generated: the scheduled one (nextRunAt) when paying ahead, else the one dated like the transaction
   const occurrenceDate = payNow ? recurring.nextRunAt : transactionDate;
@@ -623,7 +623,7 @@ export async function executeRecurringTransaction(
   // caller confirms it (payNow, or `paid`), and the managed share "I owe" is written only once it is paid
   const payerId = recurring.paidByPersonId;
   if (payerId && payNow?.accountId) {
-    throw new BadRequestError('A recurrence paid by a person leaves no account: do not send an account to pay it ahead');
+    throw new CodedError('PAYER_NO_ACCOUNT', 'A recurrence paid by a person leaves no account: do not send an account to pay it ahead');
   }
   if (payerId) await assertPayerUsable(prisma, householdId, payerId);
 
@@ -676,9 +676,9 @@ export async function executeRecurringTransaction(
       try {
         await lockCustomCategory(tx, householdId, categoryName);
       } catch (error) {
-        // Only "category gone" (400) is retried after a re-read; any other failure (deadlock, connection...) propagates.
-        // (AppError subclasses reset their prototype, so instanceof BadRequestError is false: the status code is the test.)
-        if (!(error instanceof AppError && error.statusCode === 400) || attempt >= 2) throw error;
+        // Only "category gone" (CATEGORY_UNAVAILABLE) is retried after a re-read; any other failure (deadlock,
+        // connection...) propagates. (AppError subclasses reset their prototype, so the code is the test, P49.)
+        if (!(error instanceof AppError && error.code === 'CATEGORY_UNAVAILABLE') || attempt >= 2) throw error;
         continue;
       }
       const again = await tx.recurringTransaction.findFirst({ where: { id: recurringId, householdId }, select: { categoryName: true } });
@@ -694,13 +694,13 @@ export async function executeRecurringTransaction(
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`recurring:${recurring.id}`}))`;
       const current = await tx.recurringTransaction.findFirst({ where: { id: recurringId, householdId }, select: { nextRunAt: true } });
       if (!current || dayString(current.nextRunAt) !== dayString(recurring.nextRunAt)) {
-        throw new ConflictError('This occurrence was already generated or paid');
+        throw new CodedError('RECURRING_OCCURRENCE_MOVED', 'This occurrence was already generated or paid');
       }
       if (recurring.frequency === 'MONTHLY') {
         // Only the month of the occurrence being paid matters, not the month of the payment date: an occurrence of the
         // month is one dated in it OR one that refers to it (paid ahead, dated in another month)
         if (await monthHasOccurrence(tx, householdId, recurring.id, dayString(occurrenceDate), referenceMonthOf(occurrenceDate, recurring.competenceOffsetMonths))) {
-          throw new ConflictError('This month already has an occurrence of the recurrence');
+          throw new CodedError('RECURRING_OCCURRENCE_HELD', 'This month already has an occurrence of the recurrence');
         }
       }
     }
@@ -890,7 +890,7 @@ export async function executeRecurringTransaction(
     };
   });
 
-  if ('moved' in result) throw new ConflictError('This occurrence was already generated, paid or skipped');
+  if ('moved' in result) throw new CodedError('RECURRING_OCCURRENCE_MOVED', 'This occurrence was already generated, paid or skipped');
   return result;
 }
 
@@ -921,15 +921,15 @@ export async function payNextOccurrence(
 ) {
   const recurring = await prisma.recurringTransaction.findFirst({ where: { id: recurringId, householdId } });
   if (!recurring) throw new NotFoundError('Recurring transaction');
-  if (!recurring.isActive) throw new BadRequestError('The recurring transaction is inactive');
+  if (!recurring.isActive) throw new CodedError('RECURRING_INACTIVE', 'The recurring transaction is inactive');
   if (recurring.endDate && dayString(recurring.endDate) < dayString(recurring.nextRunAt)) {
-    throw new BadRequestError('The recurring transaction has ended: there is no occurrence left to pay');
+    throw new CodedError('RECURRING_ENDED', 'The recurring transaction has ended: there is no occurrence left to pay');
   }
   // Guard against a double tap: the occurrence must be at most 31 days after the payment date (the one the user means
   // is the nearest; the following one, a month later, is refused)
   const paymentDate = input.date ?? localDate(localTodayString());
   if (dayString(recurring.nextRunAt) > plusDays(paymentDate, FOLLOW_LOOKAHEAD_DAYS)) {
-    throw new ConflictError('The next occurrence is more than a month ahead of the payment date');
+    throw new CodedError('RECURRING_NEXT_TOO_FAR', 'The next occurrence is more than a month ahead of the payment date');
   }
   return executeRecurringTransaction(recurringId, householdId, { date: paymentDate }, { amount: input.amount, accountId: input.accountId });
 }

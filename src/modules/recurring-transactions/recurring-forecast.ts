@@ -1,6 +1,6 @@
 import type { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError } from '../../shared/errors/index.js';
+import { CodedError } from '../../shared/errors/index.js';
 import { CategoryType, getCategoriesByType } from '../../shared/enums/index.js';
 import { isCustomCategoryName, toCustomCategoryId } from '../../shared/utils/categoryHelpers.js';
 import { addMonths, monthOfDate } from '../../shared/utils/competence.js';
@@ -8,7 +8,7 @@ import { conservativeWindowOf, explainExpectedAmount, normalizeStrategy } from '
 import type { ConfirmedOccurrence, ExpectedAmountDetail, ExpectedAmountRecurrence, ForecastStrategy } from './expected-amount.js';
 import { dayString } from './recurring-dates.js';
 import { plusDays } from './recurring-follow.js';
-import { earlyDiscountOf, earlyDiscountQuote, validateEarlyDiscount } from './early-discount.js';
+import { earlyDiscountOf, earlyDiscountProblem, earlyDiscountQuote } from './early-discount.js';
 import type { EarlyDiscount, EarlyDiscountQuote } from './early-discount.js';
 
 /** The columns of a recurrence row that decide its forecast. */
@@ -155,9 +155,9 @@ export async function forecastBatch(
 export function assertEarlyDiscountConsistent(merged: { amount: number; day: number | null; type: EarlyDiscount['type'] | null; value: number | null }): void {
   const given = [merged.day, merged.type, merged.value].filter((v) => v !== null).length;
   if (given === 0) return;
-  if (given !== 3) throw new BadRequestError('The discount day, type and value must be set together (or all cleared)');
-  const problem = validateEarlyDiscount({ day: merged.day!, type: merged.type!, value: merged.value!, amount: merged.amount });
-  if (problem) throw new BadRequestError(problem);
+  if (given !== 3) throw new CodedError('RECURRING_DISCOUNT_INCOMPLETE', 'The discount day, type and value must be set together (or all cleared)');
+  const problem = earlyDiscountProblem({ day: merged.day!, type: merged.type!, value: merged.value!, amount: merged.amount });
+  if (problem) throw new CodedError(problem.code, problem.message);
 }
 
 /** The strategy rules that span fields: refuses a recurrence that could not compute its amount. */
@@ -168,9 +168,9 @@ export function assertForecastConsistent(merged: {
 }): void {
   if (merged.forecastStrategy !== 'PER_BUSINESS_DAY') return;
   if (merged.dailyRate === null || !(merged.dailyRate > 0)) {
-    throw new BadRequestError('dailyRate is required (greater than zero) for the PER_BUSINESS_DAY strategy');
+    throw new CodedError('RECURRING_DAILY_RATE_REQUIRED', 'dailyRate is required (greater than zero) for the PER_BUSINESS_DAY strategy');
   }
   if (merged.frequency !== 'MONTHLY') {
-    throw new BadRequestError('The PER_BUSINESS_DAY strategy needs a MONTHLY recurrence');
+    throw new CodedError('RECURRING_DAILY_RATE_MONTHLY_ONLY', 'The PER_BUSINESS_DAY strategy needs a MONTHLY recurrence');
   }
 }

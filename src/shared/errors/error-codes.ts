@@ -234,6 +234,33 @@ export const ERROR_CODES = {
   PURCHASE_SIM_INSTALLMENTS_OUT_OF_RANGE: { status: 400, params: ['max'] },
   PURCHASE_SIM_FIRST_MONTH_PAST: { status: 400 },
   PURCHASE_SIM_FIRST_MONTH_TOO_FAR: { status: 400, params: ['max'] },
+  // P49 ticket 11: recurrences (create and edit, the early-payment discount, the per-business-day strategy, the default
+  // split, generating and paying an occurrence, skip, undo a skip, link an entry that already exists). "Already
+  // generated, paid or skipped" and "the month already has its occurrence" reuse RECURRING_OCCURRENCE_MOVED/_HELD (P48 07);
+  // the default split reuses the SPLIT_* codes of ticket 07 where the reason is the same, a payer with an account
+  // PAYER_NO_ACCOUNT (03) and a custom category that is gone CATEGORY_UNAVAILABLE (04). REQUEST_INCOMPLETE is the one of
+  // ticket 09 (a field the app always sends is missing), declared in its block.
+  RECURRING_INACTIVE: { status: 400 },
+  RECURRING_ENDED: { status: 400 },
+  RECURRING_NEXT_TOO_FAR: { status: 409 },
+  RECURRING_SKIP_NOT_LATEST: { status: 409 },
+  RECURRING_LINK_TAKEN: { status: 409 },
+  RECURRING_LINK_KIND_MISMATCH: { status: 400 },
+  RECURRING_LINK_NOT_ALLOWED: { status: 400 },
+  RECURRING_LINK_PAYER_MISMATCH: { status: 409 },
+  RECURRING_LINK_TOO_FAR: { status: 400 },
+  RECURRING_DISCOUNT_INCOMPLETE: { status: 400 },
+  RECURRING_DISCOUNT_DAY_INVALID: { status: 400 },
+  RECURRING_DISCOUNT_NEEDS_AMOUNT: { status: 400 },
+  RECURRING_DISCOUNT_PERCENT_INVALID: { status: 400 },
+  RECURRING_DISCOUNT_FIXED_INVALID: { status: 400 },
+  RECURRING_DISCOUNT_OVER_AMOUNT: { status: 400 },
+  RECURRING_DISCOUNT_NO_EFFECT: { status: 400 },
+  RECURRING_DAILY_RATE_REQUIRED: { status: 400 },
+  RECURRING_DAILY_RATE_MONTHLY_ONLY: { status: 400 },
+  RECURRING_SPLIT_PERCENT_OR_AMOUNT: { status: 400, params: ['position', 'personId'] },
+  RECURRING_SPLIT_AMOUNT_INVALID: { status: 400, params: ['position', 'personId'] },
+  RECURRING_SPLIT_MIXED_KINDS: { status: 400 },
 
   // Open Finance (Pluggy failures)
   OPEN_FINANCE_NOT_CONFIGURED: { status: 503 },
