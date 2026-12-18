@@ -150,8 +150,12 @@ describe.skipIf(!adminUrl)('P44 L2: converter quem pagou uma despesa que já exi
   it('person -> me needs an account, an ordinary one: not a card, not one that does not exist', async () => {
     const w = await world();
     const t = await expense(w, { accountId: undefined, paidByPersonId: w.personId });
-    expect((await payer(t.id, { paidByPersonId: null })).statusCode).toBe(400);
-    expect((await payer(t.id, { paidByPersonId: null, accountId: w.cardId })).statusCode).toBe(400);
+    const noAccount = await payer(t.id, { paidByPersonId: null });
+    expect(noAccount.statusCode).toBe(400);
+    expect(noAccount.json().error.code).toBe('PAYER_ACCOUNT_REQUIRED');
+    const toCard = await payer(t.id, { paidByPersonId: null, accountId: w.cardId });
+    expect(toCard.statusCode).toBe(400);
+    expect(toCard.json().error.code).toBe('PAYER_BACK_TO_CARD');
     expect((await payer(t.id, { paidByPersonId: null, accountId: randomUUID() })).statusCode).toBeGreaterThanOrEqual(400);
     expect(await rowOf(t.id)).toMatchObject({ accountId: null, paidByPersonId: w.personId });
     expect(await sharesOf(t.id)).toHaveLength(1);
@@ -161,7 +165,9 @@ describe.skipIf(!adminUrl)('P44 L2: converter quem pagou uma despesa que já exi
   it('me -> person refuses an account sent along (the conversion decides the account)', async () => {
     const w = await world();
     const t = await expense(w);
-    expect((await payer(t.id, { paidByPersonId: w.personId, accountId: w.accountId })).statusCode).toBe(400);
+    const res = await payer(t.id, { paidByPersonId: w.personId, accountId: w.accountId });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('PAYER_NO_ACCOUNT');
     expect(await balanceOf(w.accountId)).toBe(960);
   });
 
@@ -276,24 +282,25 @@ describe.skipIf(!adminUrl)('P44 L2: converter quem pagou uma despesa que já exi
         data: { householdId: w.householdId, userId: USER_ID, package: 'com.banco.teste', text: 'Pix de teste', postedAt: new Date('2026-12-05T12:00:00Z'), dedupKey: randomUUID().slice(0, 30), transactionId: id },
       });
 
-    const cases: Array<[string, number, (w: World, id: string) => Promise<void>]> = [
-      ['a row from the bank (OFX sourceRef)', 409, async (_w, id) => void (await prisma.transaction.update({ where: { id }, data: { sourceRef: 'ofx:teste:abc' } }))],
-      ['a row from the bank (Pluggy sourceRef)', 409, async (_w, id) => void (await prisma.transaction.update({ where: { id }, data: { sourceRef: 'pluggy:teste:abc' } }))],
-      ['a row with an external ref', 409, async (w, id) => void (await prisma.transactionExternalRef.create({ data: { householdId: w.householdId, transactionId: id, ref: 'ofx-card:teste' } }))],
-      ['a row with a confirmed capture payment', 409, async (w, id) => {
+    const cases: Array<[string, number, string, (w: World, id: string) => Promise<void>]> = [
+      ['a row from the bank (OFX sourceRef)', 409, 'PAYER_FROM_BANK', async (_w, id) => void (await prisma.transaction.update({ where: { id }, data: { sourceRef: 'ofx:teste:abc' } }))],
+      ['a row from the bank (Pluggy sourceRef)', 409, 'PAYER_FROM_BANK', async (_w, id) => void (await prisma.transaction.update({ where: { id }, data: { sourceRef: 'pluggy:teste:abc' } }))],
+      ['a row from a notification (notif: sourceRef)', 409, 'PAYER_FROM_BANK', async (_w, id) => void (await prisma.transaction.update({ where: { id }, data: { sourceRef: 'notif:teste:abc' } }))],
+      ['a row with an external ref', 409, 'PAYER_FROM_BANK', async (w, id) => void (await prisma.transactionExternalRef.create({ data: { householdId: w.householdId, transactionId: id, ref: 'ofx-card:teste' } }))],
+      ['a row with a confirmed capture payment', 409, 'PAYER_FROM_BANK', async (w, id) => {
         const cap = await capture(w, id);
         await prisma.capturePayment.create({ data: { householdId: w.householdId, captureId: cap.id, transactionId: id } });
       }],
-      ['a row a capture created', 409, async (w, id) => void (await capture(w, id))],
-      ['a row linked to a settlement', 409, async (w, id) => settle(w, id)],
-      ['a row with a split among people', 409, async (w, id) => {
+      ['a row a capture created', 409, 'PAYER_FROM_BANK', async (w, id) => void (await capture(w, id))],
+      ['a row linked to a settlement', 409, 'PAYER_LINKED_TO_SETTLEMENT', async (w, id) => settle(w, id)],
+      ['a row with a split among people', 409, 'PAYER_HAS_SPLIT', async (w, id) => {
         await prisma.transactionShare.create({ data: { householdId: w.householdId, transactionId: id, personId: w.person2Id, direction: 'THEY_OWE_ME', amount: 10, source: 'manual', strategy: 'exact' } });
       }],
-      ['a row split among members', 409, async (_w, id) => void (await prisma.transaction.update({ where: { id }, data: { isSplit: true } }))],
-      ['an installment', 400, async (_w, id) => void (await prisma.transaction.update({ where: { id }, data: { installmentId: 'serie-teste', installmentNumber: 1, totalInstallments: 3 } }))],
-      ['the payment of an invoice', 400, async (w, id) => void (await prisma.transaction.update({ where: { id }, data: { invoicePaymentAccountId: w.cardId, invoicePaymentMonth: '2026-12' } }))],
+      ['a row split among members', 409, 'PAYER_HAS_SPLIT', async (_w, id) => void (await prisma.transaction.update({ where: { id }, data: { isSplit: true } }))],
+      ['an installment', 400, 'PAYER_INSTALLMENT', async (_w, id) => void (await prisma.transaction.update({ where: { id }, data: { installmentId: 'serie-teste', installmentNumber: 1, totalInstallments: 3 } }))],
+      ['the payment of an invoice', 400, 'PAYER_INVOICE_PAYMENT', async (w, id) => void (await prisma.transaction.update({ where: { id }, data: { invoicePaymentAccountId: w.cardId, invoicePaymentMonth: '2026-12' } }))],
     ];
-    for (const [label, status, prepare] of cases) {
+    for (const [label, status, code, prepare] of cases) {
       it(`me -> person refuses ${label}`, async () => {
         const w = await world();
         const t = await expense(w);
@@ -303,6 +310,7 @@ describe.skipIf(!adminUrl)('P44 L2: converter quem pagou uma despesa que já exi
 
         const res = await payer(t.id, { paidByPersonId: w.personId });
         expect(res.statusCode, res.body).toBe(status);
+        expect(res.json().error.code).toBe(code);
         expect(await balanceOf(w.accountId)).toBe(960);
         expect(await rowOf(t.id)).toMatchObject({ accountId: before.accountId, paid: before.paid, paidByPersonId: null });
         expect(await sharesOf(t.id)).toHaveLength(sharesBefore);
@@ -316,7 +324,9 @@ describe.skipIf(!adminUrl)('P44 L2: converter quem pagou uma despesa que já exi
       const other = await world();
       const onCard = await expense(w, { accountId: w.cardId });
       const t = await expense(w);
-      expect((await payer(onCard.id, { paidByPersonId: w.personId })).statusCode).toBe(400);
+      const cardRes = await payer(onCard.id, { paidByPersonId: w.personId });
+      expect(cardRes.statusCode).toBe(400);
+      expect(cardRes.json().error.code).toBe('PAYER_CARD_PURCHASE');
 
       const income = await app.inject({
         method: 'POST',
@@ -325,10 +335,15 @@ describe.skipIf(!adminUrl)('P44 L2: converter quem pagou uma despesa que já exi
         payload: { householdId: w.householdId, type: 'INCOME', categoryName: 'SALARY', amount: 50, date: '2026-12-05', accountId: w.accountId },
       });
       expect(income.statusCode, income.body).toBe(201);
-      expect((await payer(income.json().data.id, { paidByPersonId: w.personId })).statusCode).toBe(400);
+      const incomeRes = await payer(income.json().data.id, { paidByPersonId: w.personId });
+      expect(incomeRes.statusCode).toBe(400);
+      expect(incomeRes.json().error.code).toBe('PAYER_ONLY_EXPENSE');
 
       const inactive = await prisma.person.create({ data: { householdId: w.householdId, name: 'Pessoa Inativa', isActive: false } });
-      expect((await payer(t.id, { paidByPersonId: inactive.id })).statusCode).toBe(400);
+      const inactiveRes = await payer(t.id, { paidByPersonId: inactive.id });
+      expect(inactiveRes.statusCode).toBe(400);
+      // the app shows the name from params, never the English sentence
+      expect(inactiveRes.json().error).toMatchObject({ code: 'PAYER_PERSON_INACTIVE', params: { name: 'Pessoa Inativa' } });
       const self = await prisma.person.create({ data: { householdId: w.householdId, name: 'Eu Teste', userId: USER_ID } });
       const selfRes = await payer(t.id, { paidByPersonId: self.id });
       expect(selfRes.statusCode, selfRes.body).toBe(400);

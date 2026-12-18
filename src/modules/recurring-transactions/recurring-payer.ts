@@ -7,7 +7,7 @@
  * person who pays does not take a part of it), a reference account that is not a card, and a payer that is an active person
  * of the household and not "you" (only when the payer is new: an edit of another field keeps a person deactivated since).
  */
-import { BadRequestError } from '../../shared/errors/index.js';
+import { CodedError } from '../../shared/errors/index.js';
 import { AccountType } from '../../shared/enums/index.js';
 import { assertPayerUsable } from '../transactions/payer-expense.js';
 import type { Db } from '../people/people.common.js';
@@ -23,13 +23,13 @@ export interface RecurringPayerFacts {
   userId?: string;
 }
 
-/** @throws BadRequestError / NotFoundError / PersonIsSelfError */
+/** @throws CodedError / NotFoundError / PersonIsSelfError */
 export async function assertRecurringPayerUsable(db: Db, householdId: string, facts: RecurringPayerFacts): Promise<void> {
   if (!facts.paidByPersonId) return;
-  if (facts.isIncome) throw new BadRequestError('Only an expense can have a person who pays it');
-  if (facts.hasDefaultShares) throw new BadRequestError('A recurrence paid by a person cannot also have a default split: remove one of them');
+  if (facts.isIncome) throw new CodedError('RECURRING_PAYER_ONLY_EXPENSE', 'Only an expense can have a person who pays it');
+  if (facts.hasDefaultShares) throw new CodedError('RECURRING_PAYER_WITH_DEFAULT_SPLIT', 'A recurrence paid by a person cannot also have a default split: remove one of them');
   if (facts.accountType === AccountType.CREDIT) {
-    throw new BadRequestError('A recurrence paid by a person cannot use a credit card as its reference account: choose a bank account');
+    throw new CodedError('RECURRING_PAYER_ON_CARD', 'A recurrence paid by a person cannot use a credit card as its reference account: choose a bank account');
   }
   if (facts.payerChanged) await assertPayerUsable(db, householdId, facts.paidByPersonId, facts.userId);
 }

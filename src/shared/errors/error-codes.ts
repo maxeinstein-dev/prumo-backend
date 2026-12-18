@@ -67,6 +67,27 @@ export const ERROR_CODES = {
   RECURRING_OCCURRENCE_MOVED: { status: 409 },
   RECURRING_OCCURRENCE_HELD: { status: 409 },
 
+  // Who paid an expense (P44): choosing the person, going back to "I paid", the baixa, the payer of a recurrence (P49 03)
+  PAYER_FROM_BANK: { status: 409 },
+  PAYER_LINKED_TO_SETTLEMENT: { status: 409 },
+  PAYER_HAS_SPLIT: { status: 409 },
+  PAYER_SPLIT_NOT_ALLOWED: { status: 400 },
+  PAYER_ONLY_EXPENSE: { status: 400 },
+  PAYER_NO_ACCOUNT: { status: 400 },
+  PAYER_INSTALLMENT: { status: 400 },
+  PAYER_REFUND: { status: 400 },
+  PAYER_INVOICE_PAYMENT: { status: 400 },
+  PAYER_CARD_PURCHASE: { status: 400 },
+  PAYER_BACK_TO_CARD: { status: 400 },
+  PAYER_ACCOUNT_REQUIRED: { status: 400 },
+  PAYER_ALREADY_SELF: { status: 400 },
+  PAYER_PERSON_INACTIVE: { status: 400, params: ['name'] },
+  PAYER_SETTLE_ON_CARD: { status: 400 },
+  PAYER_NOTHING_TO_SETTLE: { status: 400 },
+  RECURRING_PAYER_ONLY_EXPENSE: { status: 400 },
+  RECURRING_PAYER_WITH_DEFAULT_SPLIT: { status: 400 },
+  RECURRING_PAYER_ON_CARD: { status: 400 },
+
   // Open Finance (Pluggy failures)
   OPEN_FINANCE_NOT_CONFIGURED: { status: 503 },
   OPEN_FINANCE_AUTH_FAILED: { status: 502 },
