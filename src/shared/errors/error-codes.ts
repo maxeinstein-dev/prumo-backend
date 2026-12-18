@@ -63,6 +63,10 @@ export const ERROR_CODES = {
   // Payroll (SimilarSalaryRecurrenceError; its three `details` fields move to params in ticket 16)
   SIMILAR_SALARY_RECURRENCE: { status: 409 },
 
+  // Recurrences: the occurrence a launch from the cash flow names (P48 07, POST /transactions with occurrenceOf)
+  RECURRING_OCCURRENCE_MOVED: { status: 409 },
+  RECURRING_OCCURRENCE_HELD: { status: 409 },
+
   // Open Finance (Pluggy failures)
   OPEN_FINANCE_NOT_CONFIGURED: { status: 503 },
   OPEN_FINANCE_AUTH_FAILED: { status: 502 },

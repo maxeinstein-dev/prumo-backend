@@ -149,6 +149,15 @@ describe('cash flow with a linked employment', () => {
     expect(salary[0]!.amount).not.toBe(3000);
   });
 
+  it('P48 07: "Lançar a partir deste" on the next salary occurrence opens with the calculated net, not the recurrence amount', async () => {
+    setup({ employments: [employment()] });
+    const [next, following] = flat(await run()).filter((e) => e.source === 'recurrence');
+    expect(next!.launch).toMatchObject({ kind: 'recurrence', recurringId: REC, dueDate: '2026-12-05', type: 'INCOME', categoryName: 'SALARY', accountId: CHK, description: 'Salary' });
+    expect(next!.launch!.amount).toBe(next!.amount);
+    expect(next!.launch!.amount).not.toBe(3000);
+    expect(following).not.toHaveProperty('launch');
+  });
+
   it('adds the second 13th installment (the first, in June, is past) as its own event, with the id of the employment', async () => {
     setup({ employments: [employment()] });
     const events = flat(await run()).filter((e) => e.source === 'payroll');

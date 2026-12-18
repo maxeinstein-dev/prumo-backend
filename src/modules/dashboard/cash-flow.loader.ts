@@ -16,7 +16,7 @@ import { loadPayrollLinks, type PayrollLink } from '../payroll/payroll.links.js'
 import { allocatedCentsByAccount, plannedContributions } from '../savings-goals/savings-goals.planning.js';
 import { planGoalOf, type GoalRow } from '../savings-goals/savings-goals.contributions.js';
 import { goalIdsWithOpenPositions } from '../investments/investments.goals.js';
-import { addDays, buildCashFlow, type CashFlowEventInput, type CashFlowProjection, type UnassignedInvoiceInput } from './cash-flow.js';
+import { addDays, buildCashFlow, type CashFlowEventInput, type CashFlowLaunch, type CashFlowProjection, type UnassignedInvoiceInput } from './cash-flow.js';
 import type { AppLocale } from '../../shared/i18n/locale.js';
 
 /** Account types the projection is about: where the household's money sits. Cards and investments are left out. */
@@ -436,7 +436,23 @@ export async function recurrenceEvents(
       const benefitCalc = benefit && benefitOwner ? benefitPaidInMonth(benefitOwner.data, benefit, item.date.slice(0, 7)) : null;
       // What the screens show beside the discounted amount; a salary or benefit calculated value has no discount
       const quote = calc || benefitCalc ? null : earlyDiscountQuoteOf(r, fullAmountOn(r, item.date), item.date, today);
-      const earlyDiscount = quote ? { ...quote, recurringId: r.id, occurrenceDate: item.date, canPayNow: item.date === dayString(r.nextRunAt) } : null;
+      const isNext = item.date === dayString(r.nextRunAt);
+      const earlyDiscount = quote ? { ...quote, recurringId: r.id, occurrenceDate: item.date, canPayNow: isNext } : null;
+      // P48 07: "Lançar a partir deste" opens the form with the full forecast of the next occurrence (the calculated value
+      // of a salary or benefit fed by an employment, as the event shows it), never the discounted one
+      const launchCents = calc ? calc.netCents : benefitCalc ? benefitCalc.amountCents : toCents(fullAmountOn(r, item.date));
+      const launch: CashFlowLaunch | null = isNext
+        ? {
+            kind: 'recurrence',
+            recurringId: r.id,
+            dueDate: item.date,
+            type: batch.isIncome(r) ? 'INCOME' : 'EXPENSE',
+            categoryName: r.categoryName,
+            accountId: r.accountId,
+            description: r.description ?? item.description,
+            amount: Math.abs(launchCents) / 100,
+          }
+        : null;
       events.push({
         date: item.date,
         description: item.description,
@@ -450,6 +466,7 @@ export async function recurrenceEvents(
         ...(calc && { payrollKind: 'salary' as const }),
         ...(benefitCalc && { payrollKind: 'benefit' as const }),
         ...(earlyDiscount && { earlyDiscount }),
+        ...(launch && { launch }),
       });
     });
   }

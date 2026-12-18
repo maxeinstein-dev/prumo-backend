@@ -135,6 +135,24 @@ describe('GET /dashboard/cash-flow', () => {
     expect(plain.data.days[0].events[0]).not.toHaveProperty('earlyDiscount');
   });
 
+  it('P48 07: keeps the launch data of the next recurrence occurrence, and the other events have none', async () => {
+    const launch = { kind: 'recurrence', recurringId: 'rec-1', dueDate: '2026-11-20', type: 'EXPENSE', categoryName: 'UTILITIES', accountId: ACC, description: 'Bill', amount: 180 };
+    m.load.mockResolvedValue({
+      currency: 'BRL',
+      ...buildCashFlow({
+        startingBalanceCents: 100000,
+        today: '2026-11-10',
+        days: 30,
+        events: [{ date: '2026-11-20', description: 'Bill', amountCents: -18000, source: 'recurrence', certainty: 'expected', sourceId: 'rec-1', accountId: ACC, launch } as never],
+      }),
+    } as never);
+    const body = (await get(`?householdId=${HH}`)).json();
+    expect(body.data.days[0].events[0]).toMatchObject({ amount: -180, launch });
+    m.load.mockResolvedValue(sample() as never);
+    const plain = (await get(`?householdId=${HH}`)).json();
+    expect(plain.data.days.flatMap((d: { events: unknown[] }) => d.events).some((e: object) => 'launch' in e)).toBe(false);
+  });
+
   it('passes the account and the days through', async () => {
     await get(`?householdId=${HH}&accountId=${ACC}&days=30`);
     expect(m.load).toHaveBeenCalledWith({ householdId: HH, accountId: ACC, days: 30, locale: 'pt-BR' });

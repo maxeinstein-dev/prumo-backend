@@ -190,6 +190,16 @@
     "params": []
   },
   {
+    "code": "RECURRING_OCCURRENCE_HELD",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "RECURRING_OCCURRENCE_MOVED",
+    "status": 409,
+    "params": []
+  },
+  {
     "code": "REGISTRATION_DISABLED",
     "status": 403,
     "params": []

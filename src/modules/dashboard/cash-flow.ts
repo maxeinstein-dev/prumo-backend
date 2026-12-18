@@ -17,6 +17,23 @@ export interface CashFlowEarlyDiscount extends EarlyDiscountQuote {
 }
 
 /**
+ * P48 07: what "Lançar a partir deste" opens the entry form with, on the NEXT occurrence of a recurrence only (the one of
+ * its nextRunAt, the same as `canPayNow`). Saving sends `occurrenceOf: { recurringId, dueDate }` to POST /transactions.
+ * `amount` is the full forecast, unsigned (for a salary fed by an employment, the calculated value of the month).
+ */
+export interface CashFlowLaunch {
+  kind: 'recurrence';
+  recurringId: string;
+  /** 'YYYY-MM-DD' of the occurrence. */
+  dueDate: string;
+  type: 'INCOME' | 'EXPENSE';
+  categoryName: string;
+  accountId: string;
+  description: string;
+  amount: number;
+}
+
+/**
  * 'payroll': 13th, vacation and FGTS birthday withdrawal forecast by an employment (never a recorded entry).
  * 'reserve': the planned contribution of a savings goal not yet made this month (sourceId = the goal). It leaves the FREE
  * balance (see `allocated`); it never leaves the account.
@@ -41,6 +58,8 @@ export interface CashFlowEventInput {
   invoiceMonth?: string | null;
   /** Recurrences with an early-payment discount that can still be had: the amount above is the discounted one. */
   earlyDiscount?: CashFlowEarlyDiscount;
+  /** P48 07: only on the next occurrence of a recurrence. */
+  launch?: CashFlowLaunch;
   /** P45 L3: what an income is, for the month-by-month forecast. The projection below ignores it. */
   payrollKind?: 'salary' | 'benefit' | 'thirteenth' | 'vacation' | 'fgts';
   /** P45 L3: a benefit that is not available cash; only the month-by-month forecast lists it, never the projection. */
@@ -89,6 +108,8 @@ export interface CashFlowEvent {
    * is then the discounted one, `fullAmount` what it costs after `limitDate`. Absent otherwise.
    */
   earlyDiscount?: CashFlowEarlyDiscount;
+  /** P48 07: only on the next occurrence of a recurrence ("Lançar a partir deste"). Absent otherwise. */
+  launch?: CashFlowLaunch;
 }
 
 export interface CashFlowDay {
@@ -190,6 +211,7 @@ export function buildCashFlow(input: CashFlowInput): CashFlowProjection {
       accountId: e.accountId,
       invoiceMonth: e.invoiceMonth ?? null,
       ...(e.earlyDiscount && { earlyDiscount: e.earlyDiscount }),
+      ...(e.launch && { launch: e.launch }),
     });
   }
   // Same order everywhere: day, kind of source, description, id (a stable list for the screen and for the tests)

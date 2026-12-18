@@ -1,4 +1,5 @@
 import { linkEntryToRecurrence, type LinkedRecurring } from '../recurring-transactions/recurring-link-entry.js';
+import { linkLaunchedInTx, lockOccurrenceLaunchInTx, prepareOccurrenceLaunch } from '../recurring-transactions/recurring-occurrence.js';
 import { randomUUID } from 'node:crypto';
 import { lockAccountsInOrder } from '../../shared/db/lock-accounts.js';
 import { Prisma } from '../../generated/prisma/client.js';
@@ -203,6 +204,8 @@ export async function createTransaction(
   input: CreateTransactionInput,
   userId?: string,
   hooks?: {
+    /** Caller's checks or locks that must run first inside the transaction, before any row is written. */
+    beforeWrite?: (tx: Prisma.TransactionClient) => Promise<void>;
     inTransaction?: (tx: Prisma.TransactionClient, created: { id: string }) => Promise<void>;
     /** Prisma interactive transaction options (default 5 s / 2 s): for callers whose hook writes many rows. */
     transactionOptions?: { maxWait?: number; timeout?: number };
@@ -262,6 +265,7 @@ export async function createTransaction(
   }
 
   const result = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+    if (hooks?.beforeWrite) await hooks.beforeWrite(tx);
     // A custom category must still exist when the row is written (a merge/delete holds it FOR UPDATE), also with an explicit type.
     await lockCustomCategory(tx, householdId, categoryName);
     if (payerId) await assertPayerUsable(tx, householdId, payerId, userId);
@@ -2401,6 +2405,8 @@ export async function createTransfer(
  * PATCH /transactions/:id with `recurringTransactionId: null`. A failure to link never fails the creation.
  */
 export async function createTransactionLinkingRecurrence(input: CreateTransactionInput, userId?: string) {
+  // Without householdId the normal path below refuses it (createTransaction: householdId is required)
+  if (input.occurrenceOf && input.householdId) return createTransactionAsOccurrence(input, input.householdId, input.occurrenceOf, userId);
   const created = await createTransaction(input, userId);
   let linkedRecurring: LinkedRecurring | null = null;
   if (!input.recurringTransactionId && input.householdId) {
@@ -2411,4 +2417,28 @@ export async function createTransactionLinkingRecurrence(input: CreateTransactio
     }
   }
   return { ...created, ...(linkedRecurring && { recurringTransactionId: linkedRecurring.id }), linkedRecurring };
+}
+
+/**
+ * P48 07: "Lançar a partir deste" on the next occurrence of a recurrence in the cash flow. The entry is created and made
+ * that occurrence in ONE database transaction (recurring-occurrence.ts: prepare, lock, link): linked, planned amount = the
+ * full forecast, recurrence moved on (the forecast leaves the cash flow, the job creates nothing for it). The similarity
+ * link does not run. A refusal (409 the occurrence moved or the month is held, 400 inactive/ended or not the same kind,
+ * 404 unknown) creates nothing. The response has the same `linkedRecurring` as the similarity link, for the notice with
+ * "Desfazer" (POST /recurring-transactions/:id/unlink-transaction).
+ */
+async function createTransactionAsOccurrence(input: CreateTransactionInput, householdId: string, occurrenceOf: { recurringId: string; dueDate: string }, userId?: string) {
+  const launch = await prepareOccurrenceLaunch(householdId, occurrenceOf);
+  const created = await createTransaction(input, userId, {
+    beforeWrite: (tx) => lockOccurrenceLaunchInTx(tx, householdId, launch),
+    inTransaction: async (tx, row) => {
+      await linkLaunchedInTx(tx, householdId, launch, row.id);
+    },
+  });
+  const linkedRecurring: LinkedRecurring = {
+    id: launch.recurring.id,
+    description: launch.recurring.description,
+    differentAccount: (created.accountId ?? null) !== launch.recurring.accountId,
+  };
+  return { ...created, recurringTransactionId: launch.recurring.id, plannedAmount: launch.full, linkedRecurring };
 }
