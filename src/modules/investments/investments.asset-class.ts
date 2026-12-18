@@ -1,4 +1,4 @@
-import { BadRequestError } from '../../shared/errors/index.js';
+import { CodedError } from '../../shared/errors/index.js';
 import type { PositionKind } from './investments.calc.js';
 
 /**
@@ -35,9 +35,9 @@ export function effectiveAssetClass(kind: PositionKind, stored: AssetClass | nul
 
 export function assertAssetClassFitsKind(kind: PositionKind, assetClass: AssetClass | null | undefined): void {
   if (!assetClass) return;
-  if (kind === 'CRYPTO' && assetClass !== 'CRYPTO') throw new BadRequestError(`The asset class ${assetClass} does not fit a CRYPTO position`);
+  if (kind === 'CRYPTO' && assetClass !== 'CRYPTO') throw new CodedError('POSITION_CLASS_MISMATCH', `The asset class ${assetClass} does not fit a CRYPTO position`, { assetClass, kind });
   const needed = KIND_OF[assetClass];
   if (needed !== null && needed !== kind) {
-    throw new BadRequestError(`The asset class ${assetClass} does not fit a ${kind} position`);
+    throw new CodedError('POSITION_CLASS_MISMATCH', `The asset class ${assetClass} does not fit a ${kind} position`, { assetClass, kind });
   }
 }

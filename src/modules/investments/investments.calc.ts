@@ -1,4 +1,4 @@
-import { BadRequestError } from '../../shared/errors/index.js';
+import { CodedError } from '../../shared/errors/index.js';
 
 /**
  * Pure rules of an investment position. Money is integer cents; quantity is integer units of 1e-8 (8 decimals) inside the
@@ -96,8 +96,10 @@ export function computePosition(kind: PositionKind, movements: CalcMovement[]): 
     const q = toQtyUnits(m.quantity ?? 0);
     if (m.type === 'SELL') {
       if (q > qtyUnits) {
-        throw new BadRequestError(
+        throw new CodedError(
+          'POSITION_SELL_TOO_MUCH',
           `Cannot sell more than the position holds on ${m.date} (holds ${fromQtyUnits(qtyUnits)}, selling ${fromQtyUnits(q)})`,
+          { holds: fromQtyUnits(qtyUnits), selling: fromQtyUnits(q), date: m.date },
         );
       }
       const left = qtyUnits - q;
@@ -106,7 +108,11 @@ export function computePosition(kind: PositionKind, movements: CalcMovement[]): 
     } else {
       qtyUnits += q;
       if (qtyUnits > MAX_POSITION_QUANTITY * QTY) {
-        throw new BadRequestError(`A position cannot hold more than ${MAX_POSITION_QUANTITY.toLocaleString('en-US')} units (on ${m.date})`);
+        throw new CodedError(
+          'POSITION_QUANTITY_TOO_LARGE',
+          `A position cannot hold more than ${MAX_POSITION_QUANTITY.toLocaleString('en-US')} units (on ${m.date})`,
+          { max: MAX_POSITION_QUANTITY },
+        );
       }
       cost += m.amountCents;
     }
@@ -151,7 +157,7 @@ export function deriveAmounts(input: { quantity: number; unitPrice?: number; amo
     const unitPrice = input.unitPrice ?? Number(divRound(BigInt(input.amountCents) * QTY_PRICE_PER_CENT, qUnits)) / MICRO;
     return { amountCents: input.amountCents, unitPrice };
   }
-  if (input.unitPrice === undefined) throw new BadRequestError('Inform the amount or the unit price');
+  if (input.unitPrice === undefined) throw new CodedError('MOVEMENT_PRICE_REQUIRED', 'Inform the amount or the unit price');
   const priceMicro = BigInt(Math.round(input.unitPrice * MICRO));
   return { amountCents: Number(divRound(qUnits * priceMicro, QTY_PRICE_PER_CENT)), unitPrice: input.unitPrice };
 }

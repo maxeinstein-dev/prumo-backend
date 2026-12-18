@@ -317,10 +317,10 @@ export function createIncomeMovement(householdId: string): CreateIncome {
       });
       return 'created';
     } catch (e) {
-      // AppError resets the prototype, so subclasses are told apart by status, as elsewhere in the code.
-      const status = (e as { statusCode?: number })?.statusCode;
+      // AppError resets the prototype, so subclasses are told apart by status and code (P49 ticket 14), never by the sentence.
+      const { statusCode: status, code } = (e ?? {}) as { statusCode?: number; code?: string };
       if (status === 409) return 'exists';
-      if (status === 400 && /closed/i.test((e as Error).message)) return 'closed';
+      if (code === 'POSITION_CLOSED') return 'closed';
       throw e;
     }
   };

@@ -298,6 +298,32 @@ export const ERROR_CODES = {
   GOAL_NOTHING_PLANNED: { status: 400 },
   GOAL_CONTRIBUTION_EXCEEDS_TARGET: { status: 400, params: ['max'] },
 
+  // P49 ticket 14: investment positions and movements (create and edit a position, its asset class, buy, sell, income,
+  // the manual quote, close a position, delete a movement). "The position is closed" is one code for the movement, the
+  // capture's movement and the quote; "amount or unit price" one for the service and the calculation.
+  POSITION_ACCOUNT_NOT_INVESTMENT: { status: 400 },
+  POSITION_ACCOUNT_INACTIVE: { status: 400 },
+  POSITION_FIXED_INCOME_NO_TICKER: { status: 400 },
+  POSITION_FIXED_INCOME_FIELDS: { status: 400 },
+  POSITION_TICKER_REQUIRED: { status: 400 },
+  POSITION_COIN_CODE_INVALID: { status: 400 },
+  POSITION_ONLY_FIXED_INCOME_FIELDS: { status: 400 },
+  POSITION_EXISTS: { status: 409 },
+  POSITION_CLASS_MISMATCH: { status: 400, params: ['assetClass', 'kind'] },
+  POSITION_NOT_EMPTY: { status: 400 },
+  POSITION_CLOSED: { status: 400 },
+  POSITION_SELL_TOO_MUCH: { status: 400, params: ['holds', 'selling', 'date'] },
+  POSITION_QUANTITY_TOO_LARGE: { status: 400, params: ['max'] },
+  MOVEMENT_CRYPTO_NO_INCOME: { status: 400 },
+  MOVEMENT_ONLY_AMOUNT: { status: 400 },
+  MOVEMENT_AMOUNT_REQUIRED: { status: 400 },
+  MOVEMENT_QUANTITY_REQUIRED: { status: 400 },
+  MOVEMENT_PRICE_REQUIRED: { status: 400 },
+  MOVEMENT_AMOUNT_ROUNDS_TO_ZERO: { status: 400 },
+  MOVEMENT_EXISTS: { status: 409 },
+  MOVEMENT_DELETE_BREAKS_SALE: { status: 400 },
+  QUOTE_ONLY_STOCK_EXCHANGE: { status: 400 },
+
   // Open Finance (Pluggy failures)
   OPEN_FINANCE_NOT_CONFIGURED: { status: 503 },
   OPEN_FINANCE_AUTH_FAILED: { status: 502 },
