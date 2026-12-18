@@ -11,7 +11,7 @@
  */
 import { Prisma } from '../../generated/prisma/client.js';
 import type { AppLocale } from '../../shared/i18n/locale.js';
-import { AppError, BadRequestError, ConflictError } from '../../shared/errors/app-error.js';
+import { CodedError } from '../../shared/errors/app-error.js';
 import { fromCents } from '../people/money.js';
 import { dayString, localDate, startDayFor } from '../recurring-transactions/recurring-dates.js';
 import { isIncomeCategory } from '../recurring-transactions/recurring-forecast.js';
@@ -56,11 +56,14 @@ const description = (employer: string, locale: AppLocale): string => `${locale =
 
 const plain = (text: string): string => text.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 
-/** 409 that carries the recurrence that looks like the salary, so the screen can offer to link to it. */
-export class SimilarSalaryRecurrenceError extends AppError {
+/**
+ * 409 that carries the recurrence that looks like the salary, so the screen can offer to link to it: in `params` (P49
+ * ticket 16, the amount in reais) and in `details` as before, for an app that still reads `details.id[0]`.
+ */
+export class SimilarSalaryRecurrenceError extends CodedError {
   public readonly details: Record<string, string[]>;
   constructor(candidate: { id: string; description: string | null; amount: number }) {
-    super('A similar salary recurrence already exists', 409, 'SIMILAR_SALARY_RECURRENCE');
+    super('SIMILAR_SALARY_RECURRENCE', 'A similar salary recurrence already exists', { id: candidate.id, description: candidate.description ?? '', amount: candidate.amount });
     this.details = { id: [candidate.id], description: [candidate.description ?? ''], amount: [String(candidate.amount)] };
   }
 }
@@ -105,12 +108,12 @@ export async function createSalaryRecurrence(
   row: EmploymentRow,
   opts: { accountId: string | null; today: string; locale: AppLocale; ignoreSimilar: boolean },
 ): Promise<string> {
-  if (row.recurringTransactionId) throw new ConflictError('The employment already has a salary recurrence');
-  if (!opts.accountId) throw new BadRequestError('Inform the account that receives the salary to create its recurrence');
+  if (row.recurringTransactionId) throw new CodedError('PAYROLL_SALARY_RECURRENCE_EXISTS', 'The employment already has a salary recurrence');
+  if (!opts.accountId) throw new CodedError('PAYROLL_RECURRENCE_NEEDS_ACCOUNT', 'Inform the account that receives the salary to create its recurrence');
   const data = toEmploymentData(row);
   const first = firstRunDay(data, row.payDay, opts.today);
   const net = regularNetCents(data, first.slice(0, 7));
-  if (net === null || net <= 0) throw new BadRequestError('Inform the gross salary to create the salary recurrence');
+  if (net === null || net <= 0) throw new CodedError('PAYROLL_RECURRENCE_NEEDS_GROSS', 'Inform the gross salary to create the salary recurrence');
   if (!opts.ignoreSimilar) {
     const similar = await findSimilarSalaryRecurrence(tx, row.householdId, { employer: row.employer, netCents: net });
     if (similar) throw new SimilarSalaryRecurrenceError(similar);

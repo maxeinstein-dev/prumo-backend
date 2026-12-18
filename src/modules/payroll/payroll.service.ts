@@ -5,8 +5,8 @@
  * Every lookup is scoped by the household, so a foreign id is a plain 404.
  */
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/app-error.js';
-import { conflictOnUnique } from '../people/people.common.js';
+import { CodedError, NotFoundError } from '../../shared/errors/app-error.js';
+import { conflictOnUnique, type CodedConflict } from '../people/people.common.js';
 import { ensureSelfPerson } from '../people/people.service.js';
 import { DEFAULT_LOCALE, type AppLocale } from '../../shared/i18n/locale.js';
 import { fromCents, toCents } from '../people/money.js';
@@ -31,6 +31,18 @@ export const todayString = (now: Date = new Date()): string => dayString(new Dat
 
 const date = (value: string): Date => new Date(`${value}T00:00:00.000Z`);
 const reais = (d: { toNumber(): number }): number => d.toNumber();
+
+/** Vacation days plus sold days of one vacation, at most (CLT). */
+const MAX_VACATION_DAYS = 30;
+
+// The refusals of a lost race (P49 ticket 16): a record already starts that day, a row deleted while saving, a recurrence
+// that another job or benefit took meanwhile.
+const taken = (message: string): CodedConflict => ({ code: 'PAYROLL_DATE_TAKEN', message });
+const gone = (message: string): CodedConflict => ({ code: 'PAYROLL_REMOVED_MEANWHILE', message });
+const SALARY_CONFLICT = taken('There is already a salary starting that day');
+const VALUE_CONFLICT = taken('There is already a value starting that day');
+const RECURRENCE_FEEDS_EMPLOYMENT: CodedConflict = { code: 'PAYROLL_RECURRENCE_IN_USE', message: 'That recurrence already feeds another employment' };
+const RECURRENCE_FEEDS_BENEFIT: CodedConflict = { code: 'PAYROLL_RECURRENCE_IN_USE', message: 'That recurrence already feeds another benefit' };
 
 /**
  * Cents to reais for a whole object tree: a key `fooCents` becomes `foo` (or `fooAmount` when the object already has a
@@ -169,17 +181,17 @@ async function validateLinks(householdId: string, accountId: string | null | und
   if (accountId) {
     const account = await prisma.account.findFirst({ where: { id: accountId, householdId }, select: { type: true } });
     if (!account) throw new NotFoundError('Account');
-    if (account.type === 'CREDIT') throw new BadRequestError('The account that receives the salary cannot be a credit card');
+    if (account.type === 'CREDIT') throw new CodedError('PAYROLL_ACCOUNT_IS_CARD', 'The account that receives the salary cannot be a credit card');
   }
   if (recurringId) {
     const rec = await prisma.recurringTransaction.findFirst({ where: { id: recurringId, householdId }, select: { categoryName: true } });
     if (!rec) throw new NotFoundError('Recurring transaction');
     if (!(await isIncomeCategory(prisma, householdId, rec.categoryName))) {
-      throw new BadRequestError('The linked recurrence must be an income recurrence');
+      throw new CodedError('PAYROLL_RECURRENCE_NOT_INCOME', 'The linked recurrence must be an income recurrence');
     }
     // One recurrence feeds one thing: a salary or one benefit, never both
     const used = await prisma.employmentItem.findFirst({ where: { recurringTransactionId: recurringId }, select: { id: true } });
-    if (used) throw new ConflictError('That recurrence already feeds a benefit');
+    if (used) throw new CodedError('PAYROLL_RECURRENCE_IN_USE', 'That recurrence already feeds a benefit');
   }
 }
 
@@ -187,14 +199,14 @@ async function validateLinks(householdId: string, accountId: string | null | und
 function normalizeCalendar(uf: string | null | undefined, city: string | null | undefined): { uf: string | null; city: string | null } {
   const u = normalizeUf(uf);
   const c = city?.trim() ? city.trim() : null;
-  if (u && !/^[A-Z]{2}$/.test(u)) throw new BadRequestError('uf must be two letters');
-  if (c && !u) throw new BadRequestError('The city needs a uf');
+  if (u && !/^[A-Z]{2}$/.test(u)) throw new CodedError('PAYROLL_UF_INVALID', 'uf must be two letters');
+  if (c && !u) throw new CodedError('PAYROLL_CITY_NEEDS_UF', 'The city needs a uf');
   return { uf: u, city: c };
 }
 
 function checkShape(s: { admissionDate: string; endDate: string | null; first: [number, number]; second: [number, number] }): void {
-  if (s.endDate && s.endDate < s.admissionDate) throw new BadRequestError('endDate cannot be before the admission');
-  if (s.first[0] * 100 + s.first[1] > s.second[0] * 100 + s.second[1]) throw new BadRequestError('The first 13th installment cannot come after the second');
+  if (s.endDate && s.endDate < s.admissionDate) throw new CodedError('PAYROLL_END_BEFORE_ADMISSION', 'endDate cannot be before the admission');
+  if (s.first[0] * 100 + s.first[1] > s.second[0] * 100 + s.second[1]) throw new CodedError('PAYROLL_THIRTEENTH_ORDER', 'The first 13th installment cannot come after the second');
 }
 
 export async function listEmployments(householdId: string, filter: { personId?: string } = {}) {
@@ -223,15 +235,15 @@ export async function createEmployment(input: CreateEmploymentInput, ctx: Payrol
     second: [input.thirteenthSecondMonth, input.thirteenthSecondDay],
   });
   if (input.createSalaryRecurrence) {
-    if (input.recurringTransactionId) throw new BadRequestError('Either create the salary recurrence or link an existing one, not both');
-    if (!input.accountId) throw new BadRequestError('Inform the account that receives the salary to create its recurrence');
-    if (!input.grossSalary) throw new BadRequestError('Inform the gross salary to create the salary recurrence');
+    if (input.recurringTransactionId) throw new CodedError('PAYROLL_RECURRENCE_CREATE_OR_LINK', 'Either create the salary recurrence or link an existing one, not both');
+    if (!input.accountId) throw new CodedError('PAYROLL_RECURRENCE_NEEDS_ACCOUNT', 'Inform the account that receives the salary to create its recurrence');
+    if (!input.grossSalary) throw new CodedError('PAYROLL_RECURRENCE_NEEDS_GROSS', 'Inform the gross salary to create the salary recurrence');
   }
   if (input.personId) await requirePerson(input.householdId, input.personId);
   const calendar = normalizeCalendar(input.uf, input.city);
   await validateLinks(input.householdId, input.accountId, input.recurringTransactionId);
   const today = todayString();
-  const row = await conflictOnUnique('That recurrence already feeds another employment', 'The account or recurrence was removed meanwhile', () =>
+  const row = await conflictOnUnique(RECURRENCE_FEEDS_EMPLOYMENT, gone('The account or recurrence was removed meanwhile'), () =>
     prisma.$transaction(async (tx) => {
       // One transaction: the owner made on the spot, the job, its first salary and the recurrence stand or fall together
       const personId = input.personId ?? (await ensureSelfPerson(tx, input.householdId, ctx.userId, ctx.locale));
@@ -290,11 +302,11 @@ export async function updateEmployment(householdId: string, id: string, input: U
   const creating = input.createSalaryRecurrence === true;
   const receivingAccount = input.accountId !== undefined ? input.accountId : current.accountId;
   if (creating) {
-    if (current.recurringTransactionId || input.recurringTransactionId) throw new ConflictError('The employment already has a salary recurrence');
-    if (!receivingAccount) throw new BadRequestError('Inform the account that receives the salary to create its recurrence');
+    if (current.recurringTransactionId || input.recurringTransactionId) throw new CodedError('PAYROLL_SALARY_RECURRENCE_EXISTS', 'The employment already has a salary recurrence');
+    if (!receivingAccount) throw new CodedError('PAYROLL_RECURRENCE_NEEDS_ACCOUNT', 'Inform the account that receives the salary to create its recurrence');
   }
   const today = todayString();
-  const row = await conflictOnUnique('That recurrence already feeds another employment', 'The account or recurrence was removed meanwhile', () =>
+  const row = await conflictOnUnique(RECURRENCE_FEEDS_EMPLOYMENT, gone('The account or recurrence was removed meanwhile'), () =>
     prisma.$transaction(async (tx) => {
       const updated = await tx.employment.update({
         where: { id },
@@ -369,7 +381,7 @@ export interface SubService {
 }
 
 /** Sub-resource with the employment as direct parent: every query is scoped by the employment AND its household. */
-function simpleSub(delegate: Delegate, cfg: { label: string; order: object; conflict: string; toCreate: (b: any) => object; toUpdate: (b: any) => object; out: (r: any) => unknown }): SubService {
+function simpleSub(delegate: Delegate, cfg: { label: string; order: object; conflict: CodedConflict; toCreate: (b: any) => object; toUpdate: (b: any) => object; out: (r: any) => unknown }): SubService {
   const scope = (householdId: string, employmentId: string) => ({ employmentId, employment: { householdId } });
   const find = async (householdId: string, employmentId: string, subId: string) => {
     const row = await delegate.findFirst({ where: { id: subId, ...scope(householdId, employmentId) } });
@@ -383,7 +395,7 @@ function simpleSub(delegate: Delegate, cfg: { label: string; order: object; conf
     },
     async create(householdId, employmentId, body) {
       await requireEmployment(householdId, employmentId);
-      return cfg.out(await conflictOnUnique(cfg.conflict, 'The employment was removed meanwhile', () => delegate.create({ data: { employmentId, ...cfg.toCreate(body) } })));
+      return cfg.out(await conflictOnUnique(cfg.conflict, gone('The employment was removed meanwhile'), () => delegate.create({ data: { employmentId, ...cfg.toCreate(body) } })));
     },
     async update(householdId, employmentId, subId, body) {
       await find(householdId, employmentId, subId);
@@ -405,13 +417,12 @@ const same = (x: unknown) => x;
 const salaryBase = simpleSub(prisma.employmentSalary as unknown as Delegate, {
   label: 'Salary entry',
   order: { startDate: 'asc' },
-  conflict: 'There is already a salary starting that day',
+  conflict: SALARY_CONFLICT,
   toCreate: (b) => ({ amount: c(b.amount), startDate: date(b.startDate) }),
   toUpdate: (b) => pick(b, { amount: c, startDate: asDate }),
   out: serializeSalary,
 });
 
-const SALARY_CONFLICT = 'There is already a salary starting that day';
 
 /**
  * Salary entries: every change also carries the new net salary to the recurrence the employment feeds (same transaction),
@@ -420,7 +431,7 @@ const SALARY_CONFLICT = 'There is already a salary starting that day';
 export const salaries: SubService = {
   list: salaryBase.list,
   async create(householdId, employmentId, body) {
-    return conflictOnUnique(SALARY_CONFLICT, 'The employment was removed meanwhile', () =>
+    return conflictOnUnique(SALARY_CONFLICT, gone('The employment was removed meanwhile'), () =>
       prisma.$transaction(async (tx) => {
         const employment = await tx.employment.findFirst({ where: { id: employmentId, householdId }, select: { id: true } });
         if (!employment) throw new NotFoundError('Employment');
@@ -454,7 +465,7 @@ export const salaries: SubService = {
 export const fgtsBalances = simpleSub(prisma.employmentFgtsBalance as unknown as Delegate, {
   label: 'FGTS balance',
   order: { asOfDate: 'asc' },
-  conflict: 'There is already a balance informed for that date',
+  conflict: taken('There is already a balance informed for that date'),
   toCreate: (b) => ({ amount: c(b.amount), asOfDate: date(b.asOfDate) }),
   toUpdate: (b) => pick(b, { amount: c, asOfDate: asDate }),
   out: serializeBalance,
@@ -463,7 +474,8 @@ export const fgtsBalances = simpleSub(prisma.employmentFgtsBalance as unknown as
 export const fgtsWithdrawals = simpleSub(prisma.employmentFgtsWithdrawal as unknown as Delegate, {
   label: 'FGTS withdrawal',
   order: { date: 'asc' },
-  conflict: 'Conflict',
+  // No unique key: the only race is a row deleted meanwhile
+  conflict: gone('Conflict'),
   toCreate: (b) => ({ amount: c(b.amount), date: date(b.date), kind: b.kind, note: b.note ?? null }),
   toUpdate: (b) => pick(b, { amount: c, date: asDate, kind: same, note: same }),
   out: serializeWithdrawal,
@@ -473,7 +485,7 @@ export const fgtsModes: SubService = (() => {
   const base = simpleSub(prisma.employmentFgtsMode as unknown as Delegate, {
     label: 'FGTS mode',
     order: { startDate: 'asc' },
-    conflict: 'There is already a mode starting that day',
+    conflict: taken('There is already a mode starting that day'),
     toCreate: (b) => ({ mode: b.mode, birthdayMonth: b.mode === 'BIRTHDAY' ? b.birthdayMonth : null, expectedAmount: b.mode === 'BIRTHDAY' && b.expectedAmount != null ? c(b.expectedAmount) : null, startDate: date(b.startDate) }),
     toUpdate: (b) => pick(b, { mode: same, birthdayMonth: same, expectedAmount: (x) => (x == null ? null : c(x)), startDate: asDate }),
     out: serializeMode,
@@ -486,8 +498,8 @@ export const fgtsModes: SubService = (() => {
       if (!current) throw new NotFoundError('FGTS mode');
       const mode = body.mode ?? current.mode;
       const month = body.birthdayMonth !== undefined ? body.birthdayMonth : current.birthdayMonth;
-      if (mode === 'BIRTHDAY' && !month) throw new BadRequestError('The birthday mode needs birthdayMonth');
-      if (mode === 'TERMINATION' && (body.birthdayMonth || body.expectedAmount)) throw new BadRequestError('The termination mode has no birthday month or expected amount');
+      if (mode === 'BIRTHDAY' && !month) throw new CodedError('PAYROLL_FGTS_BIRTHDAY_MONTH', 'The birthday mode needs birthdayMonth');
+      if (mode === 'TERMINATION' && (body.birthdayMonth || body.expectedAmount)) throw new CodedError('PAYROLL_FGTS_TERMINATION_EXTRAS', 'The termination mode has no birthday month or expected amount');
       const patch = { ...body };
       if (mode === 'TERMINATION') Object.assign(patch, { birthdayMonth: null, expectedAmount: null });
       return base.update(householdId, employmentId, subId, patch);
@@ -530,10 +542,10 @@ export const vacations: SubService = {
     // Exactly one of them: setting one clears the other unless the caller sends both explicitly
     const finalStart = body.startDate === undefined && body.month ? null : startDate;
     const finalMonth = body.month === undefined && body.startDate ? null : month;
-    if ((finalStart ? 1 : 0) + (finalMonth ? 1 : 0) !== 1) throw new BadRequestError('Inform the start date or only the month, not both');
+    if ((finalStart ? 1 : 0) + (finalMonth ? 1 : 0) !== 1) throw new CodedError('PAYROLL_VACATION_CHOOSE_ONE', 'Inform the start date or only the month, not both');
     const days = body.days !== undefined ? body.days : current.days;
     const sellDays = body.sellDays ?? current.sellDays;
-    if ((days ?? 0) + sellDays > 30) throw new BadRequestError('days plus sold days cannot exceed 30');
+    if ((days ?? 0) + sellDays > MAX_VACATION_DAYS) throw new CodedError('PAYROLL_VACATION_OVER_30_DAYS', `days plus sold days cannot exceed ${MAX_VACATION_DAYS}`, { max: MAX_VACATION_DAYS });
     const row = await prisma.$transaction(async (tx) => {
       if (body.items) await tx.employmentVacationItem.deleteMany({ where: { vacationId: subId } });
       return tx.employmentVacation.update({
@@ -594,7 +606,7 @@ async function resolveItemCalc(householdId: string, body: ItemWrite, current?: O
     const touched = (['marginDays', 'payDay', 'referenceMonthOffset', 'accountId', 'isAvailableCash', 'recurringTransactionId'] as const).filter(
       (k) => body[k] !== undefined && body[k] !== ITEM_DEFAULTS[k],
     );
-    if (touched.length > 0) throw new BadRequestError(`${touched.join(', ')} only apply to an item paid per business day`);
+    if (touched.length > 0) throw new CodedError('PAYROLL_CALC_ONLY_PER_DAY', `${touched.join(', ')} only apply to an item paid per business day`, { fields: touched.join(', ') });
     return { calcMode: mode, ...ITEM_DEFAULTS };
   }
   const kind = body.kind ?? current?.kind ?? 'EARNING';
@@ -603,14 +615,14 @@ async function resolveItemCalc(householdId: string, body: ItemWrite, current?: O
     inIrrfBase: body.inIrrfBase ?? current?.inIrrfBase ?? false,
     inFgtsBase: body.inFgtsBase ?? current?.inFgtsBase ?? false,
   };
-  if (kind !== 'EARNING') throw new BadRequestError('An item paid per business day must be an earning');
-  if (bases.inInssBase || bases.inIrrfBase || bases.inFgtsBase) throw new BadRequestError('An item paid per business day stays outside the INSS, IRRF and FGTS bases');
+  if (kind !== 'EARNING') throw new CodedError('PAYROLL_PER_DAY_MUST_BE_EARNING', 'An item paid per business day must be an earning');
+  if (bases.inInssBase || bases.inIrrfBase || bases.inFgtsBase) throw new CodedError('PAYROLL_PER_DAY_OUTSIDE_BASES', 'An item paid per business day stays outside the INSS, IRRF and FGTS bases');
   const payDay = pick2('payDay');
-  if (!payDay) throw new BadRequestError('payDay is required for an item paid per business day');
+  if (!payDay) throw new CodedError('PAYROLL_PAY_DAY_REQUIRED', 'payDay is required for an item paid per business day');
   const accountId = pick2('accountId');
   const recurringTransactionId = pick2('recurringTransactionId');
   const isAvailableCash = pick2('isAvailableCash');
-  if (recurringTransactionId && !isAvailableCash) throw new BadRequestError('A benefit that is not available money cannot feed a recurrence');
+  if (recurringTransactionId && !isAvailableCash) throw new CodedError('PAYROLL_RECURRENCE_NOT_CASH', 'A benefit that is not available money cannot feed a recurrence');
   if (accountId || recurringTransactionId) {
     await validateLinks(householdId, accountId, current && current.recurringTransactionId === recurringTransactionId ? null : recurringTransactionId);
   }
@@ -633,7 +645,7 @@ async function syncLinkedRecurrenceOffset(householdId: string, item: { calcMode:
 async function ensureRecurrenceFree(recurringId: string | null | undefined): Promise<void> {
   if (!recurringId) return;
   const used = await prisma.employment.findFirst({ where: { recurringTransactionId: recurringId }, select: { id: true } });
-  if (used) throw new ConflictError('That recurrence already feeds an employment');
+  if (used) throw new CodedError('PAYROLL_RECURRENCE_IN_USE', 'That recurrence already feeds an employment');
 }
 
 /** A fixed item changed what the employment takes home: the recurrence it feeds follows (when it may). */
@@ -653,7 +665,7 @@ export const items: SubService = {
     await requireEmployment(householdId, employmentId);
     const calc = await resolveItemCalc(householdId, body);
     await ensureRecurrenceFree(calc.recurringTransactionId);
-    const row = await conflictOnUnique('That recurrence already feeds another benefit', 'The employment, account or recurrence was removed meanwhile', () =>
+    const row = await conflictOnUnique(RECURRENCE_FEEDS_BENEFIT, gone('The employment, account or recurrence was removed meanwhile'), () =>
       prisma.employmentItem.create({
         data: {
           employmentId,
@@ -679,7 +691,7 @@ export const items: SubService = {
     );
     const calc = touchesCalc ? await resolveItemCalc(householdId, body, current) : null;
     if (calc && calc.recurringTransactionId !== current.recurringTransactionId) await ensureRecurrenceFree(calc.recurringTransactionId);
-    const row = await conflictOnUnique('That recurrence already feeds another benefit', 'The account or recurrence was removed meanwhile', () =>
+    const row = await conflictOnUnique(RECURRENCE_FEEDS_BENEFIT, gone('The account or recurrence was removed meanwhile'), () =>
       prisma.employmentItem.update({
         where: { id: subId },
         data: { ...pick(body, { name: same, kind: same, inInssBase: same, inIrrfBase: same, inFgtsBase: same }), ...(calc ?? {}) },
@@ -705,7 +717,7 @@ export const itemValues = {
   },
   async create(householdId: string, employmentId: string, itemId: string, body: { amount: number; startDate: string }) {
     await requireItem(householdId, employmentId, itemId);
-    const row = await conflictOnUnique('There is already a value starting that day', 'The item was removed meanwhile', () =>
+    const row = await conflictOnUnique(VALUE_CONFLICT, gone('The item was removed meanwhile'), () =>
       prisma.employmentItemValue.create({ data: { itemId, amount: c(body.amount), startDate: date(body.startDate) } }),
     );
     await followNet(employmentId);
@@ -715,7 +727,7 @@ export const itemValues = {
     await requireItem(householdId, employmentId, itemId);
     const current = await prisma.employmentItemValue.findFirst({ where: { id: valueId, itemId } });
     if (!current) throw new NotFoundError('Item value');
-    const row = await conflictOnUnique('There is already a value starting that day', () =>
+    const row = await conflictOnUnique(VALUE_CONFLICT, () =>
       prisma.employmentItemValue.update({ where: { id: valueId }, data: pick(body, { amount: c, startDate: asDate }) }),
     );
     await followNet(employmentId);
@@ -763,7 +775,7 @@ export function simulateGross(input: SimulationInput & { targetNet: number }) {
     const result = findGrossForNet({ ...simulationParts(input), targetNetCents: toCents(input.targetNet) });
     return moneyDeep(result);
   } catch (error) {
-    if (error instanceof Error && error.message.includes('out of reach')) throw new BadRequestError('That net is out of reach');
+    if (error instanceof Error && error.message.includes('out of reach')) throw new CodedError('PAYROLL_SIMULATION_OUT_OF_REACH', 'That net is out of reach');
     throw error;
   }
 }
@@ -773,7 +785,7 @@ export function simulateGross(input: SimulationInput & { targetNet: number }) {
 function eventsRange(q: { from?: string; to?: string }, today: string): { from: string; to: string } {
   const from = q.from ?? today;
   const to = q.to ?? addDays(from, 365);
-  if (to < from) throw new BadRequestError('from must not be after to');
+  if (to < from) throw new CodedError('PAYROLL_EVENTS_RANGE_INVALID', 'from must not be after to');
   return { from, to };
 }
 
@@ -785,7 +797,7 @@ function eventsOf(data: ReturnType<typeof toEmploymentData>, range: { from: stri
 export async function getEmploymentEvents(householdId: string, id: string, q: { from?: string; to?: string; includePast?: boolean }, today = todayString()) {
   const row = await prisma.employment.findFirst({ where: { id, householdId }, ...full });
   if (!row) throw new NotFoundError('Employment');
-  if (row.regime !== 'CLT') throw new BadRequestError('Only CLT employments have a payroll forecast');
+  if (row.regime !== 'CLT') throw new CodedError('PAYROLL_FORECAST_ONLY_CLT', 'Only CLT employments have a payroll forecast');
   const range = eventsRange(q, today);
   return moneyDeep({ ...range, today, ...eventsOf(toEmploymentData(row), range, today, q.includePast) });
 }

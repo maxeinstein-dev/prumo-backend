@@ -329,7 +329,7 @@ describe.skipIf(!adminUrl)('own employment: owner and salary recurrence (P40 L1)
 
     it('an active income recurrence with the salary category: 409 with its id, and nothing is created', async () => {
       const old = await recOf();
-      await expect(similar()).rejects.toMatchObject({ statusCode: 409, code: 'SIMILAR_SALARY_RECURRENCE', details: { id: [old.id] } });
+      await expect(similar()).rejects.toMatchObject({ statusCode: 409, code: 'SIMILAR_SALARY_RECURRENCE', details: { id: [old.id] }, params: { id: old.id } });
       expect(await prisma.employment.count()).toBe(0);
       expect(await prisma.person.count()).toBe(0);
       expect(await prisma.recurringTransaction.count()).toBe(1);
