@@ -1,7 +1,7 @@
 import { lockAccountsInOrder } from '../../shared/db/lock-accounts.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { NotFoundError, BadRequestError } from '../../shared/errors/index.js';
+import { NotFoundError, CodedError } from '../../shared/errors/index.js';
 import { fromCents, toCents } from '../transactions/credit-card-invoice-forecast.js';
 import { closingDayFromDue } from './closing-day.js';
 import { moneyInAccountsByCurrency, moneyInAccountsCents } from './money-definitions.js';
@@ -21,7 +21,7 @@ import type {
 export async function createAccount(input: CreateAccountInput) {
   // householdId must be provided (resolved in routes via ensurePersonalHousehold)
   if (!input.householdId) {
-    throw new BadRequestError('householdId is required');
+    throw new CodedError('ACCOUNT_HOUSEHOLD_REQUIRED', 'householdId is required');
   }
   const householdId = input.householdId;
 
@@ -47,7 +47,7 @@ export async function createAccount(input: CreateAccountInput) {
       },
     });
     if (!linkedAccount) {
-      throw new BadRequestError('Linked account must be a bank account (not a credit card)');
+      throw new CodedError('ACCOUNT_LINK_NOT_BANK', 'Linked account must be a bank account (not a credit card)');
     }
   }
 
@@ -502,7 +502,7 @@ export async function updateAccount(accountId: string, householdId: string, inpu
       },
     });
     if (!linkedAccount) {
-      throw new BadRequestError('Linked account must be a bank account (not a credit card)');
+      throw new CodedError('ACCOUNT_LINK_NOT_BANK', 'Linked account must be a bank account (not a credit card)');
     }
   }
 
@@ -510,14 +510,14 @@ export async function updateAccount(accountId: string, householdId: string, inpu
   const finalType = input.type ?? currentAccount.type;
   if (input.investmentOwnerUserId) {
     if (finalType !== 'INVESTMENT') {
-      throw new BadRequestError('Only an investment account has an investment owner');
+      throw new CodedError('ACCOUNT_OWNER_ONLY_INVESTMENT', 'Only an investment account has an investment owner');
     }
     const member = await prisma.householdMember.findFirst({
       where: { householdId, userId: input.investmentOwnerUserId },
       select: { id: true },
     });
     if (!member) {
-      throw new BadRequestError('The investment owner must be a member of the household');
+      throw new CodedError('ACCOUNT_OWNER_NOT_MEMBER', 'The investment owner must be a member of the household');
     }
   }
 
@@ -667,7 +667,7 @@ export async function transferBetweenAccounts(
   const { fromAccountId, toAccountId, amount, description } = input;
 
   if (fromAccountId === toAccountId) {
-    throw new BadRequestError('Cannot transfer to the same account');
+    throw new CodedError('TRANSFER_SAME_ACCOUNT', 'Cannot transfer to the same account');
   }
 
   // Verify both accounts belong to the household
@@ -689,7 +689,7 @@ export async function transferBetweenAccounts(
 
   // Verify currencies match
   if (fromAccount.currency !== toAccount.currency) {
-    throw new BadRequestError('Cannot transfer between accounts with different currencies');
+    throw new CodedError('TRANSFER_CURRENCY_MISMATCH', 'Cannot transfer between accounts with different currencies');
   }
 
   // Use TRANSFER category for transfers (categories are now enums)
@@ -708,7 +708,7 @@ export async function transferBetweenAccounts(
     if (lockedFrom.type !== 'CREDIT') {
       const currentAvailable = lockedFrom.availableBalance?.toNumber() || lockedFrom.balance.toNumber();
       if (currentAvailable < amount) {
-        throw new BadRequestError('Insufficient available balance');
+        throw new CodedError('ACCOUNT_INSUFFICIENT_BALANCE', 'Insufficient available balance', { available: currentAvailable });
       }
     }
 

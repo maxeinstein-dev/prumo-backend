@@ -6,7 +6,7 @@ import {
   ensurePersonalHousehold,
   getUserByFirebaseUid,
 } from '../../shared/middleware/authorization.middleware.js';
-import { BadRequestError } from '../../shared/errors/index.js';
+import { CodedError } from '../../shared/errors/index.js';
 import {
   createAccountSchema,
   updateAccountSchema,
@@ -107,7 +107,7 @@ export async function accountRoutes(app: FastifyInstance) {
     
     // householdId is required for this endpoint
     if (!query.householdId) {
-      throw new BadRequestError('householdId is required');
+      throw new CodedError('ACCOUNT_HOUSEHOLD_REQUIRED', 'householdId is required');
     }
     
     await requireHouseholdMember(request, query.householdId);

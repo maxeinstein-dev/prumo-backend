@@ -1,7 +1,56 @@
 [
   {
+    "code": "ACCOUNT_BALANCE_INCONSISTENT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "ACCOUNT_CARD_UNAVAILABLE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "ACCOUNT_DESTINATION_UNAVAILABLE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "ACCOUNT_HOUSEHOLD_REQUIRED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "ACCOUNT_INSUFFICIENT_ALLOCATED",
+    "status": 400,
+    "params": [
+      "allocated"
+    ]
+  },
+  {
+    "code": "ACCOUNT_INSUFFICIENT_BALANCE",
+    "status": 400,
+    "params": [
+      "available"
+    ]
+  },
+  {
+    "code": "ACCOUNT_LINK_NOT_BANK",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "ACCOUNT_NOT_CREDIT_CARD",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "ACCOUNT_NOT_FOUND",
     "status": 404,
+    "params": []
+  },
+  {
+    "code": "ACCOUNT_OWNER_NOT_MEMBER",
+    "status": 400,
     "params": []
   },
   {
@@ -10,8 +59,28 @@
     "params": []
   },
   {
+    "code": "ACCOUNT_OWNER_ONLY_INVESTMENT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "ACCOUNT_SOURCE_UNAVAILABLE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "ACCOUNT_UNAVAILABLE",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "ACCOUNT_USE_NOT_ALLOWED",
     "status": 403,
+    "params": []
+  },
+  {
+    "code": "ACCOUNT_VALUATION_ONLY_INVESTMENT",
+    "status": 400,
     "params": []
   },
   {

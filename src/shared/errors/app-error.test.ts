@@ -1,6 +1,10 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { NotFoundError } from './app-error.js';
+import { NOT_FOUND_RESOURCES } from './error-codes.js';
 
 /**
  * P49 ticket 02: "not found" names the resource in its code, so the app can say "Essa transação não existe mais." instead of
@@ -19,10 +23,13 @@ describe('NotFoundError', () => {
     for (const label of ['Account', 'Source account', 'Destination account', 'Credit card account', 'Investment account', 'Card']) {
       expect(new NotFoundError(label).code, label).toBe('ACCOUNT_NOT_FOUND');
     }
-    // The label that already says "not found" (the duplicated sentence is fixed in ticket 10)
-    const doubled = new NotFoundError('Account not found');
-    expect(doubled.code).toBe('ACCOUNT_NOT_FOUND');
-    expect(doubled.message).toBe('Account not found not found');
+    // P49 10: the label that already said "not found" ("Account not found not found") is gone from the code and the list
+    expect(Object.keys(NOT_FOUND_RESOURCES).filter((label) => /not found/i.test(label))).toEqual([]);
+    const src = fileURLToPath(new URL('../..', import.meta.url));
+    const files = (readdirSync(src, { recursive: true }) as string[]).filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.includes('generated'));
+    // ('Notification not found' in notifications.service.ts doubles too; it is not an account and stays for its own ticket)
+    const doubled = files.filter((f) => /new NotFoundError\(\s*['"`]Account not found/.test(readFileSync(join(src, f), 'utf8')));
+    expect(doubled, 'a NotFoundError("Account not found") that says "not found" twice').toEqual([]);
   });
 
   it('maps every label of the P49 table to its code', () => {
