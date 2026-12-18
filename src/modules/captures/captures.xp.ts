@@ -1,7 +1,7 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { REGISTERED_PREFIX } from '../investments/ratings.js';
-import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
+import { CodedError, NotFoundError } from '../../shared/errors/index.js';
 import { buildPaginationArgs, createPaginatedResponse } from '../../shared/utils/pagination.js';
 import {
   createMovementInTx,
@@ -215,30 +215,30 @@ export async function confirmInvestmentCapture(
   if (!capture) throw new NotFoundError('Capture');
   const f = fieldsOf(capture.parsed);
   const type = isInvestmentDraftKind(f.kind);
-  if (!type || typeof f.ticker !== 'string') throw new BadRequestError('This capture is not an investment draft');
+  if (!type || typeof f.ticker !== 'string') throw new CodedError('CAPTURE_XP_NOT_INVESTMENT', 'This capture is not an investment draft');
   const ticker = f.ticker;
   const sourceRef = investmentSourceRef(capture.dedupKey);
 
   if (capture.status === 'CONFIRMED') {
     const done = await alreadyConfirmed(householdId, capture.id, sourceRef);
-    if (!done) throw new ConflictError('The movement created from this capture was deleted; the capture stays confirmed and cannot be confirmed again');
+    if (!done) throw new CodedError('CAPTURE_MOVEMENT_REMOVED', 'The movement created from this capture was deleted; the capture stays confirmed and cannot be confirmed again');
     return done;
   }
-  if (capture.status !== 'PENDING') throw new ConflictError(`A ${capture.status.toLowerCase()} capture cannot be confirmed`);
+  if (capture.status !== 'PENDING') throw new CodedError('CAPTURE_NOT_PENDING', `A ${capture.status.toLowerCase()} capture cannot be confirmed`, { status: capture.status.toLowerCase() });
 
   if ((input.positionId === undefined) === (input.newPosition === undefined)) {
-    throw new BadRequestError('Inform exactly one of positionId and newPosition');
+    throw new CodedError('CAPTURE_XP_POSITION_REQUIRED', 'Inform exactly one of positionId and newPosition');
   }
-  if (type === 'INCOME' && input.quantity !== undefined) throw new BadRequestError('An income carries only the amount');
-  if (type === 'BUY' && input.quantity === undefined) throw new BadRequestError('Inform the quantity of the purchase');
+  if (type === 'INCOME' && input.quantity !== undefined) throw new CodedError('CAPTURE_XP_INCOME_NO_QUANTITY', 'An income carries only the amount');
+  if (type === 'BUY' && input.quantity === undefined) throw new CodedError('CAPTURE_XP_QUANTITY_REQUIRED', 'Inform the quantity of the purchase');
 
   let existing: Awaited<ReturnType<typeof loadPosition>> | null = null;
   let account: Awaited<ReturnType<typeof loadWritableAccount>> | null = null;
   if (input.positionId !== undefined) {
     existing = await loadPosition(input.positionId);
     if (existing.householdId !== householdId) throw new NotFoundError('Position');
-    if (existing.kind !== 'STOCK_EXCHANGE' || existing.ticker !== ticker) throw new BadRequestError(`This draft is for ${ticker}: choose a position with that ticker`);
-    if (existing.closedAt) throw new BadRequestError('The position is closed');
+    if (existing.kind !== 'STOCK_EXCHANGE' || existing.ticker !== ticker) throw new CodedError('CAPTURE_XP_TICKER_MISMATCH', `This draft is for ${ticker}: choose a position with that ticker`, { ticker });
+    if (existing.closedAt) throw new CodedError('CAPTURE_XP_POSITION_CLOSED', 'The position is closed');
   } else {
     account = await loadWritableAccount(input.newPosition!.accountId, householdId);
   }
@@ -261,7 +261,7 @@ export async function confirmInvestmentCapture(
           ...(autoMark ? { parsed: { ...((capture.parsed ?? {}) as Prisma.InputJsonObject), autoConfirmed: autoMark as Prisma.InputJsonObject } } : {}),
         },
       });
-      if (claimed.count !== 1) throw new ConflictError('The capture is no longer pending');
+      if (claimed.count !== 1) throw new CodedError('CAPTURE_CHANGED_ELSEWHERE', 'The capture is no longer pending');
       const position =
         existing ??
         (await createStockPositionInTx(tx, account!, {

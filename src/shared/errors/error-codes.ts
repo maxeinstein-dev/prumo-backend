@@ -177,6 +177,24 @@ export const ERROR_CODES = {
   CAPTURE_TRANSFER_NOT_PENDING: { status: 409 },
   CAPTURE_TRANSFER_PAIR_INVALID: { status: 400 },
 
+  // P49 ticket 06: the capture as the payment of bills, the XP confirmation as an investment movement and the automatic
+  // yields; they reuse CAPTURE_NOT_PENDING and CAPTURE_CHANGED_ELSEWHERE (ticket 05, same sentences).
+  // `difference` is in reais; `direction` is more (the bills add up to more than the capture) or less.
+  CAPTURE_BILLS_SUM_MISMATCH: { status: 400, params: ['difference', 'direction'] },
+  CAPTURE_BILL_ALREADY_PAID: { status: 409 },
+  CAPTURE_BILL_NOT_PAID_YET: { status: 400 },
+  CAPTURE_BILL_NOT_PAYABLE: { status: 400 },
+  CAPTURE_PAYMENT_NOT_OUTFLOW: { status: 400 },
+  CAPTURE_PAYMENT_ACCOUNT_REQUIRED: { status: 400 },
+  CAPTURE_PAYMENT_FROM_CARD: { status: 400 },
+  CAPTURE_XP_NOT_INVESTMENT: { status: 400 },
+  CAPTURE_MOVEMENT_REMOVED: { status: 409 },
+  CAPTURE_XP_POSITION_REQUIRED: { status: 400 },
+  CAPTURE_XP_INCOME_NO_QUANTITY: { status: 400 },
+  CAPTURE_XP_QUANTITY_REQUIRED: { status: 400 },
+  CAPTURE_XP_TICKER_MISMATCH: { status: 400, params: ['ticker'] },
+  CAPTURE_XP_POSITION_CLOSED: { status: 400 },
+
   // Open Finance (Pluggy failures)
   OPEN_FINANCE_NOT_CONFIGURED: { status: 503 },
   OPEN_FINANCE_AUTH_FAILED: { status: 502 },

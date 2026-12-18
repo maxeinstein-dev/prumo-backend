@@ -1,5 +1,5 @@
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
+import { CodedError, NotFoundError } from '../../shared/errors/index.js';
 import { payNextOccurrence } from '../recurring-transactions/recurring-transactions.service.js';
 import { isInvoicePayment } from '../transactions/invoice-payment-link.js';
 import { getTransactionWithHousehold, payCreditCardInvoice, updateTransaction } from '../transactions/transactions.service.js';
@@ -40,7 +40,7 @@ async function freeRow(householdId: string, id: string) {
   const row = await prisma.transaction.findFirst({ where: { id, householdId } });
   if (!row) throw new NotFoundError('Transaction');
   const free = await prisma.transaction.findFirst({ where: { id, householdId, ...notTaken }, select: { id: true } });
-  if (!free) throw new ConflictError('This bill was already paid by another capture');
+  if (!free) throw new CodedError('CAPTURE_BILL_ALREADY_PAID', 'This bill was already paid by another capture');
   return row;
 }
 
@@ -66,21 +66,21 @@ export async function confirmCapturePayment(
     const ids = links.length > 0 ? links.map((l) => l.transactionId) : [capture.transactionId];
     return result(householdId, capture.id, ids, false);
   }
-  if (capture.status !== 'PENDING') throw new ConflictError(`A ${capture.status.toLowerCase()} capture cannot be confirmed`);
+  if (capture.status !== 'PENDING') throw new CodedError('CAPTURE_NOT_PENDING', `A ${capture.status.toLowerCase()} capture cannot be confirmed`, { status: capture.status.toLowerCase() });
   const reading = readingOf(capture.parsed);
-  if (!canBeInvoicePayment(capture.parsed) || !reading) throw new BadRequestError('Only an outflow with a value can be the payment of bills');
+  if (!canBeInvoicePayment(capture.parsed) || !reading) throw new CodedError('CAPTURE_PAYMENT_NOT_OUTFLOW', 'Only an outflow with a value can be the payment of bills');
 
   // ---- checks: nothing is written until every item is known to be payable
   const checked: Checked[] = [];
   for (const item of input.items) {
     if (item.kind === 'existing') {
       const row = await freeRow(householdId, item.transactionId);
-      if (!row.paid) throw new BadRequestError('A row that is not paid yet is an occurrence to pay, not a payment already made');
-      if (!row.recurringTransactionId && !isInvoicePayment(row)) throw new BadRequestError('Only an invoice payment or an occurrence of a recurrence can be linked');
+      if (!row.paid) throw new CodedError('CAPTURE_BILL_NOT_PAID_YET', 'A row that is not paid yet is an occurrence to pay, not a payment already made');
+      if (!row.recurringTransactionId && !isInvoicePayment(row)) throw new CodedError('CAPTURE_BILL_NOT_PAYABLE', 'Only an invoice payment or an occurrence of a recurrence can be linked');
       checked.push({ item, cents: toCents(row.amount.toNumber()) });
     } else if (item.kind === 'occurrence') {
       const row = await freeRow(householdId, item.transactionId);
-      if (!row.recurringTransactionId) throw new BadRequestError('The row is not an occurrence of a recurrence');
+      if (!row.recurringTransactionId) throw new CodedError('CAPTURE_BILL_NOT_PAYABLE', 'The row is not an occurrence of a recurrence');
       checked.push(row.paid ? { item, cents: toCents(row.amount.toNumber()), alreadyPaid: true } : { item, cents: toCents(item.amount), alreadyPaid: false });
     } else if (item.kind === 'recurrence') {
       const recurring = await prisma.recurringTransaction.findFirst({ where: { id: item.recurringId, householdId, isActive: true }, select: { id: true } });
@@ -92,15 +92,17 @@ export async function confirmCapturePayment(
   }
   const mismatch = planMismatchCents(reading.cents, checked.map((c) => c.cents));
   if (mismatch !== 0) {
-    throw new BadRequestError(`The bills add up to ${mismatch > 0 ? 'more' : 'less'} than the captured value (difference of ${Math.abs(mismatch) / 100})`);
+    const direction = mismatch > 0 ? 'more' : 'less';
+    const difference = Math.abs(mismatch) / 100;
+    throw new CodedError('CAPTURE_BILLS_SUM_MISMATCH', `The bills add up to ${direction} than the captured value (difference of ${difference})`, { difference, direction });
   }
   const writes = checked.some((c) => c.item.kind === 'invoice' || c.item.kind === 'recurrence' || (c.item.kind === 'occurrence' && !('alreadyPaid' in c && c.alreadyPaid)));
   let sourceAccountId: string | null = null;
   if (writes) {
-    if (!input.sourceAccountId) throw new BadRequestError('Inform the account the money left from');
+    if (!input.sourceAccountId) throw new CodedError('CAPTURE_PAYMENT_ACCOUNT_REQUIRED', 'Inform the account the money left from');
     const account = await prisma.account.findFirst({ where: { id: input.sourceAccountId, householdId, isActive: true }, select: { id: true, type: true } });
     if (!account) throw new NotFoundError('Account');
-    if (account.type === 'CREDIT') throw new BadRequestError('Bills are paid from a cash account, not from a credit card');
+    if (account.type === 'CREDIT') throw new CodedError('CAPTURE_PAYMENT_FROM_CARD', 'Bills are paid from a cash account, not from a credit card');
     sourceAccountId = account.id;
   }
 
@@ -141,11 +143,11 @@ export async function confirmCapturePayment(
         where: { id: capture.id, householdId, status: 'PENDING' },
         data: { status: 'CONFIRMED', transactionId: ids[0]! },
       });
-      if (claimed.count !== 1) throw new ConflictError('The capture is no longer pending');
+      if (claimed.count !== 1) throw new CodedError('CAPTURE_CHANGED_ELSEWHERE', 'The capture is no longer pending');
       await tx.capturePayment.createMany({ data: ids.map((transactionId) => ({ householdId, captureId: capture.id, transactionId })) });
     });
   } catch (error) {
-    if (isUniqueViolation(error)) throw new ConflictError('One of the bills was paid by another capture meanwhile');
+    if (isUniqueViolation(error)) throw new CodedError('CAPTURE_BILL_ALREADY_PAID', 'One of the bills was paid by another capture meanwhile');
     throw error;
   }
   return result(householdId, capture.id, ids, writes);

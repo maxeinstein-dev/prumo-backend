@@ -1,6 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { ConflictError } from '../../shared/errors/index.js';
+import { CodedError, type ErrorCode } from '../../shared/errors/index.js';
 import { CUSTOM_CATEGORY_PREFIX } from '../../shared/utils/categoryHelpers.js';
 import { createMovementInTx } from '../investments/investments.service.js';
 import { createTransaction } from '../transactions/transactions.service.js';
@@ -99,6 +99,14 @@ async function xpAccountFor(householdId: string, ticker: string): Promise<string
   return accounts.length === 1 ? accounts[0]!.id : null;
 }
 
+/**
+ * A confirm that lost the race: the unique sourceRef (P2002) or the capture claimed by someone else first. It is not a
+ * skipped yield (the capture is confirmed, only not by this run). By the code: `instanceof ConflictError` was never true,
+ * because AppError resets the prototype (P49 ticket 06).
+ */
+const LOST_RACE_CODES: ReadonlySet<unknown> = new Set<ErrorCode | 'P2002'>(['P2002', 'CAPTURE_CHANGED_ELSEWHERE', 'CAPTURE_NOT_PENDING']);
+const lostRace = (error: unknown): boolean => LOST_RACE_CODES.has((error as { code?: unknown } | null)?.code);
+
 const localMidnight = (day: string): Date => {
   const [y, m, d] = day.split('-').map(Number);
   return new Date(y!, m! - 1, d!, 0, 0, 0, 0);
@@ -140,7 +148,7 @@ export async function autoConfirmYields(householdId: string, options: { dedupKey
         if (outcome === 'confirmed') result.confirmed++;
         else if (outcome === 'skipped') result.skipped++;
       } catch (error) {
-        if ((error as { code?: unknown })?.code !== 'P2002' && !(error instanceof ConflictError)) result.skipped++;
+        if (!lostRace(error)) result.skipped++;
       }
       continue;
     }
@@ -157,7 +165,7 @@ export async function autoConfirmYields(householdId: string, options: { dedupKey
       if (await confirmYield({ householdId, categoryId, capture, reading, accountId: account.id, isInvestment: account.type === 'INVESTMENT' })) result.confirmed++;
     } catch (error) {
       // One capture that fails (a lost race, a rule of the ledger) never stops the others: it stays pending.
-      if ((error as { code?: unknown })?.code !== 'P2002' && !(error instanceof ConflictError)) result.skipped++;
+      if (!lostRace(error)) result.skipped++;
     }
   }
   return result;
@@ -206,7 +214,7 @@ async function confirmYield(input: {
             parsed: { ...((capture.parsed ?? {}) as Prisma.InputJsonObject), autoConfirmed: mark as Prisma.InputJsonObject },
           },
         });
-        if (claimed.count !== 1) throw new ConflictError('The capture is no longer pending');
+        if (claimed.count !== 1) throw new CodedError('CAPTURE_CHANGED_ELSEWHERE', 'The capture is no longer pending');
         if (position) {
           await createMovementInTx(tx, position as never, { type: 'INCOME', date: reading.day, amount: reading.cents / 100, outsideCash: true, sourceRef } as never);
         }

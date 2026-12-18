@@ -104,6 +104,29 @@
     "params": []
   },
   {
+    "code": "CAPTURE_BILLS_SUM_MISMATCH",
+    "status": 400,
+    "params": [
+      "difference",
+      "direction"
+    ]
+  },
+  {
+    "code": "CAPTURE_BILL_ALREADY_PAID",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_BILL_NOT_PAID_YET",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_BILL_NOT_PAYABLE",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "CAPTURE_BILL_PAYMENT",
     "status": 409,
     "params": []
@@ -164,6 +187,11 @@
     "params": []
   },
   {
+    "code": "CAPTURE_MOVEMENT_REMOVED",
+    "status": 409,
+    "params": []
+  },
+  {
     "code": "CAPTURE_NOT_DISMISSED",
     "status": 409,
     "params": [
@@ -193,6 +221,21 @@
     "params": []
   },
   {
+    "code": "CAPTURE_PAYMENT_ACCOUNT_REQUIRED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_PAYMENT_FROM_CARD",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_PAYMENT_NOT_OUTFLOW",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "CAPTURE_REFUND_NOT_SETTLEMENT",
     "status": 400,
     "params": []
@@ -218,6 +261,38 @@
     "code": "CAPTURE_TRANSFER_PAIR_INVALID",
     "status": 400,
     "params": []
+  },
+  {
+    "code": "CAPTURE_XP_INCOME_NO_QUANTITY",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_XP_NOT_INVESTMENT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_XP_POSITION_CLOSED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_XP_POSITION_REQUIRED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_XP_QUANTITY_REQUIRED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_XP_TICKER_MISMATCH",
+    "status": 400,
+    "params": [
+      "ticker"
+    ]
   },
   {
     "code": "CATEGORY_GROUP_NOT_FOUND",
