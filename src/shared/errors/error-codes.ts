@@ -261,6 +261,28 @@ export const ERROR_CODES = {
   RECURRING_SPLIT_PERCENT_OR_AMOUNT: { status: 400, params: ['position', 'personId'] },
   RECURRING_SPLIT_AMOUNT_INVALID: { status: 400, params: ['position', 'personId'] },
   RECURRING_SPLIT_MIXED_KINDS: { status: 400 },
+  // P49 ticket 13: spending (the ceilings of Gastos, the spending groups and the "essential" mark of a category in
+  // Ajustes, the "Cancelei" and "Reduzir" of the review, the cash flow projection). A missing household reuses
+  // REQUEST_INCOMPLETE (ticket 09). `type` is the ceiling's type (EXPENSE, INCOME); `from`, `to` and `month` are months
+  // (YYYY-MM) the sentence names.
+  BUDGET_AMOUNT_OR_PERCENT: { status: 400 },
+  BUDGET_CATEGORY_WRONG_TYPE: { status: 400, params: ['type'] },
+  BUDGET_EXISTS: { status: 400 },
+  BUDGET_OWN_SHARE_ONLY_EXPENSE: { status: 400 },
+  BUDGET_END_BEFORE_START: { status: 400 },
+  CATEGORY_GROUP_NAME_RESERVED: { status: 400 },
+  CATEGORY_GROUP_NAME_TAKEN: { status: 409 },
+  CATEGORY_GROUP_ONLY_EXPENSE: { status: 400 },
+  CATEGORY_ESSENTIAL_ONLY_EXPENSE: { status: 400 },
+  REVIEW_KIND_NOT_CANCELLABLE: { status: 400 },
+  REVIEW_MONTH_OUT_OF_RANGE: { status: 400, params: ['from', 'to'] },
+  REVIEW_ESSENTIAL_NOT_CANCELLABLE: { status: 400 },
+  REVIEW_NOTHING_TO_CANCEL: { status: 400 },
+  REVIEW_REDUCE_ONLY_EXPENSE: { status: 400 },
+  REVIEW_LATER_BUDGET: { status: 400, params: ['month'] },
+  REVIEW_RAISE_NEEDS_CONFIRM: { status: 400 },
+  CASH_FLOW_ACCOUNT_NOT_CASH: { status: 400 },
+  CASH_FLOW_CURRENCIES_DIFFER: { status: 400 },
 
   // P49 ticket 12: goals and provisions (create and edit the plan, put money in a goal). The "add" route and "guardar
   // agora" share GOAL_CONTRIBUTION_EXCEEDS_TARGET, with what still fits in the goal in `max` (reais); the decimals of

@@ -1,6 +1,6 @@
 import { prisma } from '../../shared/db/prisma.js';
 import { CASH_ACCOUNT_TYPES, moneyInAccountsCents } from '../accounts/money-definitions.js';
-import { BadRequestError, NotFoundError } from '../../shared/errors/index.js';
+import { CodedError, NotFoundError } from '../../shared/errors/index.js';
 import { addMonthKey } from '../transactions/credit-card-commitment.js';
 import { projectRecurrence, toCents, type ForecastRecurrence, type InvoiceState } from '../transactions/credit-card-invoice-forecast.js';
 import { calculateCreditCardInvoice } from '../transactions/transactions.service.js';
@@ -171,12 +171,12 @@ export async function collectCashFlowEvents(params: { householdId: string; accou
   if (params.accountId) {
     const chosen = accounts.find((a) => a.id === params.accountId);
     if (!chosen) throw new NotFoundError('Account');
-    if (!isCash(chosen)) throw new BadRequestError('The projection is for cash accounts (checking, savings or cash), not cards or investments');
+    if (!isCash(chosen)) throw new CodedError('CASH_FLOW_ACCOUNT_NOT_CASH', 'The projection is for cash accounts (checking, savings or cash), not cards or investments');
     scope = [chosen];
   }
   const currencies = new Set(scope.map((a) => a.currency));
   if (currencies.size > 1) {
-    throw new BadRequestError('The cash accounts use different currencies: ask for one account (accountId)');
+    throw new CodedError('CASH_FLOW_CURRENCIES_DIFFER', 'The cash accounts use different currencies: ask for one account (accountId)');
   }
   const scopeIds = new Set(scope.map((a) => a.id));
   // P36: the money in these accounts, by the one definition (the accounts in scope are cash accounts)

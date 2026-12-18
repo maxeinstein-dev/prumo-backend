@@ -9,7 +9,7 @@
 import type { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { lockCustomCategory } from '../../shared/utils/categoryLock.js';
-import { BadRequestError } from '../../shared/errors/index.js';
+import { CodedError } from '../../shared/errors/index.js';
 import { CategoryName, CategoryType, getCategoriesByType } from '../../shared/enums/index.js';
 import { isCustomCategoryName, normalizeCategoryName, toCustomCategoryName } from '../../shared/utils/categoryHelpers.js';
 import { DEFAULT_GROUPS } from '../category-groups/category-groups.defaults.js';
@@ -59,7 +59,7 @@ export async function markIfStartsEssential(db: Db, householdId: string, categor
  * category is share-locked in the same transaction, so a merge or delete of it cannot leave an orphan mark.
  */
 export async function setEssential(householdId: string, categoryName: string, essential: boolean): Promise<{ categoryName: string; isEssential: boolean }> {
-  const refused = () => new BadRequestError('Only expense categories of the household can be marked essential');
+  const refused = () => new CodedError('CATEGORY_ESSENTIAL_ONLY_EXPENSE', 'Only expense categories of the household can be marked essential');
   if (!isCustomCategoryName(categoryName) && !getCategoriesByType(CategoryType.EXPENSE).includes(categoryName as CategoryName)) throw refused();
   await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
     if (isCustomCategoryName(categoryName)) {

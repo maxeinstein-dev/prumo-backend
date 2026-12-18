@@ -1,9 +1,5 @@
 {
   "modules/auth/local.service.ts": 2,
-  "modules/budgets/budgets.service.ts": 7,
-  "modules/categories/categories.essential.service.ts": 1,
-  "modules/category-groups/category-groups.service.ts": 5,
-  "modules/dashboard/cash-flow.loader.ts": 2,
   "modules/households/households.service.ts": 21,
   "modules/investments/allocation.ts": 6,
   "modules/investments/fii-data.ts": 3,
@@ -20,7 +16,6 @@
   "modules/payroll/payroll.salary-recurrence.ts": 3,
   "modules/payroll/payroll.service.ts": 25,
   "modules/people/people.common.ts": 1,
-  "modules/review/review.service.ts": 8,
   "modules/transactions/card-ofx-import.routes.ts": 2,
   "modules/transactions/card-ofx-import.service.ts": 22,
   "modules/transactions/card-ofx-review.service.ts": 5,

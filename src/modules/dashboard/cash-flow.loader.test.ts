@@ -259,6 +259,16 @@ describe('loadCashFlow: accounts', () => {
     expect(out.currency).toBe('USD');
   });
 
+  it('P49 ticket 13: the two refusals carry their own code, with the same sentence and status', async () => {
+    setup({ accounts: [account(CHK), account(SAV, { currency: 'USD' }), account(CARD_A, { type: 'CREDIT' })] });
+    await expect(run()).rejects.toMatchObject({
+      code: 'CASH_FLOW_CURRENCIES_DIFFER', statusCode: 400, message: 'The cash accounts use different currencies: ask for one account (accountId)',
+    });
+    await expect(run({ accountId: CARD_A })).rejects.toMatchObject({
+      code: 'CASH_FLOW_ACCOUNT_NOT_CASH', statusCode: 400, message: 'The projection is for cash accounts (checking, savings or cash), not cards or investments',
+    });
+  });
+
   it('an account that is not in the household (or inactive) is 404; a card is 400', async () => {
     setup({ accounts: [account(CHK), account(CARD_A, { type: 'CREDIT' })] });
     await expect(run({ accountId: SAV })).rejects.toMatchObject({ statusCode: 404 });

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { prisma } from '../../shared/db/prisma.js';
 import { Prisma } from '../../generated/prisma/client.js';
-import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/index.js';
+import { CodedError, NotFoundError } from '../../shared/errors/index.js';
 import { CATEGORY_NAME_DISPLAY, CategoryName, CategoryType, getCategoriesByType } from '../../shared/enums/index.js';
 import { isCustomCategoryName, normalizeCategoryName, toCustomCategoryId, toCustomCategoryName } from '../../shared/utils/categoryHelpers.js';
 import { DEFAULT_GROUPS, defaultAssignments, isReservedGroupName } from './category-groups.defaults.js';
@@ -106,12 +106,13 @@ export async function listGroups(householdId: string) {
 }
 
 async function assertNameFree(db: Db, householdId: string, name: string, ignoreId?: string): Promise<void> {
-  if (isReservedGroupName(name)) throw new BadRequestError('"Outros" is the group of the categories without a group');
+  if (isReservedGroupName(name)) throw new CodedError('CATEGORY_GROUP_NAME_RESERVED', '"Outros" is the group of the categories without a group');
   const wanted = normalizeCategoryName(name);
   const siblings = await db.categoryGroup.findMany({ where: { householdId, ...(ignoreId && { id: { not: ignoreId } }) }, select: { name: true } });
-  if (siblings.some((g) => normalizeCategoryName(g.name) === wanted)) throw new ConflictError('A group with this name already exists');
+  if (siblings.some((g) => normalizeCategoryName(g.name) === wanted)) throw nameTakenError();
 }
 
+const nameTakenError = () => new CodedError('CATEGORY_GROUP_NAME_TAKEN', 'A group with this name already exists');
 const nameTaken = (error: unknown) => error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
 
 export async function createGroup(householdId: string, input: { name: string; color?: string | null; isHousing?: boolean }) {
@@ -126,7 +127,7 @@ export async function createGroup(householdId: string, input: { name: string; co
       });
     });
   } catch (error) {
-    if (nameTaken(error)) throw new ConflictError('A group with this name already exists');
+    if (nameTaken(error)) throw nameTakenError();
     throw error;
   }
 }
@@ -154,7 +155,7 @@ export async function updateGroup(groupId: string, householdId: string, input: {
       });
     });
   } catch (error) {
-    if (nameTaken(error)) throw new ConflictError('A group with this name already exists');
+    if (nameTaken(error)) throw nameTakenError();
     throw error;
   }
 }
@@ -184,7 +185,7 @@ async function isExpenseCategory(db: Db, householdId: string, categoryName: stri
 export async function assignCategory(householdId: string, categoryName: string, groupId: string | null) {
   await ensureDefaultGroups(householdId);
   return prisma.$transaction(async (tx: Db) => {
-    if (!(await isExpenseCategory(tx, householdId, categoryName))) throw new BadRequestError('Only expense categories of the household can be grouped');
+    if (!(await isExpenseCategory(tx, householdId, categoryName))) throw new CodedError('CATEGORY_GROUP_ONLY_EXPENSE', 'Only expense categories of the household can be grouped');
     if (groupId === null) {
       await tx.categoryGroupAssignment.deleteMany({ where: { householdId, categoryName } });
       return { categoryName, groupId: null };

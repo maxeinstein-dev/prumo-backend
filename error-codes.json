@@ -99,8 +99,35 @@
     "params": []
   },
   {
+    "code": "BUDGET_AMOUNT_OR_PERCENT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "BUDGET_CATEGORY_WRONG_TYPE",
+    "status": 400,
+    "params": [
+      "type"
+    ]
+  },
+  {
+    "code": "BUDGET_END_BEFORE_START",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "BUDGET_EXISTS",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "BUDGET_NOT_FOUND",
     "status": 404,
+    "params": []
+  },
+  {
+    "code": "BUDGET_OWN_SHARE_ONLY_EXPENSE",
+    "status": 400,
     "params": []
   },
   {
@@ -295,8 +322,38 @@
     ]
   },
   {
+    "code": "CASH_FLOW_ACCOUNT_NOT_CASH",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CASH_FLOW_CURRENCIES_DIFFER",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CATEGORY_ESSENTIAL_ONLY_EXPENSE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CATEGORY_GROUP_NAME_RESERVED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CATEGORY_GROUP_NAME_TAKEN",
+    "status": 409,
+    "params": []
+  },
+  {
     "code": "CATEGORY_GROUP_NOT_FOUND",
     "status": 404,
+    "params": []
+  },
+  {
+    "code": "CATEGORY_GROUP_ONLY_EXPENSE",
+    "status": 400,
     "params": []
   },
   {
@@ -904,6 +961,46 @@
   },
   {
     "code": "REQUEST_INCOMPLETE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "REVIEW_ESSENTIAL_NOT_CANCELLABLE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "REVIEW_KIND_NOT_CANCELLABLE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "REVIEW_LATER_BUDGET",
+    "status": 400,
+    "params": [
+      "month"
+    ]
+  },
+  {
+    "code": "REVIEW_MONTH_OUT_OF_RANGE",
+    "status": 400,
+    "params": [
+      "from",
+      "to"
+    ]
+  },
+  {
+    "code": "REVIEW_NOTHING_TO_CANCEL",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "REVIEW_RAISE_NEEDS_CONFIRM",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "REVIEW_REDUCE_ONLY_EXPENSE",
     "status": 400,
     "params": []
   },
