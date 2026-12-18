@@ -133,7 +133,7 @@ describe('POST /transactions/import/preview', () => {
     const res = await upload('extrato.pdf', 'x');
 
     expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ success: false, error: { code: 'BAD_REQUEST' } });
+    expect(res.json()).toMatchObject({ success: false, error: { code: 'IMPORT_FILE_TYPE_UNSUPPORTED' } });
     expect(mockedPreview).not.toHaveBeenCalled();
   });
 
@@ -321,7 +321,7 @@ describe('POST /transactions/import/preview with a card invoice', () => {
     const res = await uploadAs('CREDIT', 'Fatura_2026-11-09.ofx', CARD_INVOICE);
 
     expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ success: false, error: { code: 'BAD_REQUEST' } });
+    expect(res.json()).toMatchObject({ success: false, error: { code: 'IMPORT_FILE_IS_CARD_INVOICE' } });
     expect(res.json().error.message).toContain('/transactions/import/card-ofx/preview');
     expect(mockedPreview).not.toHaveBeenCalled();
   });

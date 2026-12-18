@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 
 import { decodeCsvBuffer } from '../../../shared/csv/grid.js';
-import { BadRequestError } from '../../../shared/errors/app-error.js';
+import { CodedError } from '../../../shared/errors/app-error.js';
 import { OFX_DEFAULT_DESCRIPTION, parseOfxDate } from './ofx.parser.js';
 
 /** purchase: negative amount; refund: positive credit; discount: "Desconto Antecipação"; payment: "Pagamento recebido". */
@@ -223,13 +223,14 @@ function cutMemo(memo: string): string {
 /**
  * Parse a credit card invoice in OFX. The buffer is read as UTF-8 and, when it is not valid UTF-8, as windows-1252
  * (the CHARSET header is not trusted: Nubank declares 1252 and writes UTF-8).
- * @throws BadRequestError (400) when the file holds no credit card statement (`CCSTMTRS`).
+ * @throws IMPORT_FILE_NOT_CARD_OFX (400) when the file holds no credit card statement (`CCSTMTRS`).
  */
 export function parseCardOfx(input: Buffer | string): CardOfxStatement {
   const text = typeof input === 'string' ? input : decodeCsvBuffer(input).text;
   const statement = section(text, 'CCSTMTRS');
   if (statement === null) {
-    throw new BadRequestError(
+    throw new CodedError(
+      'IMPORT_FILE_NOT_CARD_OFX',
       'Not a credit card invoice: the OFX has no credit card statement (CCSTMTRS). Bank account statements go to POST /transactions/import/preview.',
     );
   }

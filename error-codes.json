@@ -351,6 +351,71 @@
     ]
   },
   {
+    "code": "CARD_OFX_AMOUNT_UPDATE_BLOCKED",
+    "status": 400,
+    "params": [
+      "description",
+      "block"
+    ]
+  },
+  {
+    "code": "CARD_OFX_OTHER_PERSON_KIND",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CARD_OFX_PAYMENT_ACCOUNT_REQUIRED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CARD_OFX_PERSON_INACTIVE",
+    "status": 400,
+    "params": [
+      "name"
+    ]
+  },
+  {
+    "code": "CARD_OFX_PREVIEW_STALE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CARD_OFX_REVIEW_ACTION_REPEATED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CARD_OFX_REVIEW_MOVE_NEEDS_ACCOUNT",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CARD_OFX_REVIEW_MOVE_TO_CARD",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CARD_OFX_REVIEW_TOO_MANY",
+    "status": 400,
+    "params": [
+      "max"
+    ]
+  },
+  {
+    "code": "CARD_OFX_SELECTION_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "CARD_OFX_TOO_MANY_LINES",
+    "status": 400,
+    "params": [
+      "count",
+      "max"
+    ]
+  },
+  {
     "code": "CASH_FLOW_ACCOUNT_NOT_CASH",
     "status": 400,
     "params": []
@@ -534,6 +599,61 @@
   },
   {
     "code": "HOUSEHOLD_REQUIRED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "IMPORT_ALREADY_RUNNING",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "IMPORT_CSV_COLUMNS_REPEATED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "IMPORT_CSV_HEADER_MISSING",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "IMPORT_CSV_MAPPING_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "IMPORT_FILE_EMPTY",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "IMPORT_FILE_IS_CARD_INVOICE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "IMPORT_FILE_MISSING",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "IMPORT_FILE_MIXED_OFX",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "IMPORT_FILE_NOT_CARD_OFX",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "IMPORT_FILE_NOT_OFX",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "IMPORT_FILE_TYPE_UNSUPPORTED",
     "status": 400,
     "params": []
   },

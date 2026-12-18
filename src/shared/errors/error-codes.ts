@@ -389,6 +389,34 @@ export const ERROR_CODES = {
   PAYROLL_SIMULATION_OUT_OF_REACH: { status: 400 },
   PAYROLL_EVENTS_RANGE_INVALID: { status: 400 },
   PAYROLL_FORECAST_ONLY_CLT: { status: 400 },
+  // P49 ticket 17: importing the card bill by OFX (preview, confirm), the review of the bill and the statement import
+  // by OFX or CSV. What the confirm checks of the echo of the preview (month, lines, refs, groups, closing date) is
+  // CARD_OFX_PREVIEW_STALE; marks that do not fit together are CARD_OFX_SELECTION_INVALID. Reused: ACCOUNT_NOT_CREDIT_CARD
+  // and ACCOUNT_SOURCE_UNAVAILABLE/ACCOUNT_DESTINATION_UNAVAILABLE (ticket 10), INVOICE_PAY_FROM_CARD (ticket 09).
+  // `count`/`max` are numbers of lines or actions; `name` is a person; `description` is the card's row and `block` why
+  // its amount cannot change (split, installment, recurrence).
+  IMPORT_FILE_MISSING: { status: 400 },
+  IMPORT_FILE_NOT_OFX: { status: 400 },
+  IMPORT_FILE_TYPE_UNSUPPORTED: { status: 400 },
+  IMPORT_FILE_EMPTY: { status: 400 },
+  IMPORT_FILE_NOT_CARD_OFX: { status: 400 },
+  IMPORT_FILE_IS_CARD_INVOICE: { status: 400 },
+  IMPORT_FILE_MIXED_OFX: { status: 400 },
+  IMPORT_ALREADY_RUNNING: { status: 409 },
+  IMPORT_CSV_MAPPING_INVALID: { status: 400 },
+  IMPORT_CSV_COLUMNS_REPEATED: { status: 400 },
+  IMPORT_CSV_HEADER_MISSING: { status: 400 },
+  CARD_OFX_TOO_MANY_LINES: { status: 400, params: ['count', 'max'] },
+  CARD_OFX_PREVIEW_STALE: { status: 400 },
+  CARD_OFX_SELECTION_INVALID: { status: 400 },
+  CARD_OFX_OTHER_PERSON_KIND: { status: 400 },
+  CARD_OFX_PERSON_INACTIVE: { status: 400, params: ['name'] },
+  CARD_OFX_PAYMENT_ACCOUNT_REQUIRED: { status: 400 },
+  CARD_OFX_AMOUNT_UPDATE_BLOCKED: { status: 400, params: ['description', 'block'] },
+  CARD_OFX_REVIEW_TOO_MANY: { status: 400, params: ['max'] },
+  CARD_OFX_REVIEW_ACTION_REPEATED: { status: 400 },
+  CARD_OFX_REVIEW_MOVE_NEEDS_ACCOUNT: { status: 400 },
+  CARD_OFX_REVIEW_MOVE_TO_CARD: { status: 400 },
 
   // Open Finance (Pluggy failures)
   OPEN_FINANCE_NOT_CONFIGURED: { status: 503 },
