@@ -1,7 +1,4 @@
 {
-  "modules/accounts/account-valuations.ts": 1,
-  "modules/accounts/accounts.routes.ts": 1,
-  "modules/accounts/accounts.service.ts": 8,
   "modules/auth/local.service.ts": 2,
   "modules/budgets/budgets.service.ts": 7,
   "modules/captures/capture-yield.ts": 1,
@@ -53,7 +50,6 @@
   "modules/transactions/maxfin-realign.service.ts": 8,
   "modules/transactions/parsers/csv.parser.ts": 2,
   "modules/transactions/parsers/ofx-card.parser.ts": 1,
-  "shared/services/balance.service.ts": 15,
   "shared/xlsx/workbook.ts": 4,
   "shared/xlsx/xml-scanner.ts": 1,
   "shared/xlsx/zip.ts": 4

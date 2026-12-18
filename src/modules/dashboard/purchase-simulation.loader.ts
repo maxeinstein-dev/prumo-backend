@@ -62,7 +62,7 @@ export async function loadPurchaseSimulation(params: PurchaseSimulationParams): 
   let accountClosing: number | null = null;
   if (params.accountId) {
     const account = await prisma.account.findFirst({ where: { id: params.accountId, householdId } });
-    if (!account) throw new NotFoundError('Account not found');
+    if (!account) throw new NotFoundError('Account');
     if (account.type === 'CREDIT') accountClosing = effectiveClosingDay(account);
   }
   // A card purchase on or after the closing day goes to the next invoice (like the installment screen does)

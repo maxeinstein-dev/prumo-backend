@@ -1,6 +1,6 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../db/prisma.js';
-import { BadRequestError } from '../errors/index.js';
+import { CodedError } from '../errors/index.js';
 import { AccountType, TransactionType } from '../enums/index.js';
 import { withoutPaymentMarkerWhere } from '../../modules/transactions/invoice-payment-link.js';
 
@@ -42,18 +42,18 @@ export async function validateBalanceInvariants(accountId: string): Promise<bool
 
   // Invariant 1: available_balance >= 0
   if (available < 0) {
-    throw new BadRequestError(`Available balance cannot be negative for account ${accountId}`);
+    throw new CodedError('ACCOUNT_BALANCE_INCONSISTENT', `Available balance cannot be negative for account ${accountId}`);
   }
 
   // Invariant 2: allocated_balance <= total_balance
   if (allocated > total) {
-    throw new BadRequestError(`Allocated balance cannot exceed total balance for account ${accountId}`);
+    throw new CodedError('ACCOUNT_BALANCE_INCONSISTENT', `Allocated balance cannot exceed total balance for account ${accountId}`);
   }
 
   // Invariant 3: total_balance = available_balance + allocated_balance (with small tolerance for floating point)
   const sum = available + allocated;
   if (Math.abs(total - sum) > 0.01) {
-    throw new BadRequestError(`Balance inconsistency detected for account ${accountId}: total=${total}, available=${available}, allocated=${allocated}`);
+    throw new CodedError('ACCOUNT_BALANCE_INCONSISTENT', `Balance inconsistency detected for account ${accountId}: total=${total}, available=${available}, allocated=${allocated}`);
   }
 
   return true;
@@ -84,7 +84,7 @@ export async function updateAccountBalances(
   // Validate all accounts exist
   for (const update of updates) {
     if (!accountMap.has(update.accountId)) {
-      throw new BadRequestError(`Account ${update.accountId} not found`);
+      throw new CodedError('ACCOUNT_UNAVAILABLE', `Account ${update.accountId} not found`);
     }
   }
 
@@ -110,11 +110,11 @@ export async function updateAccountBalances(
 
     // Validate invariants before update
     if (newAvailable < 0) {
-      throw new BadRequestError(`Insufficient available balance in account ${update.accountId}`);
+      throw new CodedError('ACCOUNT_INSUFFICIENT_BALANCE', `Insufficient available balance in account ${update.accountId}`, { available: currentAvailable });
     }
 
     if (newAllocated < 0) {
-      throw new BadRequestError(`Allocated balance cannot be negative for account ${update.accountId}`);
+      throw new CodedError('ACCOUNT_INSUFFICIENT_ALLOCATED', `Allocated balance cannot be negative for account ${update.accountId}`, { allocated: currentAllocated });
     }
 
     // For balance (legacy field): 
@@ -158,7 +158,7 @@ export async function updateBalanceForNormalTransaction(
   });
   
   if (!account) {
-    throw new BadRequestError(`Account ${accountId} not found`);
+    throw new CodedError('ACCOUNT_UNAVAILABLE', `Account ${accountId} not found`);
   }
   
   // Calculate new values ensuring consistency
@@ -191,7 +191,7 @@ export async function applyTransfer(
   amount: number
 ): Promise<void> {
   if (fromAccountId === toAccountId) {
-    throw new BadRequestError('Cannot transfer to the same account');
+    throw new CodedError('TRANSFER_SAME_ACCOUNT', 'Cannot transfer to the same account');
   }
 
   // Verify both accounts exist and are active
@@ -207,18 +207,18 @@ export async function applyTransfer(
   ]);
 
   if (!fromAccount) {
-    throw new BadRequestError('Source account not found or inactive');
+    throw new CodedError('ACCOUNT_SOURCE_UNAVAILABLE', 'Source account not found or inactive');
   }
 
   if (!toAccount) {
-    throw new BadRequestError('Destination account not found or inactive');
+    throw new CodedError('ACCOUNT_DESTINATION_UNAVAILABLE', 'Destination account not found or inactive');
   }
 
   // Verify sufficient available balance (only for non-credit accounts)
   if (fromAccount.type !== AccountType.CREDIT) {
     const currentAvailable = fromAccount.availableBalance.toNumber();
     if (currentAvailable < amount) {
-      throw new BadRequestError('Insufficient available balance');
+      throw new CodedError('ACCOUNT_INSUFFICIENT_BALANCE', 'Insufficient available balance', { available: currentAvailable });
     }
   }
 
@@ -257,12 +257,12 @@ export async function applyDeallocation(
   });
 
   if (!account) {
-    throw new BadRequestError('Source account not found or inactive');
+    throw new CodedError('ACCOUNT_SOURCE_UNAVAILABLE', 'Source account not found or inactive');
   }
 
   const currentAllocated = account.allocatedBalance.toNumber();
   if (currentAllocated < amount) {
-    throw new BadRequestError('Insufficient allocated balance for deallocation');
+    throw new CodedError('ACCOUNT_INSUFFICIENT_ALLOCATED', 'Insufficient allocated balance for deallocation', { allocated: currentAllocated });
   }
 
   // Verify credit card exists
@@ -272,7 +272,7 @@ export async function applyDeallocation(
   });
 
   if (!creditCard) {
-    throw new BadRequestError('Credit card not found or inactive');
+    throw new CodedError('ACCOUNT_CARD_UNAVAILABLE', 'Credit card not found or inactive');
   }
 
   // Apply deallocation: move from allocated back to available
@@ -321,7 +321,7 @@ export async function recalculateCreditCardLimit(
   });
 
   if (!creditCard || creditCard.type !== AccountType.CREDIT) {
-    throw new BadRequestError('Account is not a credit card');
+    throw new CodedError('ACCOUNT_NOT_CREDIT_CARD', 'Account is not a credit card');
   }
 
   // Get paid debt from account balance (transactions marked as paid)

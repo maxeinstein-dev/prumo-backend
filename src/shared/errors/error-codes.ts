@@ -113,6 +113,21 @@ export const ERROR_CODES = {
   ACCOUNT_USE_NOT_ALLOWED: { status: 403 },
   ACCOUNT_OWNER_NOT_SHARING: { status: 403 },
 
+  // P49 ticket 10: accounts and balances (create and edit an account, transfer, the balance service, the market value)
+  ACCOUNT_HOUSEHOLD_REQUIRED: { status: 400 },
+  ACCOUNT_LINK_NOT_BANK: { status: 400 },
+  ACCOUNT_OWNER_ONLY_INVESTMENT: { status: 400 },
+  ACCOUNT_OWNER_NOT_MEMBER: { status: 400 },
+  ACCOUNT_VALUATION_ONLY_INVESTMENT: { status: 400 },
+  ACCOUNT_INSUFFICIENT_BALANCE: { status: 400, params: ['available'] },
+  ACCOUNT_INSUFFICIENT_ALLOCATED: { status: 400, params: ['allocated'] },
+  ACCOUNT_UNAVAILABLE: { status: 400 },
+  ACCOUNT_SOURCE_UNAVAILABLE: { status: 400 },
+  ACCOUNT_DESTINATION_UNAVAILABLE: { status: 400 },
+  ACCOUNT_CARD_UNAVAILABLE: { status: 400 },
+  ACCOUNT_NOT_CREDIT_CARD: { status: 400 },
+  ACCOUNT_BALANCE_INCONSISTENT: { status: 400 },
+
   // Open Finance (Pluggy failures)
   OPEN_FINANCE_NOT_CONFIGURED: { status: 503 },
   OPEN_FINANCE_AUTH_FAILED: { status: 502 },
@@ -126,7 +141,7 @@ export type ErrorCode = keyof typeof ERROR_CODES;
 
 /**
  * The `NotFoundError(resource)` labels (as they are written in the code) that name a resource the app knows. A label
- * outside the list keeps `NOT_FOUND`. 'Account not found' is a label that already says "not found" (fixed in ticket 10).
+ * outside the list keeps `NOT_FOUND`.
  */
 export const NOT_FOUND_RESOURCES: Readonly<Record<string, ErrorCode>> = {
   Account: 'ACCOUNT_NOT_FOUND',
@@ -135,7 +150,6 @@ export const NOT_FOUND_RESOURCES: Readonly<Record<string, ErrorCode>> = {
   'Credit card account': 'ACCOUNT_NOT_FOUND',
   'Investment account': 'ACCOUNT_NOT_FOUND',
   Card: 'ACCOUNT_NOT_FOUND',
-  'Account not found': 'ACCOUNT_NOT_FOUND',
   Transaction: 'TRANSACTION_NOT_FOUND',
   Transactions: 'TRANSACTION_NOT_FOUND',
   'Payment transaction': 'TRANSACTION_NOT_FOUND',

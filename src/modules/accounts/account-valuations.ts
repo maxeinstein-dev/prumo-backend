@@ -1,7 +1,7 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { z } from 'zod';
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError, NotFoundError } from '../../shared/errors/index.js';
+import { CodedError, NotFoundError } from '../../shared/errors/index.js';
 import { AccountType } from '../../shared/enums/index.js';
 import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
@@ -66,7 +66,7 @@ export async function listValuations(accountId: string, householdId: string): Pr
 export async function saveValuation(accountId: string, householdId: string, body: ValuationBody): Promise<ValuationView> {
   const account = await accountOf(accountId, householdId);
   if (account.type !== AccountType.INVESTMENT) {
-    throw new BadRequestError('Only an investment account has a market value');
+    throw new CodedError('ACCOUNT_VALUATION_ONLY_INVESTMENT', 'Only an investment account has a market value');
   }
   const date = new Date(`${body.date}T00:00:00.000Z`);
   const amount = new Prisma.Decimal(body.amount);
