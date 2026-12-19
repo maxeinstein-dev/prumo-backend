@@ -27,6 +27,15 @@ describe('capture installments: references', () => {
     expect(isCaptureFutureRef('maxfin:2026-10:credit:3:f1')).toBe(false);
     expect(isCaptureFutureRef(null)).toBe(false);
   });
+
+  it('P50 03: recognises the future installments of a capture from Open Finance (notif:of:<line id>:f<i>)', () => {
+    expect(isCaptureFutureRef('notif:of:abc123:f1')).toBe(true);
+    expect(isCaptureFutureRef(captureInstallmentRef('of:eeeeeeee-0000-4000-8000-000000000001', 3))).toBe(true);
+    expect(isCaptureFutureRef('notif:of:abc123')).toBe(false);
+    expect(isCaptureFutureRef('notif:of:abc123:f')).toBe(false);
+    expect(isCaptureFutureRef('notif:of:abc:123:f1')).toBe(false);
+    expect(isCaptureFutureRef('notif:xx:abc123:f1')).toBe(false);
+  });
 });
 
 describe('capture installments: amounts in cents', () => {

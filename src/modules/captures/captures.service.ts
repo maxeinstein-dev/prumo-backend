@@ -7,7 +7,7 @@ import { createInstallmentRowsInTx, createTransaction, createTransfer, getTransa
 import type { CreateTransactionInput } from '../transactions/transactions.schema.js';
 import { checkNewTransactionSplit, writeNewTransactionSharesInTx } from '../people/shares.service.js';
 import { buildCategoryHints, type CategoryHints } from './capture-category.js';
-import { buildSuggestion, parsedKind, suggestedPlace, type SuggestionCardRule, type SuggestionRule } from './capture-suggestion.js';
+import { buildSuggestion, parsedKind, suggestedPlace, type SuggestionCard, type SuggestionCardRule, type SuggestionRule } from './capture-suggestion.js';
 import { quickConfirmBody, type QuickConfirmBody, type QuickRefusal } from './capture-quick.js';
 import { PARSED_PACKAGES, PARSER_VERSION, parseCapture, type ParsedCapture } from './parsers/index.js';
 import { captureLocationOf, locationColumns } from './capture-location.js';
@@ -257,10 +257,11 @@ function toCaptureDto(
   transferPair: TransferPairDto | null = null,
   investment?: InvestmentHint,
   mayPayBills = false,
+  cards?: ReadonlyMap<string, SuggestionCard>,
 ) {
   // Explicit fields: the rows of the transition routes also carry the dedupKey, which is not part of the API.
   const { id, package: pkg, title, text, postedAt, status, parsed, transactionId } = row;
-  return { id, package: pkg, title, text, postedAt, status, parsed, transactionId, location: captureLocationOf(row), suggestion: { ...buildSuggestion(row, rules, cardRules, hints), ...(investment ? { investment } : {}) }, transferPair, mayPayBills };
+  return { id, package: pkg, title, text, postedAt, status, parsed, transactionId, location: captureLocationOf(row), suggestion: { ...buildSuggestion(row, rules, cardRules, hints, cards), ...(investment ? { investment } : {}) }, transferPair, mayPayBills };
 }
 
 /**
@@ -337,22 +338,30 @@ const CAPTURE_ORDER: Prisma.CapturedNotificationOrderByWithRelationInput[] = [{ 
  * names (capture-bank-accounts.ts). The rules screen still lists only the ones the user set.
  */
 async function loadSuggestionRules(householdId: string) {
+  return (await loadSuggestionContext(householdId)).rules;
+}
+
+/** The account rules and, from the same query, the closing and due days of the cards (P50 03: the bank's bill). */
+async function loadSuggestionContext(householdId: string) {
   const [rules, accounts] = await Promise.all([
     prisma.captureAccountRule.findMany({ where: { householdId }, select: { package: true, kind: true, accountId: true } }),
-    prisma.account.findMany({ where: { householdId, isActive: true }, select: { id: true, name: true, type: true } }),
+    prisma.account.findMany({ where: { householdId, isActive: true }, select: { id: true, name: true, type: true, closingDay: true, dueDay: true } }),
   ]);
-  return effectiveAccountRules(rules, accounts);
+  const cards = new Map<string, SuggestionCard>(
+    accounts.filter((a) => a.type === 'CREDIT').map((a) => [a.id, { closingDay: a.closingDay ?? null, dueDay: a.dueDay ?? null }]),
+  );
+  return { rules: effectiveAccountRules(rules, accounts), cards };
 }
 
 export async function listCaptures(householdId: string, query: { status: CaptureStatusValue; cursor?: string; limit: number }) {
-  const [rows, rules, cardRules] = await Promise.all([
+  const [rows, { rules, cards }, cardRules] = await Promise.all([
     prisma.capturedNotification.findMany({
       where: { householdId, status: query.status },
       select: CAPTURE_SELECT,
       orderBy: CAPTURE_ORDER,
       ...buildPaginationArgs({ cursor: query.cursor, limit: query.limit }),
     }),
-    loadSuggestionRules(householdId),
+    loadSuggestionContext(householdId),
     prisma.captureCardRule.findMany({ where: { householdId }, select: { package: true, cardLast4: true, accountId: true } }),
   ]);
   const page = createPaginatedResponse(rows, query.limit);
@@ -365,7 +374,7 @@ export async function listCaptures(householdId: string, query: { status: Capture
   ]);
   return {
     data: page.data.map((row) =>
-      toCaptureDto(row, rules, cardRules, hints, pairs.get(row.id) ?? null, investments.get(row.id), bills.has(row.id))),
+      toCaptureDto(row, rules, cardRules, hints, pairs.get(row.id) ?? null, investments.get(row.id), bills.has(row.id), cards)),
     pagination: page.pagination,
   };
 }

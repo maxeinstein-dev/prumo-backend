@@ -153,6 +153,10 @@ function matches(record: Record<string, unknown>, where: Where | undefined): boo
       if (!(condition as Where[]).some((c) => matches(record, c))) return false;
       continue;
     }
+    if (key === 'NOT') {
+      if (matches(record, condition as Where)) return false;
+      continue;
+    }
     const value = record[key];
     if (condition === null) {
       if (value !== null && value !== undefined) return false;

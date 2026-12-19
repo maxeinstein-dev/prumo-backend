@@ -2,6 +2,8 @@ import { CARD_LAST4_PATTERN, type CaptureKind } from './captures.schema.js';
 import type { CaptureWarning } from './parsers/types.js';
 import { OPEN_FINANCE_PACKAGE } from './open-finance-package.js';
 import type { CategoryHints, CategorySource } from './capture-category.js';
+import { effectiveClosingDay } from '../accounts/closing-day.js';
+import { dueMonthOf, invoiceMonthOf } from '../open-finance/open-finance.installments.js';
 
 /**
  * What the web app pre-fills when a capture is opened as a draft. Type, amount and description come from the parser
@@ -23,6 +25,24 @@ export interface CaptureSuggestion {
   cardLast4: string | null;
   /** Something the user should look at before confirming (e.g. money that may come from another own account). */
   warning: CaptureWarning | null;
+  /**
+   * P50 03: the number of installments the reading knows (2..24; a purchase in installments the bank listed), else null.
+   * `amount` is then the TOTAL of the purchase, as the confirm body takes it.
+   */
+  installments: number | null;
+  /** Reais of one installment, as the bank charged it; null when unknown. Informative: the confirm splits by P31. */
+  installmentAmount: number | null;
+  /**
+   * P50 03: the month ('YYYY-MM') of the bill the bank puts installment 1 in, ONLY when Prumo would put it in another one
+   * (the card's closing and due days, on the day of the capture). The screen warns; nothing changes by itself.
+   */
+  bankInvoiceMonth: string | null;
+}
+
+/** The closing and due days of a card, to tell the bill a capture's purchase falls in. */
+export interface SuggestionCard {
+  closingDay: number | null;
+  dueDay: number | null;
 }
 
 export interface SuggestionRule {
@@ -88,11 +108,32 @@ function ownAccount(capture: SuggestionInput): string | null {
   return typeof accountId === 'string' && accountId.length > 0 ? accountId : null;
 }
 
+const SAO_PAULO_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/** 2..24 installments the reading carries, else null. */
+function suggestedInstallments(parsed: unknown): number | null {
+  const n = parsedField(parsed, 'installments');
+  return typeof n === 'number' && Number.isInteger(n) && n >= 2 && n <= 24 ? n : null;
+}
+
+/** The bank's bill of installment 1 when it is not the one Prumo computes for the capture's day (P50 03). */
+function bankInvoiceMonth(capture: SuggestionInput, accountId: string | null, cards: ReadonlyMap<string, SuggestionCard> | undefined): string | null {
+  const billMonth = parsedField(capture.parsed, 'billMonth');
+  if (capture.package !== OPEN_FINANCE_PACKAGE || typeof billMonth !== 'string' || !/^\d{4}-\d{2}$/.test(billMonth)) return null;
+  const card = accountId ? cards?.get(accountId) : undefined;
+  if (!card || (!card.closingDay && !card.dueDay)) return null;
+  const day = SAO_PAULO_DAY.format(capture.postedAt);
+  const prumo = dueMonthOf(invoiceMonthOf(day, effectiveClosingDay(card)), card);
+  return prumo === billMonth ? null : billMonth;
+}
+
 export function buildSuggestion(
   capture: SuggestionInput,
   rules: readonly SuggestionRule[],
   cardRules: readonly SuggestionCardRule[] = [],
-  hints?: CategoryHints
+  hints?: CategoryHints,
+  /** P50 03: closing and due days of the cards, by account id (only to tell the bank's bill apart). */
+  cards?: ReadonlyMap<string, SuggestionCard>,
 ): CaptureSuggestion {
   const kind = parsedKind(capture.parsed);
   const rawLast4 = parsedField(capture.parsed, 'cardLast4');
@@ -105,9 +146,12 @@ export function buildSuggestion(
   const place = suggestedPlace(capture.parsed);
   const knownType = type === 'INCOME' || type === 'EXPENSE' ? type : null;
   const hint = hints && knownType && place ? hints.lookup(knownType, place) : null;
+  const accountId = ownAccount(capture) ?? cardRule?.accountId ?? rule?.accountId ?? null;
+  const installments = suggestedInstallments(capture.parsed);
+  const partCents = parsedField(capture.parsed, 'installmentAmountCents');
   return {
     type: knownType,
-    accountId: ownAccount(capture) ?? cardRule?.accountId ?? rule?.accountId ?? null,
+    accountId,
     categoryName: hint?.categoryName ?? null,
     categorySource: hint?.source ?? null,
     amount: suggestedAmount(capture.parsed),
@@ -115,5 +159,8 @@ export function buildSuggestion(
     date: capture.postedAt.toISOString(),
     cardLast4,
     warning: WARNINGS.find((w) => w === warning) ?? null,
+    installments,
+    installmentAmount: installments && typeof partCents === 'number' && Number.isSafeInteger(partCents) && partCents > 0 ? partCents / 100 : null,
+    bankInvoiceMonth: installments ? bankInvoiceMonth(capture, accountId, cards) : null,
   };
 }

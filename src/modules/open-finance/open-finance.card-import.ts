@@ -10,9 +10,16 @@
  *   only referenced, never drafted) and when no notification of it is waiting in the box, it becomes a PENDING capture
  *   of the 'open-finance' package (`kind: 'CARD_PURCHASE'`, the Prumo card in `accountId`).
  *
+ * Purchases in installments (P50 03): Pluggy lists each installment as a line (`creditCardMetadata`). Only installment 1
+ * of N may become a capture, already in N installments (the total of the purchase, the value of each one and the bill
+ * month the bank gives it); confirming it creates the whole series (captures.service, confirmInInstallments). An
+ * installment Prumo already has (same card, number, plan size and value, 1 cent apart) only gets the reference; the
+ * installments 2 to N never become captures (a series that starts in the middle stays in the installment check, L7).
+ * Installment 1 of a purchase Prumo has as one expense of the whole total is left alone (P50 06 will offer the fix).
+ *
  * PENDING lines are left for a later run (Pluggy may change their id or value when it posts them); credits (refunds,
- * "Pagamento recebido") and installments are other tickets (P50 07 and 03). A card that cannot be read is reported and
- * does not stop the import of the bank accounts. Plans only: the caller writes the rows.
+ * "Pagamento recebido") are another ticket (P50 07). A card that cannot be read is reported and does not stop the import
+ * of the bank accounts. Plans only: the caller writes the rows.
  */
 import type { AnalyzeLink } from './open-finance.analyze.js';
 import { PluggyError, type PluggyClient } from './pluggy.client.js';
@@ -20,6 +27,15 @@ import { PluggyError, type PluggyClient } from './pluggy.client.js';
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** How far the Prumo purchase may be from the bank's day (the notification, the OFX and the bank may disagree). */
 export const CARD_MATCH_DAYS = 3;
+/**
+ * How far an installment 2..N of Prumo may be from the bank's line of the same number: the bank and Prumo date the later
+ * installments differently (the purchase day a month later, or the eve of the closing day), never more than a cycle apart.
+ */
+export const INSTALLMENT_MATCH_DAYS = 35;
+/** Installments 1 cent apart are the same (the leftover cents of the division go to the first one, P31). */
+const INSTALLMENT_TOLERANCE_CENTS = 1;
+/** The most installments a capture is confirmed in (confirmCaptureSchema). */
+const MAX_CAPTURE_INSTALLMENTS = 24;
 const REF_PREFIX = 'pluggy:';
 
 const SAO_PAULO_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -28,7 +44,15 @@ export interface CardImportDb {
   openFinanceLink: { update(args: unknown): Promise<unknown> };
   transaction: {
     findMany(args: unknown): Promise<
-      Array<{ id: string; type: string; accountId: string | null; amount: unknown; date: Date; totalInstallments?: number | null }>
+      Array<{
+        id: string;
+        type: string;
+        accountId: string | null;
+        amount: unknown;
+        date: Date;
+        totalInstallments?: number | null;
+        installmentNumber?: number | null;
+      }>
     >;
   };
 }
@@ -43,6 +67,10 @@ export interface CardLine {
   description: string;
   posted: boolean;
   cardLast4: string | null;
+  /** The installment this line is (P50 03); absent for a purchase paid at once. */
+  installment?: { number: number; total: number; billMonth: string | null };
+  /** Cents of the whole purchase, as the bank sends it (`creditCardMetadata.totalAmount`), when it does. */
+  totalCents?: number;
 }
 
 export interface CardImportPlan {
@@ -97,7 +125,8 @@ export async function planCardImport(input: {
     startOf.set(link.accountId, start);
     for (const t of rows) {
       const cents = Math.abs(Math.round(t.amount * 100));
-      if (t.type !== 'DEBIT' || t.installment || cents === 0 || input.handled(t.id)) continue;
+      if (t.type !== 'DEBIT' || cents === 0 || input.handled(t.id)) continue;
+      const totalCents = t.card?.totalAmount ? Math.abs(Math.round(t.card.totalAmount * 100)) : undefined;
       lines.push({
         id: t.id,
         accountId: link.accountId,
@@ -106,6 +135,8 @@ export async function planCardImport(input: {
         description: t.description.trim(),
         posted: t.status === 'POSTED',
         cardLast4: t.card?.cardLast4 ?? null,
+        ...(t.installment ? { installment: t.installment } : {}),
+        ...(totalCents ? { totalCents } : {}),
       });
     }
   }
@@ -120,30 +151,75 @@ export async function planCardImport(input: {
         type: 'EXPENSE',
         date: {
           gte: new Date(`${shiftDay(input.from, -CARD_MATCH_DAYS)}T00:00:00Z`),
-          lte: new Date(`${shiftDay(today, CARD_MATCH_DAYS)}T00:00:00Z`),
+          // The later installments of a series Prumo has are dated up to a cycle after the bank's line.
+          lte: new Date(`${shiftDay(today, INSTALLMENT_MATCH_DAYS)}T00:00:00Z`),
         },
       },
-      select: { id: true, type: true, accountId: true, amount: true, date: true, totalInstallments: true },
+      select: { id: true, type: true, accountId: true, amount: true, date: true, totalInstallments: true, installmentNumber: true },
     })
   )
-    .filter((r) => r.type === 'EXPENSE' && !!r.accountId && cards.includes(r.accountId) && !((r.totalInstallments ?? 1) > 1))
+    .filter((r) => r.type === 'EXPENSE' && !!r.accountId && cards.includes(r.accountId))
     .filter((r) => !input.takenTransactionIds.has(r.id))
-    .map((r) => ({ id: r.id, accountId: r.accountId!, cents: Math.abs(Math.round(Number(r.amount) * 100)), day: ymd(r.date) }));
+    .map((r) => ({
+      id: r.id,
+      accountId: r.accountId!,
+      cents: Math.abs(Math.round(Number(r.amount) * 100)),
+      day: ymd(r.date),
+      total: r.totalInstallments ?? 1,
+      number: r.installmentNumber ?? 1,
+    }));
+  const cash = prumo.filter((p) => p.total <= 1);
+  const parts = prumo.filter((p) => p.total > 1);
   const used = new Set<string>();
+  const nearest = <T extends { id: string; day: string }>(pool: T[], day: string): T | undefined =>
+    pool.sort((a, b) => daysApart(a.day, day) - daysApart(b.day, day) || a.day.localeCompare(b.day) || a.id.localeCompare(b.id))[0];
 
   const ordered = lines.filter((l) => l.posted).sort((a, b) => a.day.localeCompare(b.day) || a.id.localeCompare(b.id));
   for (const line of ordered) {
-    const pair = prumo
-      .filter((p) => !used.has(p.id) && p.accountId === line.accountId && p.cents === line.cents && daysApart(p.day, line.day) <= CARD_MATCH_DAYS)
-      .sort((a, b) => daysApart(a.day, line.day) - daysApart(b.day, line.day) || a.day.localeCompare(b.day) || a.id.localeCompare(b.id))[0];
+    const inst = line.installment;
+    const pair = inst
+      ? nearest(
+          parts.filter(
+            (p) =>
+              !used.has(p.id) &&
+              p.accountId === line.accountId &&
+              p.total === inst.total &&
+              p.number === inst.number &&
+              Math.abs(p.cents - line.cents) <= INSTALLMENT_TOLERANCE_CENTS &&
+              daysApart(p.day, line.day) <= (inst.number === 1 ? CARD_MATCH_DAYS : INSTALLMENT_MATCH_DAYS),
+          ),
+          line.day,
+        )
+      : nearest(
+          cash.filter((p) => !used.has(p.id) && p.accountId === line.accountId && p.cents === line.cents && daysApart(p.day, line.day) <= CARD_MATCH_DAYS),
+          line.day,
+        );
     if (pair) {
       used.add(pair.id);
       plan.refRows.push({ householdId, transactionId: pair.id, ref: `${REF_PREFIX}${line.id}` });
       continue;
     }
+    // Installments 2..N never become captures: only installment 1 opens the purchase.
+    if (inst && (inst.number !== 1 || inst.total > MAX_CAPTURE_INSTALLMENTS)) continue;
     if (line.day < startOf.get(line.accountId)!) continue;
+    if (inst) {
+      const total = line.totalCents && line.totalCents >= line.cents ? line.totalCents : line.cents * inst.total;
+      // Prumo has the purchase as one expense of the whole total: another ticket offers the fix (P50 06), no capture here.
+      const asOne = cash.some((p) => !used.has(p.id) && p.accountId === line.accountId && p.cents === total && daysApart(p.day, line.day) <= CARD_MATCH_DAYS);
+      if (asOne) continue;
+      if (input.waitingInBox('EXPENSE', total, line.day) || input.waitingInBox('EXPENSE', line.cents, line.day)) continue;
+      plan.captures.push(capture(line, { total, installments: inst.total, billMonth: inst.billMonth }));
+      continue;
+    }
     if (input.waitingInBox('EXPENSE', line.cents, line.day)) continue;
-    plan.captures.push({
+    plan.captures.push(capture(line));
+  }
+  return plan;
+
+  /** The capture of a line: a purchase paid at once, or (P50 03) installment 1 with the total, N and the bank's bill. */
+  function capture(line: CardLine, series?: { total: number; installments: number; billMonth: string | null }): CardImportPlan['captures'][number] {
+    const cents = series ? series.total : line.cents;
+    return {
       dedupKey: input.draftKey(line.id),
       text: line.description,
       postedAt: input.postedAt(line.day),
@@ -151,8 +227,11 @@ export async function planCardImport(input: {
         kind: 'CARD_PURCHASE',
         type: 'EXPENSE',
         method: 'CREDIT',
-        amountCents: line.cents,
-        amount: line.cents / 100,
+        amountCents: cents,
+        amount: cents / 100,
+        ...(series
+          ? { installments: series.installments, installmentAmountCents: line.cents, ...(series.billMonth ? { billMonth: series.billMonth } : {}) }
+          : {}),
         description: line.description,
         ...(line.description ? { merchant: line.description } : {}),
         accountId: line.accountId,
@@ -160,7 +239,6 @@ export async function planCardImport(input: {
         pluggyTransactionId: line.id,
         ...(line.cardLast4 ? { cardLast4: line.cardLast4 } : {}),
       },
-    });
+    };
   }
-  return plan;
 }

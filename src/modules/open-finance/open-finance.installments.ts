@@ -9,7 +9,7 @@
  * so both months are the same) the two agreed on every installment when this was written (01/12/2026); a card due
  * before it closes is due the month after its label.
  */
-import { creditCardInvoiceWindow } from '../transactions/credit-card-invoice.service.js';
+import { creditCardInvoiceWindow } from '../transactions/credit-card-invoice-window.js';
 import { normalizeShop } from './installment-ignores.js';
 
 /** Installments 1 cent apart still match: the bank and the OFX already differed by cents on the same purchase. */

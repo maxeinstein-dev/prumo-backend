@@ -358,3 +358,21 @@ describe('applyIgnores: "Ignorar esta diferença" per series (14/12/2026)', () =
     expect(applyIgnores(c, [])).toEqual(c);
   });
 });
+
+describe('compareInstallments: a series confirmed from a bank capture (P50 03)', () => {
+  it('the series the capture confirm creates (the one rule, by invoice) matches every installment the bank lists', async () => {
+    const { installmentDates, installmentAmountsCents } = await import('../transactions/installment-rule.js');
+    // 100,00 in 3x bought on 08/12/2026 on a card closing on the 2nd and due on the 9th.
+    const dates = installmentDates(new Date(2026, 11, 8), 3, CLOSING).map(
+      (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
+    );
+    const cents = installmentAmountsCents(10000, 3);
+    const series = dates.map((date, i) => ({ ...prumo(date, i + 1, 3, cents[i]!), sourceRef: i === 0 ? 'notif:of:linha-1' : `notif:of:linha-1:f${i}` }));
+    // The bank charges 33,33 in each (1 cent less than Prumo's first): still the same installment.
+    const listed = ['2027-01', '2027-02', '2027-03'].map((month, i) => bank(month, i + 1, 3, 3333, i === 0 ? 'POSTED' : 'PENDING'));
+
+    const check = compareInstallments({ prumo: series, bank: listed, closingDay: CLOSING, dueDay: 9, today: '2027-03-10', fromMonth: '2027-01', toMonth: '2027-03' });
+
+    expect(check).toMatchObject({ matched: 3, divergences: [] });
+  });
+});

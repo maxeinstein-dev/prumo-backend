@@ -20,9 +20,12 @@ export function captureInstallmentPlanId(dedupKey: string): string {
   return `${CAPTURE_REF_PREFIX}${dedupKey}`;
 }
 
-/** True for the sourceRef of a future installment of a captured purchase (`notif:<dedupKey>:f<i>`). */
+/**
+ * True for the sourceRef of a future installment of a captured purchase (`notif:<dedupKey>:f<i>`). The dedupKey of a
+ * notification has no ':'; the one of an Open Finance capture is `of:<line id>` (P50 03), so `notif:of:<id>:f<i>` too.
+ */
 export function isCaptureFutureRef(sourceRef: string | null | undefined): boolean {
-  return !!sourceRef && /^notif:[^:]+:f\d+$/.test(sourceRef);
+  return !!sourceRef && /^notif:(?:of:)?[^:]+:f\d+$/.test(sourceRef);
 }
 
 export { installmentAmountsCents, installmentDates } from '../transactions/installment-rule.js';

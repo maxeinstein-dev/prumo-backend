@@ -575,7 +575,8 @@ async function loadCardContext(
   const knownRefs = new Map<string, string>();
   for (const t of createdFromRefs) if (t.sourceRef) knownRefs.set(t.sourceRef, t.id);
   for (const r of externalRefs) knownRefs.set(r.ref, r.transactionId);
-  const linkedTransactionIds = new Set(externalRefs.map((r) => r.transactionId));
+  // A bank line reference (`pluggy:<id>`, Open Finance) is not a statement line: it never makes a row "already linked".
+  const linkedTransactionIds = new Set(externalRefs.filter((r) => !r.ref.startsWith(BANK_LINE_REF_PREFIX)).map((r) => r.transactionId));
   const ofxLinkedIds = new Set(externalRefs.filter((r) => r.ref.startsWith('ofx:')).map((r) => r.transactionId));
 
   // Rows tied to OFX refs the file does not list. Never touched: they hold back look-alike new purchases (the same
@@ -1612,6 +1613,17 @@ async function claimAndUpdate(
   }
 }
 
+/** P50 03: the reference Open Finance gives a transaction (`pluggy:<line id>`); it is not a line of any statement. */
+const BANK_LINE_REF_PREFIX = 'pluggy:';
+
+/**
+ * The external refs that make a row "already taken" by a statement: every ref but the bank line's (`pluggy:`), which a
+ * purchase confirmed from an Open Finance capture carries from the start (P50 02/03) and the statement still has to pair.
+ */
+function statementRefsOf(transactionId: string): Prisma.TransactionExternalRefWhereInput {
+  return { transactionId, NOT: { ref: { startsWith: BANK_LINE_REF_PREFIX } } };
+}
+
 /**
  * Merge: the first sheet row stays as the bank line (amount, date, description), the other rows are deleted and their
  * detail is in the notes. One database transaction records the refs (the line's, and the sourceRef of every absorbed
@@ -1707,7 +1719,7 @@ async function applyEnrichClaimed(householdId: string, cardId: string, proposal:
   try {
     await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM transactions WHERE id = ${target.id}::uuid FOR UPDATE`;
-      if ((await tx.transactionExternalRef.count({ where: { transactionId: target.id } })) > 0) throw new MergeConflict();
+      if ((await tx.transactionExternalRef.count({ where: statementRefsOf(target.id) })) > 0) throw new MergeConflict();
       const claimed = await tx.transaction.updateMany({
         where: {
           id: target.id,
@@ -1744,7 +1756,7 @@ async function applyEnrichNotification(householdId: string, cardId: string, prop
   try {
     await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM transactions WHERE id = ${target.id}::uuid FOR UPDATE`;
-      if ((await tx.transactionExternalRef.count({ where: { transactionId: target.id } })) > 0) throw new MergeConflict();
+      if ((await tx.transactionExternalRef.count({ where: statementRefsOf(target.id) })) > 0) throw new MergeConflict();
       const [row] = await tx.transaction.findMany({
         where: { id: target.id, householdId, accountId: cardId, type: target.type, paid: target.paid, sourceRef: target.sourceRef },
         select: { amount: true },
@@ -1790,7 +1802,7 @@ async function applyNear(householdId: string, cardId: string, proposal: Reconcil
             },
           });
           if (same !== 1) throw new MergeConflict();
-          if ((await tx.transactionExternalRef.count({ where: { transactionId: target.id } })) > 0) throw new MergeConflict();
+          if ((await tx.transactionExternalRef.count({ where: statementRefsOf(target.id) })) > 0) throw new MergeConflict();
           // A share or a settlement that appeared since the preview: refuse (rollback), checked under the row lock.
           await lockRowsOrThrowIfLinked(tx, [target.id]);
           await tx.transactionExternalRef.createMany({
@@ -1831,7 +1843,7 @@ async function applyEnrichRecurrence(householdId: string, cardId: string, propos
           });
           if (!row || row.recurringTransactionId !== (target.recurringTransactionId ?? null)) throw new MergeConflict();
           if (toCents(row.amount.toNumber()) !== toCents(target.amount)) throw new MergeConflict();
-          if ((await tx.transactionExternalRef.count({ where: { transactionId: target.id } })) > 0) throw new MergeConflict();
+          if ((await tx.transactionExternalRef.count({ where: statementRefsOf(target.id) })) > 0) throw new MergeConflict();
           await lockRowsOrThrowIfLinked(tx, [target.id]);
           await tx.transactionExternalRef.createMany({
             data: proposal.refs.map((ref) => ({ householdId, transactionId: target.id, ref })),
