@@ -9,7 +9,7 @@ import { expectedAmountFor, normalizeStrategy } from './expected-amount.js';
 import { assertEarlyDiscountConsistent, assertForecastConsistent, earlyDiscountQuoteOf, forecastInputOf, forecastBatch, isIncomeCategory, loadConfirmedHistory, localTodayString, referenceMonthOf } from './recurring-forecast.js';
 import { amountOnDay, earlyDiscountOf } from './early-discount.js';
 import { addMonths, monthOfDate } from '../../shared/utils/competence.js';
-import { addMonthsClamped, anchorDayOf, dayString, localDate, monthBoundsUtc } from './recurring-dates.js';
+import { addMonthsClamped, anchorDayOf, dayString, daysInMonth, localDate, monthBoundsUtc } from './recurring-dates.js';
 import { normalizeDescription } from './detect.js';
 import { recurrenceNameKeys } from './recurring-aliases.js';
 import { adoptWindowStart, followsLastAmount, matchAdoptable } from './recurring-adopt-match.js';
@@ -39,7 +39,12 @@ export function calculateNextRunDate(
 ): Date {
   if (frequency === 'MONTHLY') {
     const day = dayString(currentDate);
-    return localDate(addMonthsClamped(day, 1, Math.max(anchorDay ?? 0, Number(day.slice(8, 10)))));
+    const dayOfMonth = Number(day.slice(8, 10));
+    // The anchor only undoes a clamp: on the last day of a month (Feb 28 of a recurrence of the 31st) the next month goes
+    // back to it. On any other day the day itself is kept, so a recurrence the user moved to another day (started on the
+    // 31st, next run moved to the 5th) stays on the day chosen instead of jumping back to the old one.
+    const clamped = dayOfMonth === daysInMonth(Number(day.slice(0, 4)), Number(day.slice(5, 7)));
+    return localDate(addMonthsClamped(day, 1, clamped && anchorDay ? Math.max(anchorDay, dayOfMonth) : dayOfMonth));
   }
   const next = new Date(currentDate);
 
@@ -227,12 +232,14 @@ export async function createRecurringTransaction(
 
   if (shouldProcessImmediately) {
     try {
-      // Verificar se já existe transação para hoje (idempotência)
+      // A monthly one that is late runs on its scheduled day, as the cron does (occurrenceDateFor): dated today, the day
+      // of every later month would move to today's day. Idempotence is checked on that same day.
+      const occurrenceDate = occurrenceDateFor(recurring.frequency, recurring.nextRunAt, today);
       const existingTransaction = await prisma.transaction.findFirst({
         where: {
           householdId,
           recurringTransactionId: recurring.id,
-          date: today,
+          date: occurrenceDate,
         },
       });
 
@@ -242,13 +249,13 @@ export async function createRecurringTransaction(
         const shouldCreateAsPaid = isCreditCard;
 
         await executeRecurringTransaction(recurring.id, householdId, {
-          date: today,
+          date: occurrenceDate,
           paid: shouldCreateAsPaid,
         });
 
         console.log(
           `[RecurringTransaction] ✅ Processed immediately after creation: ${recurring.id} - ` +
-          `Date: ${today.toISOString().split('T')[0]} - Paid: ${shouldCreateAsPaid}`
+          `Date: ${dayString(occurrenceDate)} - Paid: ${shouldCreateAsPaid}`
         );
       }
     } catch (error) {
@@ -514,12 +521,14 @@ export async function updateRecurringTransaction(
 
   if (shouldProcessImmediately) {
     try {
-      // Verificar se já existe transação para hoje (idempotência)
+      // A monthly one that is late runs on its scheduled day, as the cron does (occurrenceDateFor): dated today, the day
+      // of every later month would move to today's day. Idempotence is checked on that same day.
+      const occurrenceDate = occurrenceDateFor(recurring.frequency, recurring.nextRunAt, today);
       const existingTransaction = await prisma.transaction.findFirst({
         where: {
           householdId,
           recurringTransactionId: recurring.id,
-          date: today,
+          date: occurrenceDate,
         },
       });
 
@@ -529,13 +538,13 @@ export async function updateRecurringTransaction(
         const shouldCreateAsPaid = isCreditCard;
 
         await executeRecurringTransaction(recurring.id, householdId, {
-          date: today,
+          date: occurrenceDate,
           paid: shouldCreateAsPaid,
         });
 
         console.log(
           `[RecurringTransaction] ✅ Processed immediately after update: ${recurring.id} - ` +
-          `Date: ${today.toISOString().split('T')[0]} - Paid: ${shouldCreateAsPaid}`
+          `Date: ${dayString(occurrenceDate)} - Paid: ${shouldCreateAsPaid}`
         );
       }
     } catch (error) {
@@ -649,10 +658,9 @@ export async function executeRecurringTransaction(
   );
   // Early-payment discount: an occurrence generated up to the limit day of its month is born with the discounted amount;
   // generated later (the job runs on the due date, after the limit) it is the full amount. The recurrence keeps the full one.
-  const occurrenceAmount =
-    payNow?.amount !== undefined
-      ? payNow.amount
-      : amountOnDay(fullAmount, earlyDiscountOf(recurring), dayString(occurrenceDate), localTodayString());
+  // What the occurrence is born with by the rule; a payment ahead may carry another amount, typed by the user
+  const ruleAmount = amountOnDay(fullAmount, earlyDiscountOf(recurring), dayString(occurrenceDate), localTodayString());
+  const occurrenceAmount = payNow?.amount !== undefined ? payNow.amount : ruleAmount;
 
   function calculateBalanceChange(amount: number, isInc: boolean, accountType: string): number {
     const isCreditCard = accountType === AccountType.CREDIT;
@@ -868,7 +876,8 @@ export async function executeRecurringTransaction(
 
     // Paying ahead follows the last amount by the same rule as editing the occurrence (a discounted payment keeps the full amount)
     if (payNow) {
-      await followLastAmountInTx(tx, { id: transaction.id, householdId, recurringTransactionId: recurring.id, date: transactionDate, amount: occurrenceAmount }, { amount: occurrenceAmount });
+      // The occurrence "changed" from the amount of the rule to the amount paid: only a typed amount can be a new price
+      await followLastAmountInTx(tx, { id: transaction.id, householdId, recurringTransactionId: recurring.id, date: transactionDate, amount: ruleAmount }, { amount: occurrenceAmount });
     }
 
     // Calculate and update next run date

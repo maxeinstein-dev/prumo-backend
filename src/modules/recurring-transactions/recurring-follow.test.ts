@@ -102,6 +102,16 @@ describe('followLastAmountInTx', () => {
     expect(await followLastAmountInTx(fakePrisma as never, { ...before(c), recurringTransactionId: null }, { amount: 90 }, NOW)).toBeNull();
   });
 
+  it('follows only an amount that changed on the occurrence itself, not a PATCH that carries the amount it already had', async () => {
+    const { rec, occ } = setup();
+    // The occurrence was born with 150 (an older forecast); the recurrence stands at 100. Marking it paid sends 150 again.
+    const latest = occ('2026-10-05', { amount: 150 });
+    expect(await followLastAmountInTx(fakePrisma as never, before(latest), { amount: 150 }, NOW)).toBeNull();
+    expect(rowById('recurringTransaction', rec.id).amount).toBe(100);
+    // An amount that really changed is still followed
+    expect(await followLastAmountInTx(fakePrisma as never, before(latest), { amount: 160 }, NOW)).toEqual({ id: rec.id, amount: 160 });
+  });
+
   it('counts occurrences up to today + 31 days: a farther one neither is eligible nor blocks', async () => {
     const { rec, occ } = setup();
     const current = occ('2026-10-05');

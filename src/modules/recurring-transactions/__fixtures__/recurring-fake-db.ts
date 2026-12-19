@@ -187,14 +187,14 @@ function table(name: string) {
       rows().push(row);
       return withInclude(project(row, args.select), row, args.include);
     }),
-    update: vi.fn(async (args: { where: { id: string }; data: Record<string, unknown> }) => {
+    update: vi.fn(async (args: { where: { id: string }; data: Record<string, unknown>; include?: Record<string, unknown> }) => {
       const row = rows().find((r) => r.id === args.where.id);
       if (!row) throw prismaError('P2025', 'Record to update not found.');
       const next: Row = { ...row };
       for (const [field, value] of Object.entries(args.data)) next[field] = toStored(field, value);
       if (collides(name, next, rows().filter((r) => r !== row))) throw prismaError('P2002', 'Unique constraint failed');
       Object.assign(row, next);
-      return project(row);
+      return withInclude(project(row), row, args.include);
     }),
     groupBy: vi.fn(async (args: { by: string[]; where?: Where; _max: Record<string, boolean> }) => {
       const field = args.by[0]!;
