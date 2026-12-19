@@ -232,6 +232,14 @@ describe('POST /transactions/import/card-ofx/confirm', () => {
     expect(tooMany.statusCode).toBe(400);
   });
 
+  it('P50 09: passes refsOnly (closing the check) to the service and rejects a non-boolean', async () => {
+    const res = await confirm(confirmBody({ refsOnly: true, selectedGroups: [], payment: null }));
+
+    expect(res.statusCode).toBe(201);
+    expect(mockedConfirm).toHaveBeenCalledWith(expect.objectContaining({ request: expect.objectContaining({ refsOnly: true }) }));
+    expect((await confirm(confirmBody({ refsOnly: 'yes' }))).statusCode).toBe(400);
+  });
+
   it('accepts a null payment decision', async () => {
     expect((await confirm(confirmBody({ payment: null }))).statusCode).toBe(201);
   });

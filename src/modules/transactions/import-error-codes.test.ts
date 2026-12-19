@@ -116,7 +116,7 @@ function confirmRequest(preview: CardOfxPreviewResponse, overrides: Partial<Card
     lines: preview.lines.map(({ status: _status, group: _group, ...line }) => line),
     ledgerBalance: preview.ledgerBalance,
     paymentLineRef: preview.payment?.ref ?? null,
-    selectedGroups: preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group),
+    selectedGroups: preview.proposals.filter((p) => p.suggested).map((p) => p.group),
     categoryMap: acceptedMap(preview),
     payment: null,
     ...overrides,

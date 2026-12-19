@@ -119,7 +119,7 @@ describe.skipIf(!adminUrl)('card OFX (L2 second review) on a real database', () 
     const preview = await ofxService.buildCardOfxPreview({ account: card, buffer });
 
     await ofxService.confirmCardOfxImport({
-      request: { ...requestFor(preview, { selectedGroups: preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group), periodEnd: preview.period.end }) } as never,
+      request: { ...requestFor(preview, { selectedGroups: preview.proposals.filter((p) => p.suggested).map((p) => p.group), periodEnd: preview.period.end }) } as never,
       account: card as never,
     });
 
@@ -139,7 +139,7 @@ describe.skipIf(!adminUrl)('card OFX (L2 second review) on a real database', () 
     expect(preview.closing).toMatchObject({ delta: 0, explained: true });
 
     await ofxService.confirmCardOfxImport({
-      request: requestFor(preview, { selectedGroups: preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group), periodEnd: preview.period.end }) as never,
+      request: requestFor(preview, { selectedGroups: preview.proposals.filter((p) => p.suggested).map((p) => p.group), periodEnd: preview.period.end }) as never,
       account: card as never,
     });
 

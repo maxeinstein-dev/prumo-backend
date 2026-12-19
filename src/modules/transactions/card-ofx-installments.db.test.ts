@@ -76,7 +76,7 @@ describe.skipIf(!adminUrl)('card OFX installments on a real database', () => {
       lines: preview.lines.map(({ status: _s, group: _g, ...line }) => line),
       ledgerBalance: preview.ledgerBalance,
       paymentLineRef: preview.payment?.ref ?? null,
-      selectedGroups: preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group),
+      selectedGroups: preview.proposals.filter((p) => p.suggested).map((p) => p.group),
       categoryMap: preview.categoryMap.map((entry) => ({ key: entry.key, type: entry.type, target: { kind: 'default' as const } })),
       payment: { apply: true },
     };

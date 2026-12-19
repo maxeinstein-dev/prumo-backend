@@ -57,8 +57,16 @@ export interface CardOfxProposal {
   kind: CardOfxProposalKind;
   /** OFX lines covered. */
   refs: string[];
-  /** false for an ambiguous sum, a reversal pair, and new purchases in a month that has sheet rows. */
+  /**
+   * Whether the screen ticks it. P50 09: only the exact pairs (enrich-exact, consume-future at the same amount) come
+   * ticked; everything that creates, changes an amount, merges or deletes comes unticked, to be applied one by one.
+   */
   defaultSelected: boolean;
+  /**
+   * The reconciliation's own confidence (what `defaultSelected` was before P50 09): false for an ambiguous sum, a reversal
+   * pair, new purchases in a month that has sheet rows, and every reason below. Informative only.
+   */
+  suggested: boolean;
   ambiguous: boolean;
   target: null | CardOfxTransactionRef;
   /**
@@ -207,6 +215,53 @@ export interface CardOfxPreviewResponse {
    */
   totals: { lines: number; reconciled: number; proposals: number; create: number; sheetOnly: number };
   warnings: string[];
+  /**
+   * P50 09: the statement only checks. What matches, what is missing in Prumo and what Prumo holds that the file does
+   * not, with both totals. Absent on a server before P50 09.
+   */
+  check: CardOfxCheck;
+}
+
+/**
+ * The correction a missing item offers (each one applied alone, with the user's ok, by a confirm with that one group):
+ * create = record the line(s) (a purchase, a refund, a pair, an advance payment); use-bank-amount = the card row takes the
+ * bank's amount (a possible pair also offers `createInstead`); same = the line is that card row; merge = the line takes
+ * several card rows (or several lines one row). Null: no proposal for the line (nothing the confirm can do).
+ */
+export type CardOfxCheckAction = 'create' | 'use-bank-amount' | 'same' | 'merge';
+
+export interface CardOfxCheckMatched {
+  /** The proposal that records the line's ref (an exact pair); null when the line is already reconciled. */
+  group: string | null;
+  refs: string[];
+  /** The card row that holds the line. */
+  transactionId: string | null;
+  /** The ref is not recorded yet: closing the check (`refsOnly`) records it, without touching the row. */
+  pending: boolean;
+}
+
+export interface CardOfxCheckMissing {
+  group: string | null;
+  kind: CardOfxProposalKind | null;
+  refs: string[];
+  action: CardOfxCheckAction | null;
+  /**
+   * A correction outside this import: 'installments' = the card holds the purchase in cash on `transactionId` and the bank
+   * charges it in `installments` (PUT /transactions/:id/installment-plan, P48 04); the line then matches the first one.
+   */
+  fix: null | { kind: 'installments'; transactionId: string; installments: number };
+}
+
+export interface CardOfxCheck {
+  matched: CardOfxCheckMatched[];
+  /** Every line of the file is in `matched` or here, except the previous invoice's payment (its own block, `payment`). */
+  missing: CardOfxCheckMissing[];
+  /** Card rows in the invoice window (and sheet rows of the month) with no line in the file. Never deleted by the check. */
+  extra: CardOfxTransactionRef[];
+  /** The file's total (purchases minus credits), as `ofxTotal`. */
+  statementTotal: number;
+  /** The card's total in the invoice window as it stands now (the refs of what matches change no amount). */
+  prumoTotal: number;
 }
 
 export type CardOfxConfirmLine = Pick<
@@ -260,6 +315,12 @@ export interface CardOfxConfirmRequest {
    * the person linked to it. The person must be active and of the card's household.
    */
   otherPeople?: Array<{ group: string; personId: string }>;
+  /**
+   * P50 09: closing the check. Records only the refs of the lines that match (exact pairs and lines the generic importer
+   * stored): no row is created, changed, merged or deleted, the payment is not applied. `selectedGroups` and
+   * `createInstead` must be empty.
+   */
+  refsOnly?: boolean;
 }
 
 export interface CardOfxConfirmResponse {
@@ -284,6 +345,8 @@ export interface CardOfxConfirmResponse {
   skipped: number;
   createdCategories: Array<{ id: string; name: string; type: 'INCOME' | 'EXPENSE' }>;
   warnings: string[];
+  /** P50 09: refs recorded on rows that match (`refsOnly`), without touching them. 0 otherwise. */
+  refsRecorded: number;
 }
 
 // ---------------------------------------------------------------------------

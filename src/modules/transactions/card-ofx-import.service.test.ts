@@ -156,7 +156,7 @@ function confirmRequest(preview: CardOfxPreviewResponse, overrides: Partial<Card
     lines: preview.lines.map(({ status: _status, group: _group, ...line }) => line),
     ledgerBalance: preview.ledgerBalance,
     paymentLineRef: preview.payment?.ref ?? null,
-    selectedGroups: preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group),
+    selectedGroups: preview.proposals.filter((p) => p.suggested).map((p) => p.group),
     categoryMap: acceptedMap(preview),
     payment: { apply: true },
     ...overrides,
@@ -253,7 +253,7 @@ describe('card OFX import: a month that has sheet rows', () => {
       ofxTotal: 775.45,
       totals: { lines: 14, reconciled: 0, proposals: 6, create: 1, sheetOnly: 1 },
     });
-    expect(preview.proposals.map((p) => [p.kind, p.defaultSelected, p.target?.description ?? null])).toEqual([
+    expect(preview.proposals.map((p) => [p.kind, p.suggested, p.target?.description ?? null])).toEqual([
       ['enrich-plan', true, 'Curso Alfa 2/4 +2'],
       ['enrich-exact', true, 'Mercado'],
       ['enrich-sum', true, 'Pastelaria'],
@@ -350,7 +350,7 @@ describe('card OFX import: a month that has sheet rows', () => {
 
     const result = await confirmCardOfxImport({
       request: confirmRequest(preview, {
-        selectedGroups: [...preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group), create.group],
+        selectedGroups: [...preview.proposals.filter((p) => p.suggested).map((p) => p.group), create.group],
       }),
       account: card,
       userId: 'user-1',
@@ -363,6 +363,7 @@ describe('card OFX import: a month that has sheet rows', () => {
       created: 1,
       futureInstallments: 0,
       reversalsImported: 0,
+      refsRecorded: 0,
       advancePayments: 0,
       payment: { action: 'adjusted', transactionId: expect.any(String), amount: 1500, date: '2026-09-03' },
       sharedWithPeople: 0,
@@ -548,7 +549,7 @@ describe('card OFX import: a month that has sheet rows', () => {
     const invoice = ofx([...OCTOBER, { fitid: 'fit-pi', date: '20260914', amount: '-33.34', memo: 'Loja Pi - Parcela 3/10' }]);
     const preview = await buildCardOfxPreview({ account: card, buffer: invoice });
     const exact = preview.proposals.find((p) => p.target?.transactionId === row.id)!;
-    expect(exact).toMatchObject({ kind: 'enrich-exact', defaultSelected: true, target: { amount: 33.33 } });
+    expect(exact).toMatchObject({ kind: 'enrich-exact', suggested: true, target: { amount: 33.33 } });
 
     await confirmCardOfxImport({ request: confirmRequest(preview, { selectedGroups: [exact.group], payment: null }), account: card });
 
@@ -826,7 +827,7 @@ describe('card OFX import: a month without sheet rows', () => {
 
     expect(preview.monthKey).toBe('2026-11');
     const creates = preview.proposals.filter((p) => p.kind === 'create');
-    expect(creates.map((p) => [p.defaultSelected, p.futureInstallments, p.refs.length])).toEqual([
+    expect(creates.map((p) => [p.suggested, p.futureInstallments, p.refs.length])).toEqual([
       [true, 2, 1], // Loja Nova 1/3: installments 2 and 3 to come
       [true, 0, 1], // the prepayment discount of Curso Beta
     ]);
@@ -1079,11 +1080,12 @@ describe('card OFX import: several "Pagamento recebido" lines', () => {
     expect(preview.proposals.find((p) => p.target?.transactionId === advanceRow.id)).toMatchObject({ kind: 'enrich-exact' });
     // The advance no sheet credit holds becomes a proposal, selected, a credit on the bank's day.
     const advance = preview.proposals.find((p) => p.kind === 'advance-payment')!;
-    expect(advance).toMatchObject({ defaultSelected: true, target: null, reason: null });
+    expect(advance).toMatchObject({ suggested: true, target: null, reason: null });
     expect(preview.lines.find((l) => l.amount === 152.4)).toMatchObject({ status: 'proposed', group: advance.group });
     expect(preview.warnings).toEqual([expect.stringContaining('1 pagamento(s) antecipado(s) a registrar')]);
-    // Payments are not in the OFX total: the recorded credit shows up as the closing's advancePayments component.
-    expect(preview.closing.components.advancePayments).toBe(-(31 + 152.4));
+    // Payments are not in the OFX total: the recorded credit shows up as the closing's advancePayments component. P50 09:
+    // the advance is no longer ticked, so only the sheet credit already on the card counts.
+    expect(preview.closing.components.advancePayments).toBe(-31);
     expect(preview.closing.explained).toBe(true);
   });
 
@@ -1098,7 +1100,7 @@ describe('card OFX import: several "Pagamento recebido" lines', () => {
     const preview = await buildCardOfxPreview({ account: card, buffer });
     const advance = preview.proposals.find((p) => p.kind === 'advance-payment')!;
     const first = await confirmCardOfxImport({
-      request: confirmRequest(preview, { selectedGroups: preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group), payment: null }),
+      request: confirmRequest(preview, { selectedGroups: preview.proposals.filter((p) => p.suggested).map((p) => p.group), payment: null }),
       account: card,
       userId: 'user-1',
     });
@@ -1109,7 +1111,7 @@ describe('card OFX import: several "Pagamento recebido" lines', () => {
     expect(store.refs.filter((r) => r.ref === advance.refs[0])).toHaveLength(1);
 
     const again = await buildCardOfxPreview({ account: card, buffer });
-    expect(again.proposals.filter((p) => p.defaultSelected)).toEqual([]);
+    expect(again.proposals.filter((p) => p.suggested)).toEqual([]);
     expect(again.lines.find((l) => l.amount === 152.4)).toMatchObject({ status: 'reconciled' });
     expect(again.closing.components.advancePayments).toBe(-(31 + 152.4));
     const count = store.transactions.length;
@@ -1354,7 +1356,7 @@ describe('card OFX import: merging sheet rows into one bank line', () => {
 
     const merge = proposal(preview, 'enrich-merge');
     expect(merge).toMatchObject({
-      defaultSelected: true,
+      suggested: true,
       ambiguous: false,
       target: { transactionId: first.id, amount: 36.86 },
       absorbed: [{ transactionId: second.id, amount: 54.44, description: 'Zorbyt - Item B grande' }],
@@ -1430,7 +1432,7 @@ describe('card OFX import: merging sheet rows into one bank line', () => {
 
     const preview = await buildCardOfxPreview({ account: card, buffer: ofx(MERGE_OFX, mergeOptions) });
 
-    expect(proposal(preview, 'enrich-merge')).toMatchObject({ defaultSelected: false, reason: 'mixed-categories' });
+    expect(proposal(preview, 'enrich-merge')).toMatchObject({ suggested: false, reason: 'mixed-categories' });
     expect(preview.warnings.some((w) => w.includes('mesclagem'))).toBe(true);
   });
 
@@ -1505,8 +1507,8 @@ describe('card OFX import: history before the first sheet month', () => {
 
     const preview = await buildCardOfxPreview({ account: card, buffer: ofx(HISTORY, OPTIONS) });
 
-    expect(createFor(preview, 'Padaria Novembro')).toMatchObject({ defaultSelected: true, reason: null });
-    expect(createFor(preview, 'Farmacia Dezembro')).toMatchObject({ defaultSelected: true, reason: null });
+    expect(createFor(preview, 'Padaria Novembro')).toMatchObject({ suggested: true, reason: null });
+    expect(createFor(preview, 'Farmacia Dezembro')).toMatchObject({ suggested: true, reason: null });
   });
 
   it('holds a leftover of the sheet month back, with the reason, only while sheet rows are left over', async () => {
@@ -1514,14 +1516,14 @@ describe('card OFX import: history before the first sheet month', () => {
 
     const held = await buildCardOfxPreview({ account: card, buffer: ofx(HISTORY, OPTIONS) });
 
-    expect(createFor(held, 'Banca Tardia')).toMatchObject({ defaultSelected: false, reason: 'sheet-residue' });
+    expect(createFor(held, 'Banca Tardia')).toMatchObject({ suggested: false, reason: 'sheet-residue' });
     expect(held.warnings.some((w) => w.includes('sobram linhas da planilha'))).toBe(true);
   });
 
   it('selects a leftover of the sheet month when every sheet row found its bank line', async () => {
     const preview = await buildCardOfxPreview({ account: card, buffer: ofx(HISTORY, OPTIONS) });
 
-    expect(createFor(preview, 'Banca Tardia')).toMatchObject({ defaultSelected: true, reason: null });
+    expect(createFor(preview, 'Banca Tardia')).toMatchObject({ suggested: true, reason: null });
   });
 
   it('does not propose paying the invoice before the sheet, which Prumo has no purchases for', async () => {
@@ -1670,7 +1672,7 @@ describe('card OFX import: neighbour months and merchant groups', () => {
 
     const preview = await buildCardOfxPreview({ account: card, buffer: ofx(NEIGHBOUR, OPTS) });
 
-    expect(proposal(preview, 'enrich-neighbour')).toMatchObject({ defaultSelected: true, target: { transactionId: april.id, sourceRef: 'maxfin:2026-02:credit:1' } });
+    expect(proposal(preview, 'enrich-neighbour')).toMatchObject({ suggested: true, target: { transactionId: april.id, sourceRef: 'maxfin:2026-02:credit:1' } });
     const result = await confirmCardOfxImport({ request: confirmRequest(preview, { payment: null }), account: card });
 
     expect(result).toMatchObject({ enriched: 2, skipped: 0 });
@@ -1736,7 +1738,7 @@ describe('card OFX import: neighbour months and merchant groups', () => {
 
     const preview = await buildCardOfxPreview({ account: card, buffer: ofx([...fillers, ...taxi], OPTS) });
     const proposed = proposal(preview, 'enrich-group');
-    expect(proposed).toMatchObject({ defaultSelected: true, reason: null, target: { transactionId: group.id } });
+    expect(proposed).toMatchObject({ suggested: true, reason: null, target: { transactionId: group.id } });
     expect(proposed.refs).toHaveLength(3);
 
     const result = await confirmCardOfxImport({ request: confirmRequest(preview, { payment: null }), account: card });
@@ -1767,7 +1769,7 @@ describe('card OFX import: near amounts', () => {
 
   it('adopts the bank amount through the transaction service, noting the sheet amount, and records the ref', async () => {
     const preview = await buildCardOfxPreview({ account: card, buffer: ofx(NEAR, OPTS) });
-    expect(proposal(preview, 'enrich-near')).toMatchObject({ defaultSelected: true, reason: null, target: { transactionId: target.id, amount: 55.37 } });
+    expect(proposal(preview, 'enrich-near')).toMatchObject({ suggested: true, reason: null, target: { transactionId: target.id, amount: 55.37 } });
 
     const result = await confirmCardOfxImport({ request: confirmRequest(preview, { payment: null }), account: card });
 
@@ -1821,7 +1823,7 @@ describe('card OFX import: near amounts', () => {
 
     const preview = await buildCardOfxPreview({ account: card, buffer: ofx(NEAR, OPTS) });
 
-    expect(proposal(preview, 'enrich-near')).toMatchObject({ defaultSelected: false, reason: 'near-amount' });
+    expect(proposal(preview, 'enrich-near')).toMatchObject({ suggested: false, reason: 'near-amount' });
     expect(preview.warnings.some((w) => w.includes('valor próximo'))).toBe(true);
   });
 
@@ -1855,7 +1857,7 @@ describe('card OFX import: re-importing and updated statements', () => {
   async function importOnce(buffer: Buffer, card: ResolvedCardAccount, groups?: (p: CardOfxPreviewResponse) => string[]) {
     const preview = await buildCardOfxPreview({ account: card, buffer });
     const result = await confirmCardOfxImport({
-      request: confirmRequest(preview, { selectedGroups: groups ? groups(preview) : preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group), payment: null }),
+      request: confirmRequest(preview, { selectedGroups: groups ? groups(preview) : preview.proposals.filter((p) => p.suggested).map((p) => p.group), payment: null }),
       account: card,
     });
     return { preview, result };
@@ -1889,7 +1891,7 @@ describe('card OFX import: re-importing and updated statements', () => {
 
     const preview = await buildCardOfxPreview({ account: card, buffer: ofx(updated, opts) });
 
-    const selected = preview.proposals.filter((p) => p.defaultSelected);
+    const selected = preview.proposals.filter((p) => p.suggested);
     expect(selected.map((p) => p.refs.length)).toEqual([1, 1]);
     expect(selected.map((p) => preview.lines.find((l) => l.ref === p.refs[0])!.fitid).sort()).toEqual(['u4', 'u5']);
     const held = preview.proposals.find((p) => p.reason === 'changed-in-statement')!;
@@ -1923,7 +1925,7 @@ describe('card OFX import: guards of the updated-statement checks', () => {
       buffer: ofx([{ fitid: 'fx1', date: '20261010', amount: '20.00', memo: 'Estorno Loja Alfa' }], opts),
     });
 
-    expect(preview.proposals.map((p) => [p.kind, p.defaultSelected, p.reason])).toEqual([['create', true, null]]);
+    expect(preview.proposals.map((p) => [p.kind, p.suggested, p.reason])).toEqual([['create', true, null]]);
     expect(preview.warnings.filter((w) => w.includes('mudaram de valor'))).toEqual([]);
   });
 
@@ -1963,7 +1965,7 @@ describe('card OFX import: guards of the updated-statement checks', () => {
     const card = seedCard();
     const original = ofx([{ fitid: 'pp1', date: '20261012', amount: '40.00', memo: 'Pagamento recebido' }, { fitid: 'pm1', date: '20261003', amount: '900.00', memo: 'Pagamento recebido' }], opts);
     const first = await buildCardOfxPreview({ account: card, buffer: original });
-    expect(first.proposals.filter((p) => p.defaultSelected && p.kind === 'advance-payment')).toHaveLength(1);
+    expect(first.proposals.filter((p) => p.suggested && p.kind === 'advance-payment')).toHaveLength(1);
     await confirmCardOfxImport({ request: confirmRequest(first, { payment: null }), account: card });
     const count = store.transactions.length;
 
@@ -1973,7 +1975,7 @@ describe('card OFX import: guards of the updated-statement checks', () => {
     });
 
     const held = changed.proposals.find((p) => p.kind === 'advance-payment')!;
-    expect(held).toMatchObject({ defaultSelected: false, reason: 'changed-in-statement' });
+    expect(held).toMatchObject({ suggested: false, reason: 'changed-in-statement' });
     expect(held.counterpart).toMatchObject({ amount: 40 });
     expect(changed.warnings).toEqual([expect.stringContaining('mudaram de valor')]);
     expect(store.transactions).toHaveLength(count);
@@ -2008,7 +2010,7 @@ describe('card OFX import: the confirm and the payment classification', () => {
 
     expect(preview.ledgerBalance).toBe(500);
     expect(preview.payment).toMatchObject({ amount: 500 });
-    expect(preview.proposals.find((p) => p.kind === 'advance-payment')).toMatchObject({ defaultSelected: true });
+    expect(preview.proposals.find((p) => p.kind === 'advance-payment')).toMatchObject({ suggested: true });
   });
 
   it('with the echoed balance the confirm pays 500 and records the 4000 advance', async () => {
@@ -2085,7 +2087,7 @@ describe('card OFX import: the confirm and the payment classification', () => {
 
     const repriced = await buildCardOfxPreview({ account: card, buffer: ofx([{ fitid: 'rp', date: '20261011', amount: '-215.00', memo: 'Loja Eta Intl' }], { start: '20261002', end: '20261102' }) });
 
-    expect(repriced.proposals.map((p) => [p.kind, p.defaultSelected, p.reason])).toEqual([['create', false, 'changed-in-statement']]);
+    expect(repriced.proposals.map((p) => [p.kind, p.suggested, p.reason])).toEqual([['create', false, 'changed-in-statement']]);
     expect(repriced.proposals[0]!.counterpart).toMatchObject({ amount: 200 });
     expect(store.transactions).toHaveLength(count);
   });
@@ -2097,7 +2099,7 @@ describe('card OFX import: the confirm and the payment classification', () => {
 
     const preview = await buildCardOfxPreview({ account: card, buffer: ofx([{ fitid: 'rf', date: '20261020', amount: '1.85', memo: 'Estorno' }], { start: '20261002', end: '20261102' }) });
 
-    expect(preview.proposals.map((p) => [p.kind, p.defaultSelected, p.reason])).toEqual([['create', true, null]]);
+    expect(preview.proposals.map((p) => [p.kind, p.suggested, p.reason])).toEqual([['create', true, null]]);
   });
 });
 
@@ -2136,7 +2138,7 @@ describe('card OFX import: recurrence occurrences', () => {
 
     expect(preview.proposals.map((p) => p.kind)).toEqual(['enrich-recurrence']);
     expect(proposal(preview, 'enrich-recurrence')).toMatchObject({
-      defaultSelected: true,
+      suggested: true,
       target: { transactionId: occurrence.id, amount: 50 },
       result: { date: '2026-02-12', description: 'Plano Beta' },
     });
@@ -2250,7 +2252,7 @@ describe('card OFX import: estorno com o mesmo FITID da compra', () => {
   async function importOnce(buffer: Buffer, card: ResolvedCardAccount, pick?: (p: CardOfxPreviewResponse) => string[]) {
     const preview = await buildCardOfxPreview({ account: card, buffer });
     const result = await confirmCardOfxImport({
-      request: confirmRequest(preview, { selectedGroups: pick ? pick(preview) : preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group), payment: null }),
+      request: confirmRequest(preview, { selectedGroups: pick ? pick(preview) : preview.proposals.filter((p) => p.suggested).map((p) => p.group), payment: null }),
       account: card,
     });
     return { preview, result };
@@ -2272,7 +2274,7 @@ describe('card OFX import: estorno com o mesmo FITID da compra', () => {
 
     expect(preview.warnings.filter((w) => w.includes('não aparece(m) mais neste arquivo'))).toEqual([]);
     expect(preview.proposals.some((p) => p.kind === 'reversal')).toBe(false);
-    expect(preview.proposals.filter((p) => !p.defaultSelected)).toEqual([]);
+    expect(preview.proposals.filter((p) => !p.suggested)).toEqual([]);
 
     const result = await confirmCardOfxImport({ request: confirmRequest(preview, { payment: null }), account: card });
 
@@ -2317,7 +2319,7 @@ describe('card OFX import: estorno com o mesmo FITID da compra', () => {
 
     const preview = await buildCardOfxPreview({ account: card, buffer: ofx([purchase('20261011'), own], opts) });
 
-    expect(preview.proposals.map((p) => [p.kind, p.defaultSelected])).toEqual([['reversal', false]]);
+    expect(preview.proposals.map((p) => [p.kind, p.suggested])).toEqual([['reversal', false]]);
     const result = await confirmCardOfxImport({
       request: confirmRequest(preview, { selectedGroups: preview.proposals.map((p) => p.group), payment: null }),
       account: card,

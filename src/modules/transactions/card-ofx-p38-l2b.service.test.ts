@@ -88,7 +88,7 @@ function confirmRequest(preview: CardOfxPreviewResponse, overrides: Partial<Card
     lines: preview.lines.map(({ status: _status, group: _group, ...line }) => line),
     ledgerBalance: preview.ledgerBalance,
     paymentLineRef: preview.payment?.ref ?? null,
-    selectedGroups: preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group),
+    selectedGroups: preview.proposals.filter((p) => p.suggested).map((p) => p.group),
     categoryMap: acceptedMap(preview),
     payment: null,
     ...overrides,
@@ -127,7 +127,7 @@ describe('card OFX import (P38 L2 review): a possible pair whose row cannot take
     const preview = await buildCardOfxPreview({ account: card, buffer: ofx(MERCADO) });
 
     expect(preview.proposals).toHaveLength(1);
-    expect(preview.proposals[0]).toMatchObject({ kind: 'enrich-near', reason: 'value-differs', defaultSelected: false, updateBlocked: { kind } });
+    expect(preview.proposals[0]).toMatchObject({ kind: 'enrich-near', reason: 'value-differs', suggested: false, updateBlocked: { kind } });
     expect(preview.warnings.join(' ')).toMatch(text);
   });
 
@@ -203,7 +203,7 @@ describe('card OFX import (P38 L2 review): a purchase paid in advance by someone
     });
 
     const of = (memo: string) => preview.proposals.find((p) => preview.lines.find((l) => l.ref === p.refs[0])!.memo === memo && p.kind === 'create')!;
-    expect(of('Loja Delta')).toMatchObject({ defaultSelected: false, reason: 'third-party-paid' });
-    expect(of('Loja Gama')).toMatchObject({ defaultSelected: true, reason: null });
+    expect(of('Loja Delta')).toMatchObject({ suggested: false, reason: 'third-party-paid' });
+    expect(of('Loja Gama')).toMatchObject({ suggested: true, reason: null });
   });
 });
