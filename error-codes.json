@@ -751,6 +751,30 @@
     "params": []
   },
   {
+    "code": "INSTALLMENT_PLAN_INSTALLMENT_BANK_LINE",
+    "status": 409,
+    "params": [
+      "number",
+      "total"
+    ]
+  },
+  {
+    "code": "INSTALLMENT_PLAN_INSTALLMENT_CAPTURE",
+    "status": 409,
+    "params": [
+      "number",
+      "total"
+    ]
+  },
+  {
+    "code": "INSTALLMENT_PLAN_INSTALLMENT_SETTLEMENT",
+    "status": 409,
+    "params": [
+      "number",
+      "total"
+    ]
+  },
+  {
     "code": "INSTALLMENT_PLAN_NOT_PURCHASE",
     "status": 409,
     "params": []
@@ -767,6 +791,21 @@
     "code": "INSTALLMENT_PLAN_REF_TAKEN",
     "status": 409,
     "params": []
+  },
+  {
+    "code": "INSTALLMENT_PLAN_SERIES_INCOMPLETE",
+    "status": 409,
+    "params": [
+      "missing",
+      "total"
+    ]
+  },
+  {
+    "code": "INSTALLMENT_PLAN_SERIES_MIXED",
+    "status": 409,
+    "params": [
+      "number"
+    ]
   },
   {
     "code": "INSTALLMENT_PLAN_SPLIT_NOT_PROPORTIONAL",

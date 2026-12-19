@@ -60,3 +60,66 @@ export function futureInstallmentRef(sourceRef: string | null, number: number): 
   const ref = `${sourceRef}:f${number - 1}`;
   return ref.length > SOURCE_REF_MAX ? null : ref;
 }
+
+/** What the rule of P48 05 reads of each row of a series of installments. */
+export interface SeriesRowFacts {
+  id: string;
+  installmentNumber: number | null;
+  totalInstallments: number | null;
+  accountId: string | null;
+  categoryName: string | null;
+  /** A bank line already reconciled with the row (`externalRefs`). */
+  bankLine: boolean;
+  /** A capture linked to the row (`capturedNotifications` or `capturePayments`). */
+  capture: boolean;
+  /** A settlement with a person linked to the row. */
+  settlement: boolean;
+  /** The people and directions of its split, sorted ('' without one): the split must be the same in every installment. */
+  sharesKey: string;
+}
+
+export type SeriesProblem =
+  | { code: 'INSTALLMENT_PLAN_SERIES_INCOMPLETE'; params: { missing: number; total: number } }
+  | { code: 'INSTALLMENT_PLAN_SERIES_MIXED'; params: { number: number } }
+  | {
+      code: 'INSTALLMENT_PLAN_INSTALLMENT_BANK_LINE' | 'INSTALLMENT_PLAN_INSTALLMENT_CAPTURE' | 'INSTALLMENT_PLAN_INSTALLMENT_SETTLEMENT';
+      params: { number: number; total: number };
+    };
+
+/**
+ * P48 05: why a series of installments cannot be replanned, or null. Installment 1 stays (it keeps its own links); the
+ * others leave, so the series must be whole (1..N, each once), every row in the same account, category and split, and no
+ * installment 2..N may carry a reconciled bank line, a capture or a settlement. The first problem found, in this order:
+ * incomplete, edited by hand, linked.
+ */
+export function seriesProblem(rows: SeriesRowFacts[]): SeriesProblem | null {
+  const sorted = [...rows].sort((a, b) => (a.installmentNumber ?? 0) - (b.installmentNumber ?? 0));
+  const head = sorted[0];
+  if (!head) return null;
+  const total = head.totalInstallments ?? sorted.length;
+  const numbers = new Set(sorted.map((r) => r.installmentNumber));
+  for (let n = 1; n <= total; n++) {
+    if (!numbers.has(n)) return { code: 'INSTALLMENT_PLAN_SERIES_INCOMPLETE', params: { missing: n, total } };
+  }
+  const seen = new Set<number>();
+  for (const row of sorted) {
+    const number = row.installmentNumber ?? 0;
+    const mixed =
+      seen.has(number) ||
+      number > total ||
+      row.totalInstallments !== total ||
+      row.accountId !== head.accountId ||
+      row.categoryName !== head.categoryName ||
+      row.sharesKey !== head.sharesKey;
+    if (mixed) return { code: 'INSTALLMENT_PLAN_SERIES_MIXED', params: { number } };
+    seen.add(number);
+  }
+  for (const row of sorted) {
+    const number = row.installmentNumber ?? 0;
+    if (number < 2) continue;
+    if (row.bankLine) return { code: 'INSTALLMENT_PLAN_INSTALLMENT_BANK_LINE', params: { number, total } };
+    if (row.capture) return { code: 'INSTALLMENT_PLAN_INSTALLMENT_CAPTURE', params: { number, total } };
+    if (row.settlement) return { code: 'INSTALLMENT_PLAN_INSTALLMENT_SETTLEMENT', params: { number, total } };
+  }
+  return null;
+}

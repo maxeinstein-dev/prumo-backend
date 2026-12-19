@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { futureInstallmentRef, installmentPlan } from './installment-replan.js';
+import { futureInstallmentRef, installmentPlan, seriesProblem, type SeriesRowFacts } from './installment-replan.js';
 
 /**
  * P48 04: the plan of a purchase made in cash on the card that becomes a purchase in installments. Pure: the one rule of
@@ -53,5 +53,61 @@ describe('reference of the new installments', () => {
 
   it('a reference that would not fit the column (120) is left empty', () => {
     expect(futureInstallmentRef(`x:${'a'.repeat(117)}`, 2)).toBeNull();
+  });
+});
+
+/**
+ * P48 05: a purchase that is already in installments can be replanned only when its series is whole and nothing hangs on
+ * the installments that would leave (2..N). Invented data.
+ */
+describe('series that can be replanned', () => {
+  const row = (number: number, extra: Partial<SeriesRowFacts> = {}): SeriesRowFacts => ({
+    id: `id-${number}`,
+    installmentNumber: number,
+    totalInstallments: 3,
+    accountId: 'card-1',
+    categoryName: 'CLOTHING',
+    bankLine: false,
+    capture: false,
+    settlement: false,
+    sharesKey: '',
+    ...extra,
+  });
+
+  it('a whole series in the same account and category has no problem', () => {
+    expect(seriesProblem([row(1), row(2), row(3)])).toBeNull();
+  });
+
+  it('a series that starts in the middle (imported history) is incomplete: the first missing number', () => {
+    expect(seriesProblem([row(2), row(3)])).toEqual({ code: 'INSTALLMENT_PLAN_SERIES_INCOMPLETE', params: { missing: 1, total: 3 } });
+    expect(seriesProblem([row(1), row(3)])).toEqual({ code: 'INSTALLMENT_PLAN_SERIES_INCOMPLETE', params: { missing: 2, total: 3 } });
+  });
+
+  it('two rows with the same number or a different count is a series edited by hand', () => {
+    expect(seriesProblem([row(1), row(2), row(2, { id: 'id-2b' }), row(3)])).toEqual({ code: 'INSTALLMENT_PLAN_SERIES_MIXED', params: { number: 2 } });
+    expect(seriesProblem([row(1), row(2), row(3, { totalInstallments: 4 })])).toEqual({ code: 'INSTALLMENT_PLAN_SERIES_MIXED', params: { number: 3 } });
+  });
+
+  it('an installment in another account, with another category or another split is a series edited by hand', () => {
+    expect(seriesProblem([row(1), row(2, { accountId: 'card-2' }), row(3)])).toEqual({ code: 'INSTALLMENT_PLAN_SERIES_MIXED', params: { number: 2 } });
+    expect(seriesProblem([row(1), row(2), row(3, { categoryName: 'FOOD' })])).toEqual({ code: 'INSTALLMENT_PLAN_SERIES_MIXED', params: { number: 3 } });
+    expect(seriesProblem([row(1, { sharesKey: 'p1:THEY_OWE_ME' }), row(2), row(3, { sharesKey: 'p1:THEY_OWE_ME' })])).toEqual({
+      code: 'INSTALLMENT_PLAN_SERIES_MIXED',
+      params: { number: 2 },
+    });
+  });
+
+  it('an installment that would leave with a bank line, a capture or a settlement says which one and why', () => {
+    expect(seriesProblem([row(1), row(2, { bankLine: true }), row(3)])).toEqual({ code: 'INSTALLMENT_PLAN_INSTALLMENT_BANK_LINE', params: { number: 2, total: 3 } });
+    expect(seriesProblem([row(1), row(2), row(3, { capture: true })])).toEqual({ code: 'INSTALLMENT_PLAN_INSTALLMENT_CAPTURE', params: { number: 3, total: 3 } });
+    expect(seriesProblem([row(1), row(2, { settlement: true }), row(3)])).toEqual({ code: 'INSTALLMENT_PLAN_INSTALLMENT_SETTLEMENT', params: { number: 2, total: 3 } });
+  });
+
+  it('installment 1 stays: its own bank line and capture do not block anything', () => {
+    expect(seriesProblem([row(1, { bankLine: true, capture: true }), row(2), row(3)])).toBeNull();
+  });
+
+  it('the order of the rows does not matter', () => {
+    expect(seriesProblem([row(3), row(1), row(2)])).toBeNull();
   });
 });

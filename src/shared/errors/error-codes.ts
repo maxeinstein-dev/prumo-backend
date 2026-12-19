@@ -121,13 +121,20 @@ export const ERROR_CODES = {
   INSTALLMENT_AMOUNT_TOO_SMALL: { status: 400 },
   INSTALLMENT_ONLY_CARD: { status: 400 },
   // A card purchase in cash that becomes installments (P48 04, installment-replan.service.ts): only a plain purchase in
-  // cash (not yet in installments: ticket 05), a split that follows the amount, and no paid invoice that would change
-  // (`month` is the first of them, `count` how many: ticket 06 asks instead of refusing)
+  // cash, a split that follows the amount, and no paid invoice that would change (`month` is the first of them, `count`
+  // how many: ticket 06 asks instead of refusing). ALREADY_INSTALLMENTS is no longer sent since ticket 05 (kept for the
+  // texts of older screens)
   INSTALLMENT_PLAN_NOT_PURCHASE: { status: 409 },
   INSTALLMENT_PLAN_ALREADY_INSTALLMENTS: { status: 409 },
   INSTALLMENT_PLAN_SPLIT_NOT_PROPORTIONAL: { status: 409 },
   INSTALLMENT_PLAN_PAID_INVOICE: { status: 409, params: ['month', 'count'] },
   INSTALLMENT_PLAN_REF_TAKEN: { status: 409 },
+  // P48 05: a purchase already in installments that cannot be replanned (installment-replan.ts, seriesProblem)
+  INSTALLMENT_PLAN_SERIES_INCOMPLETE: { status: 409, params: ['missing', 'total'] },
+  INSTALLMENT_PLAN_SERIES_MIXED: { status: 409, params: ['number'] },
+  INSTALLMENT_PLAN_INSTALLMENT_BANK_LINE: { status: 409, params: ['number', 'total'] },
+  INSTALLMENT_PLAN_INSTALLMENT_CAPTURE: { status: 409, params: ['number', 'total'] },
+  INSTALLMENT_PLAN_INSTALLMENT_SETTLEMENT: { status: 409, params: ['number', 'total'] },
   TRANSFER_SAME_ACCOUNT: { status: 400 },
   TRANSFER_CURRENCY_MISMATCH: { status: 400 },
   TRANSFER_INCOME_CATEGORY: { status: 400 },

@@ -631,14 +631,14 @@ export async function transactionRoutes(app: FastifyInstance) {
   /**
    * PUT /transactions/:transactionId/installment-plan
    * P48 04: a card purchase in cash becomes N installments (the row is installment 1, the others are born here, the total
-   * does not change). `preview: true` answers the plan (amount, date, invoice and its state per installment, and the paid
+   * does not change). P48 05: a purchase already in installments, from any of them, becomes in cash (1) or another N. `preview: true` answers the plan (amount, date, invoice and its state per installment, and the paid
    * invoices that would change) without writing (EDITOR+).
    */
   app.put<{ Params: { transactionId: string } }>(
     '/:transactionId/installment-plan',
     {
       schema: {
-        description: 'Split a card purchase in cash in N installments; preview shows the plan without saving (EDITOR+)',
+        description: 'Change the number of installments of a card purchase (1 = in cash); preview shows the plan without saving (EDITOR+)',
         tags: ['Transactions'],
         security: [{ bearerAuth: [] }],
         params: {
