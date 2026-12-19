@@ -384,12 +384,15 @@ export async function importOpenFinance(input: {
   for (const link of analysis.links) {
     const reason = blocked.find((b) => b.itemId === link.pluggyItemId)?.reason ?? card.failed.find((f) => f.linkId === link.id)?.reason ?? null;
     const bank = bankBalances.get(link.pluggyAccountId);
+    // P50 08: the time of the bank data just read; the job skips the connection until it moves.
+    const bankUpdatedAt = analysis.items.find((i) => i.itemId === link.pluggyItemId)?.bankUpdatedAt;
     const data = reason
       ? { lastError: reason }
       : {
           lastSyncAt: now,
           lastError: null,
           ...(bank ? { bankBalance: bank.balance, bankBalanceEstimated: bank.estimated, bankBalanceAt: now } : {}),
+          bankUpdatedAt: bankUpdatedAt ? new Date(bankUpdatedAt) : null,
         };
     await db.openFinanceLink.update({ where: { id: link.id }, data });
   }

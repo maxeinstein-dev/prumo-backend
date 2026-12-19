@@ -83,7 +83,8 @@ export async function analyzeOpenFinance(input: {
   const savings: SavingsConfig[] = await listSavings(input.db, input.householdId);
   const ignoredSavings = [...ignoredSavingsNames(savings), ...(input.ignoredSavings ?? [])];
 
-  const items: Array<{ itemId: string; status: string | null; blocked: string | null }> = [];
+  /** P50 08: bankUpdatedAt = when the bank data of the item was last updated at Pluggy (null when unknown). */
+  const items: Array<{ itemId: string; status: string | null; blocked: string | null; bankUpdatedAt?: string | null }> = [];
   const lines: BankLine[] = [];
   const readLinks: AnalyzeLink[] = [];
   /** Card accounts at the bank linked to a Prumo card: not read here, the import reads them itself (P50 02). */
@@ -107,7 +108,7 @@ export async function analyzeOpenFinance(input: {
     try {
       const item = await input.client.getItem(itemId);
       const blocked = blockedText(item.status, item.executionStatus, input.locale);
-      items.push({ itemId, status: item.status, blocked });
+      items.push({ itemId, status: item.status, blocked, bankUpdatedAt: item.lastUpdatedAt ?? null });
       if (blocked) continue;
       accounts = await input.client.listAccounts(itemId);
     } catch (e) {

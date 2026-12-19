@@ -24,7 +24,7 @@ const P_OTHER = 'bbbbbbbb-0000-4000-8000-000000000003';
 const ACC_BANK = 'cccccccc-0000-4000-8000-000000000001';
 const ACC_CARD = 'cccccccc-0000-4000-8000-000000000002';
 
-type Row = { id: string; householdId: string; pluggyItemId: string; pluggyAccountId: string | null; accountId: string | null; lastSyncAt?: Date | null; lastError?: string | null };
+type Row = { id: string; householdId: string; pluggyItemId: string; pluggyAccountId: string | null; accountId: string | null; lastSyncAt?: Date | null; lastError?: string | null; bankUpdatedAt?: Date | null };
 
 /** An in-memory open_finance_links table plus the household's active accounts. */
 function fakeDb(rows: Row[], accounts: Array<{ id: string; type: string }> = [{ id: ACC_BANK, type: 'CHECKING' }, { id: ACC_CARD, type: 'CREDIT_CARD' }]) {
@@ -125,8 +125,9 @@ describe('listLinks', () => {
           lastSyncAt: null,
           lastError: null,
           lastErrorCode: null,
+          bankUpdatedAt: null,
         },
-        { itemId: ITEM_B, error: null, accounts: [], orphanLinks: [], lastSyncAt: null, lastError: null, lastErrorCode: null },
+        { itemId: ITEM_B, error: null, accounts: [], orphanLinks: [], lastSyncAt: null, lastError: null, lastErrorCode: null, bankUpdatedAt: null },
       ],
     });
   });
@@ -151,6 +152,7 @@ describe('listLinks', () => {
       lastSyncAt: null,
       lastError: null,
       lastErrorCode: null,
+      bankUpdatedAt: null,
     });
   });
 
@@ -274,6 +276,21 @@ describe('listLinks: sync state (P25 L2c)', () => {
     expect(result.items.map((i) => [i.itemId, i.lastSyncAt, i.lastError])).toEqual([
       [ITEM_A, synced.toISOString(), null],
       [ITEM_B, null, 'A autorização deste banco venceu: reconecte no Meu Pluggy.'],
+    ]);
+  });
+});
+
+describe('listLinks: time of the bank data (P50 08)', () => {
+  it('each item says when the bank data was last updated, as of the last clean import; null when never known', async () => {
+    const bank = new Date('2026-12-19T09:12:00.000Z');
+    const { db } = fakeDb([
+      { ...row('r1', ITEM_A, P_CHECK, ACC_BANK), bankUpdatedAt: bank } as Row,
+      { ...row('r2', ITEM_B, P_OTHER, ACC_CARD), bankUpdatedAt: null } as Row,
+    ]);
+    const result = await listLinks({ householdId: HH, db, client: client({ [ITEM_A]: [pAcc(P_CHECK, ITEM_A, 'BANK')], [ITEM_B]: [] }) });
+    expect(result.items.map((i) => [i.itemId, i.bankUpdatedAt])).toEqual([
+      [ITEM_A, bank.toISOString()],
+      [ITEM_B, null],
     ]);
   });
 });

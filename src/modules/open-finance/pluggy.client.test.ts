@@ -296,8 +296,21 @@ describe('createPluggyClient', () => {
       executionStatus: 'USER_AUTHORIZATION_EXPIRED',
       consentExpiresAt: '2027-11-26T00:00:00.000Z',
       connectorName: 'Banco Inventado',
+      lastUpdatedAt: null,
     });
     expect(new URL(calls[1].url).pathname).toBe(`/items/${ITEM}`);
+  });
+
+  it('P50 08: getItem also gives when the bank data was last updated (lastUpdatedAt), null when Pluggy sends none', async () => {
+    const answers = [
+      { id: ITEM, status: 'UPDATED', executionStatus: 'SUCCESS', lastUpdatedAt: '2026-12-19T09:12:00.000Z', updatedAt: '2026-12-19T09:13:00.000Z' },
+      { id: ITEM, status: 'UPDATED', executionStatus: 'SUCCESS' },
+    ];
+    const { fn } = fakeFetch((call) => authOk(call) ?? json(200, answers.shift()));
+    const client = createPluggyClient({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, fetch: fn });
+
+    expect((await client.getItem(ITEM)).lastUpdatedAt).toBe('2026-12-19T09:12:00.000Z');
+    expect((await client.getItem(ITEM)).lastUpdatedAt).toBeNull();
   });
 
   it('listInvestments reads every page of GET /investments?itemId= and keeps what the comparison needs', async () => {

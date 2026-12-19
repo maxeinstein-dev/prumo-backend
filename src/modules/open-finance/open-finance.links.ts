@@ -22,6 +22,7 @@ interface LinkRow {
   accountId: string | null;
   lastSyncAt?: Date | null;
   lastError?: string | null;
+  bankUpdatedAt?: Date | null;
 }
 
 interface LinkTable {
@@ -60,6 +61,9 @@ export interface LinksItem {
   /** P49 ticket 21: the reason of lastError as a code of the catalog (the app has its text in both languages); null when
    * there is no error or the text is not one the import writes (the app then shows its own sentence). */
   lastErrorCode: LastErrorCode | null;
+  /** P50 08: when the bank data of this item was last updated at Pluggy (ISO), as of the last clean import; null = never
+   * known. The screen shows it ("Dado do banco de hoje, 09:12"). */
+  bankUpdatedAt: string | null;
 }
 
 export type LastErrorCode = Extract<ErrorCode, 'OPEN_FINANCE_AUTHORIZATION_EXPIRED' | 'OPEN_FINANCE_WAITING_USER_ACTION' | 'OPEN_FINANCE_UNAVAILABLE' | 'OPEN_FINANCE_AUTH_FAILED' | 'OPEN_FINANCE_NOT_CONFIGURED'>;
@@ -106,7 +110,7 @@ async function householdRows(db: LinksDb, householdId: string): Promise<LinkRow[
   return db.openFinanceLink.findMany({
     where: { householdId },
     orderBy: { createdAt: 'asc' },
-    select: { pluggyItemId: true, pluggyAccountId: true, accountId: true, lastSyncAt: true, lastError: true },
+    select: { pluggyItemId: true, pluggyAccountId: true, accountId: true, lastSyncAt: true, lastError: true, bankUpdatedAt: true },
   });
 }
 
@@ -123,6 +127,10 @@ export async function listLinks(input: { householdId: string; db: LinksDb; clien
       .filter((d): d is Date => d instanceof Date)
       .sort((a, b) => b.getTime() - a.getTime())[0];
     const lastError = itemRows.map((row) => row.lastError).find((e): e is string => !!e) ?? null;
+    const bankUpdatedAt = itemRows
+      .map((row) => row.bankUpdatedAt)
+      .filter((d): d is Date => d instanceof Date)
+      .sort((a, b) => b.getTime() - a.getTime())[0];
     let accounts: PluggyAccount[] = [];
     let error: string | null = null;
     try {
@@ -145,6 +153,7 @@ export async function listLinks(input: { householdId: string; db: LinksDb; clien
       lastSyncAt: lastSync ? lastSync.toISOString() : null,
       lastError,
       lastErrorCode: lastErrorCode(lastError),
+      bankUpdatedAt: bankUpdatedAt ? bankUpdatedAt.toISOString() : null,
     });
   }
   return { items };
