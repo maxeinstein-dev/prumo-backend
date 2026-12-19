@@ -433,12 +433,12 @@ describe('importOpenFinance: a purchase in installments the bank lists (P50 03)'
     expect(state.captures).toEqual([notification]);
   });
 
-  it('installment 1 of a purchase Prumo has as one expense of the whole total: no capture and no reference (P50 06 offers the fix)', async () => {
+  it('installment 1 of a purchase Prumo has as one expense of the whole total: no new purchase and no reference (P50 06 offers the fix)', async () => {
     const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [prumoExpense('p-cash', '2026-12-08', '300.00')] });
 
     await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [part(1)] }), now: NOW });
 
-    expect(cardCaptures(state)).toEqual([]);
+    expect(cardCaptures(state).filter((c) => !c.parsed.adjust)).toEqual([]);
     expect(state.refs).toEqual([]);
   });
 });
@@ -697,5 +697,126 @@ describe('importOpenFinance: a refund the bank lists on the card comes linked to
     });
     expect(state.captures.find((c) => c.dedupKey === `of:${line.id}`)).toMatchObject({ status: 'DISMISSED', parsed: { mergedInto: 'n-r' } });
     expect(result).toMatchObject({ cardDrafts: 0, cardMerged: 1 });
+  });
+});
+
+describe('importOpenFinance: a purchase Prumo already has that the bank shows otherwise (P50 06)', () => {
+  const adjusts = (state: { captures: Row[] }) => state.captures.filter((c) => c.package === 'open-finance' && c.parsed?.adjust);
+  const firstOfTwo = (extra: Partial<PluggyTransaction> = {}) =>
+    buy('2026-12-08', 120, 'Loja Exemplo', { installment: { number: 1, total: 2, billMonth: '2027-01' }, card: { totalAmount: 240 }, ...extra });
+  const fromNotification = (id: string, amount: string, over: Row = {}) =>
+    prumoExpense(id, '2026-12-08', amount, { description: 'Loja Exemplo', sourceRef: 'notif:aviso-inventado', ...over });
+
+  it('Prumo has 240,00 in cash from a notification; the bank lists installment 1 of 2 of 120,00: one item "in 2x" tied to it', async () => {
+    const line = firstOfTwo();
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [fromNotification('p-cash', '240.00')] });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line] }), now: NOW });
+
+    expect(adjusts(state)).toHaveLength(1);
+    expect(adjusts(state)[0]).toMatchObject({
+      status: 'PENDING',
+      dedupKey: `of:${line.id}`,
+      parsed: {
+        kind: 'CARD_PURCHASE',
+        type: 'EXPENSE',
+        amountCents: 24000,
+        installments: 2,
+        installmentAmountCents: 12000,
+        accountId: CARD,
+        pluggyTransactionId: line.id,
+        adjust: { transactionId: 'p-cash', kind: 'INSTALLMENTS', installments: 2, prumo: { amountCents: 24000, date: '2026-12-08', description: 'Loja Exemplo' } },
+      },
+    });
+    expect(state.refs).toEqual([]);
+    expect(result).toMatchObject({ cardDrafts: 0, cardAdjusts: 1, cardRefs: 0 });
+  });
+
+  it('a purchase typed by hand (no reference) gets the item too; one imported from a file (ofx:) does not', async () => {
+    const typed = fakeDb({ importFrom: '2026-12-01', prumo: [fromNotification('p-hand', '240.00', { sourceRef: null })] });
+    await importOpenFinance({ householdId: HH, db: typed.db, client: fakeClient({ [PC]: [firstOfTwo()] }), now: NOW });
+    expect(adjusts(typed.state).map((c) => c.parsed.adjust.transactionId)).toEqual(['p-hand']);
+
+    const filed = fakeDb({ importFrom: '2026-12-01', prumo: [fromNotification('p-ofx', '240.00', { sourceRef: 'ofx:linha-inventada' })] });
+    await importOpenFinance({ householdId: HH, db: filed.db, client: fakeClient({ [PC]: [firstOfTwo()] }), now: NOW });
+    expect(filed.state.captures).toEqual([]);
+  });
+
+  it('running again does not bring a second item, not even from another line of the same purchase', async () => {
+    const line = firstOfTwo();
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [fromNotification('p-cash', '240.00')] });
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line] }), now: NOW });
+    // The bank lists the purchase again under another id (a line that changed when it was posted)
+    const again = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line, firstOfTwo()] }), now: NOW });
+
+    expect(adjusts(state)).toHaveLength(1);
+    expect(again).toMatchObject({ cardAdjusts: 0, cardDrafts: 0 });
+  });
+
+  it('the past is not cut: an item also comes for a purchase before the start of the card import', async () => {
+    const line = buy('2026-11-20', 120, 'Loja Exemplo', { installment: { number: 1, total: 2, billMonth: '2026-12' }, card: { totalAmount: 240 } });
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [prumoExpense('p-old', '2026-11-20', '240.00', { description: 'Loja Exemplo' })] });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line] }), now: NOW });
+
+    expect(adjusts(state).map((c) => c.parsed.adjust)).toMatchObject([{ transactionId: 'p-old', kind: 'INSTALLMENTS', installments: 2 }]);
+  });
+
+  it('Prumo has 50,00 and the bank 53,70, the same store on the same day: one item with the bank value', async () => {
+    const line = buy('2026-12-08', 53.7, 'LOJA EXEMPLO');
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [fromNotification('p-50', '50.00')] });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line] }), now: NOW });
+
+    expect(cardCaptures(state)).toHaveLength(1);
+    expect(cardCaptures(state)[0]).toMatchObject({
+      dedupKey: `of:${line.id}`,
+      parsed: {
+        amountCents: 5370,
+        pluggyTransactionId: line.id,
+        adjust: { transactionId: 'p-50', kind: 'AMOUNT', bankAmountCents: 5370, prumo: { amountCents: 5000, date: '2026-12-08', description: 'Loja Exemplo' } },
+      },
+    });
+    expect(cardCaptures(state)[0]!.parsed.adjust.blocked).toBeUndefined();
+    expect(result).toMatchObject({ cardDrafts: 0, cardAdjusts: 1 });
+  });
+
+  it('a purchase split with people or an occurrence of a recurrence: the item comes, but the new value is not offered', async () => {
+    const split = fakeDb({ importFrom: '2026-12-01', prumo: [fromNotification('p-split', '50.00', { isSplit: true })] });
+    await importOpenFinance({ householdId: HH, db: split.db, client: fakeClient({ [PC]: [buy('2026-12-08', 53.7, 'Loja Exemplo')] }), now: NOW });
+    expect(adjusts(split.state)[0]!.parsed.adjust).toMatchObject({ kind: 'AMOUNT', blocked: 'split' });
+
+    const shared = fakeDb({ importFrom: '2026-12-01', prumo: [fromNotification('p-share', '50.00', { _count: { shares: 1 } })] });
+    await importOpenFinance({ householdId: HH, db: shared.db, client: fakeClient({ [PC]: [buy('2026-12-08', 53.7, 'Loja Exemplo')] }), now: NOW });
+    expect(adjusts(shared.state)[0]!.parsed.adjust).toMatchObject({ kind: 'AMOUNT', blocked: 'split' });
+
+    const recurring = fakeDb({ importFrom: '2026-12-01', prumo: [fromNotification('p-rec', '50.00', { recurringTransactionId: 'rec-1' })] });
+    await importOpenFinance({ householdId: HH, db: recurring.db, client: fakeClient({ [PC]: [buy('2026-12-08', 53.7, 'Loja Exemplo')] }), now: NOW });
+    expect(adjusts(recurring.state)[0]!.parsed.adjust).toMatchObject({ kind: 'AMOUNT', blocked: 'recurrence' });
+  });
+
+  it('no item when the pair is not one on each side, or on another day: the line becomes a new purchase as before', async () => {
+    const two = fakeDb({ importFrom: '2026-12-01', prumo: [fromNotification('p-a', '50.00'), fromNotification('p-b', '61.00')] });
+    await importOpenFinance({ householdId: HH, db: two.db, client: fakeClient({ [PC]: [buy('2026-12-08', 53.7, 'Loja Exemplo')] }), now: NOW });
+    expect(adjusts(two.state)).toEqual([]);
+    expect(cardCaptures(two.state)).toHaveLength(1);
+
+    const twoLines = fakeDb({ importFrom: '2026-12-01', prumo: [fromNotification('p-a', '50.00')] });
+    await importOpenFinance({ householdId: HH, db: twoLines.db, client: fakeClient({ [PC]: [buy('2026-12-08', 53.7, 'Loja Exemplo'), buy('2026-12-08', 47.1, 'Loja Exemplo')] }), now: NOW });
+    expect(adjusts(twoLines.state)).toEqual([]);
+
+    const otherDay = fakeDb({ importFrom: '2026-12-01', prumo: [prumoExpense('p-a', '2026-12-07', '50.00', { description: 'Loja Exemplo' })] });
+    await importOpenFinance({ householdId: HH, db: otherDay.db, client: fakeClient({ [PC]: [buy('2026-12-08', 53.7, 'Loja Exemplo')] }), now: NOW });
+    expect(adjusts(otherDay.state)).toEqual([]);
+  });
+
+  it('a purchase already referenced to a bank line is never offered again', async () => {
+    const { db, state } = fakeDb({
+      importFrom: '2026-12-01',
+      refs: [{ householdId: HH, transactionId: 'p-50', ref: 'pluggy:outra-linha' }],
+      prumo: [fromNotification('p-50', '50.00')],
+    });
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [buy('2026-12-08', 53.7, 'Loja Exemplo')] }), now: NOW });
+    expect(adjusts(state)).toEqual([]);
   });
 });

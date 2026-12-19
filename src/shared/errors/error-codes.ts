@@ -212,6 +212,11 @@ export const ERROR_CODES = {
   CAPTURE_LINK_TAKEN: { status: 409 },
   CAPTURE_TRANSFER_NOT_PENDING: { status: 409 },
   CAPTURE_TRANSFER_PAIR_INVALID: { status: 400 },
+  // P50 06: the item "O banco mostra diferente" is only applied or kept (POST /captures/:id/apply-adjust); `block` is
+  // split, installment or recurrence (the purchase cannot take the bank value).
+  CAPTURE_IS_ADJUST: { status: 400 },
+  CAPTURE_NOT_ADJUST: { status: 400 },
+  CAPTURE_ADJUST_BLOCKED: { status: 409, params: ['block'] },
 
   // P49 ticket 06: the capture as the payment of bills, the XP confirmation as an investment movement and the automatic
   // yields; they reuse CAPTURE_NOT_PENDING and CAPTURE_CHANGED_ELSEWHERE (ticket 05, same sentences).

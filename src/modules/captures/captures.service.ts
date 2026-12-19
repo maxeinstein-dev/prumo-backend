@@ -27,6 +27,7 @@ import { capturesThatMayPayBills } from './capture-payment.query.js';
 import { autoConfirmYields } from './capture-yield.js';
 import { OPEN_FINANCE_PACKAGE } from './open-finance-package.js';
 import { bankLineToReference, bankMergePairs, bankOf, isAccountDraft, mergedIntoOf, mergedReading, outsideAccountMerge, type BankFacts, type MergeBankLine, type MergeNotification } from './capture-bank-merge.js';
+import { adjustOf } from './capture-adjust.js';
 
 /**
  * A notice is dismissed (decided 13/11/2026; "restore" brings it back); anything else waits for the user. XP (P21 L6): a
@@ -145,7 +146,9 @@ async function absorbBankDrafts(householdId: string, freshKeys: readonly string[
     },
     select: { id: true, package: true, status: true, postedAt: true, parsed: true },
   });
-  const cardDraft = (c: (typeof window)[number]) => c.package === OPEN_FINANCE_PACKAGE && parsedKind(c.parsed) === 'CARD_PURCHASE' && !mergedIntoOf(c.parsed);
+  // P50 06: the item "O banco mostra diferente" is about a purchase already in the books: never absorbed.
+  const cardDraft = (c: (typeof window)[number]) =>
+    c.package === OPEN_FINANCE_PACKAGE && parsedKind(c.parsed) === 'CARD_PURCHASE' && !mergedIntoOf(c.parsed) && !adjustOf(c.parsed);
   const drafts = window.filter((c) => cardDraft(c) || isAccountDraft(c));
   if (drafts.length === 0) return;
   const notifications = window.filter((c) => c.package !== OPEN_FINANCE_PACKAGE && !bankOf(c.parsed) && readingOf(c.parsed));
@@ -522,6 +525,10 @@ export async function loadCapture(householdId: string, id: string) {
   return capture;
 }
 
+/** P50 06: the item "O banco mostra diferente" is never confirmed nor linked as a purchase. */
+const adjustRefusal = () =>
+  new CodedError('CAPTURE_IS_ADJUST', 'This capture is a purchase already in the books that the bank shows otherwise: apply the fix or keep it (POST /captures/:id/apply-adjust)');
+
 /** The source reference of the transaction a capture becomes: unique per household, so it is the dedup of confirm. */
 export function captureSourceRef(dedupKey: string): string {
   return `notif:${dedupKey}`;
@@ -599,6 +606,8 @@ export async function confirmCapture(
   if (isXpKind((capture.parsed as { kind?: unknown } | null)?.kind)) {
     throw new CodedError('CAPTURE_IS_XP', 'An XP capture is confirmed as an investment movement (POST /captures/:id/confirm-investment), not as a transaction');
   }
+  // P50 06: the purchase is already in the books; the item is applied or kept (POST /captures/:id/apply-adjust).
+  if (adjustOf(capture.parsed)) throw adjustRefusal();
 
   // P19: the split ("Metade com", "É de") is checked before anything is written, and written with the transaction
   const { shares: split, installments, installmentAmount, settlement, ...fields } = input;
@@ -815,6 +824,7 @@ export async function linkCaptureToTransaction(
   if (isXpKind((capture.parsed as { kind?: unknown } | null)?.kind)) {
     throw new CodedError('CAPTURE_IS_XP', 'An XP capture is confirmed as an investment movement, not linked to a transaction');
   }
+  if (adjustOf(capture.parsed)) throw adjustRefusal();
 
   await prisma.$transaction(async (tx) => {
     // The lock makes the check below and the claim one step for every other request that wants this transaction

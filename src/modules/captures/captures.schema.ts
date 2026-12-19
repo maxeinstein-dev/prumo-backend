@@ -259,4 +259,14 @@ export const possibleMatchesQuerySchema = z.object({
 
 /** POST /captures/:id/link: "É o mesmo": the capture becomes (is linked to) a transaction that already exists. */
 export const linkCaptureSchema = z.object({ transactionId: z.string().uuid() }).strict();
+
+/** P50 06: the item "O banco mostra diferente" is applied (the fix it offers) or kept as it is. */
+export const applyAdjustSchema = z
+  .object({
+    action: z.enum(['apply', 'keep']),
+    /** P48 06: the user saw the paid invoices that change (only for a purchase that becomes installments). */
+    acknowledgePaidInvoices: z.boolean().optional(),
+  })
+  .strict();
+export type ApplyAdjustInput = z.infer<typeof applyAdjustSchema>;
 export type LinkCaptureInput = z.infer<typeof linkCaptureSchema>;

@@ -7,7 +7,7 @@ import { fixedIncomeLine, importLine, OpenFinanceJobError, runOpenFinanceJob } f
 // Invented ids only.
 const HH_A = '11111111-1111-4111-8111-111111111111';
 const HH_B = '22222222-2222-4222-8222-222222222222';
-const ok = { refs: 1, drafts: 2, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 1, cardRefs: 2, cardFailed: [], cardMerged: 3, accountMerged: 1 };
+const ok = { refs: 1, drafts: 2, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 1, cardRefs: 2, cardAdjusts: 0, cardFailed: [], cardMerged: 3, accountMerged: 1 };
 const noFixedIncome = { accounts: 0, positions: 0, written: 0, unchanged: 0, warnings: {} };
 
 function fakeDb(households: string[]) {

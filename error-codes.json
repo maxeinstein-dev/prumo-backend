@@ -165,6 +165,13 @@
     "params": []
   },
   {
+    "code": "CAPTURE_ADJUST_BLOCKED",
+    "status": 409,
+    "params": [
+      "block"
+    ]
+  },
+  {
     "code": "CAPTURE_BILLS_SUM_MISMATCH",
     "status": 400,
     "params": [
@@ -223,6 +230,11 @@
     "params": []
   },
   {
+    "code": "CAPTURE_IS_ADJUST",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "CAPTURE_IS_XP",
     "status": 400,
     "params": []
@@ -255,6 +267,11 @@
   {
     "code": "CAPTURE_MOVEMENT_REMOVED",
     "status": 409,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_NOT_ADJUST",
+    "status": 400,
     "params": []
   },
   {
