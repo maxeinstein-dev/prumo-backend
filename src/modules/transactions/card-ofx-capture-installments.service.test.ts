@@ -210,3 +210,71 @@ describe('card OFX import: purchases confirmed from a capture in installments (P
     expect(preview.proposals.filter((p) => p.target?.transactionId === plain.id)).toEqual([]);
   });
 });
+
+describe('card OFX import: purchases in installments confirmed from an Open Finance capture (P50 03)', () => {
+  // The capture of a Pluggy line has dedupKey `of:<line id>`: its installments are `notif:of:<id>`, `:f1` and `:f2`.
+  const OF_PLAN = 'notif:of:eeeeeeee-0000-4000-8000-000000000301';
+
+  it('the next statement, with installment 2, adopts the future of the bank capture instead of proposing a new purchase', async () => {
+    const card = seedCard();
+    const base = {
+      householdId: HH, accountId: CARD, type: 'EXPENSE' as const, categoryName: 'SHOPPING', description: 'Loja Exemplo', paid: true,
+      installmentId: OF_PLAN, totalInstallments: 3,
+    };
+    seedTransaction({ ...base, amount: 100, date: '2026-09-15', sourceRef: OF_PLAN, installmentNumber: 1 });
+    const second = seedTransaction({ ...base, amount: 100, date: '2026-10-15', sourceRef: `${OF_PLAN}:f1`, installmentNumber: 2 });
+    seedTransaction({ ...base, amount: 100, date: '2026-11-15', sourceRef: `${OF_PLAN}:f2`, installmentNumber: 3 });
+    const buffer = OCTOBER_STATEMENT([{ fitid: 'fit-of', date: '20261015', amount: '-100.00', memo: 'Loja Exemplo - Parcela 2/3' }]);
+
+    const preview = await buildCardOfxPreview({ account: card, buffer });
+
+    expect(preview.proposals.map((p) => p.kind)).toEqual(['consume-future']);
+    expect(preview.proposals[0]!.target).toMatchObject({ transactionId: second.id, sourceRef: `${OF_PLAN}:f1` });
+
+    const result = await confirmCardOfxImport({ request: confirmRequest(preview), account: card, userId: 'user-1' });
+    expect(result).toMatchObject({ created: 0, skipped: 0 });
+    expect(result.futureInstallments ?? 0).toBe(0);
+    expect(onCard()).toHaveLength(3);
+  });
+
+  it('the bank reference (pluggy:<id>) the import gave the installments does not hide them from the OFX: installment 2 is still adopted', async () => {
+    const card = seedCard();
+    const base = {
+      householdId: HH, accountId: CARD, type: 'EXPENSE' as const, categoryName: 'SHOPPING', description: 'Loja Exemplo', paid: true,
+      installmentId: OF_PLAN, totalInstallments: 3,
+    };
+    const first = seedTransaction({ ...base, amount: 100, date: '2026-12-08', sourceRef: OF_PLAN, installmentNumber: 1 });
+    const second = seedTransaction({ ...base, amount: 100, date: '2027-01-08', sourceRef: `${OF_PLAN}:f1`, installmentNumber: 2 });
+    seedTransaction({ ...base, amount: 100, date: '2027-02-08', sourceRef: `${OF_PLAN}:f2`, installmentNumber: 3 });
+    store.refs.push(
+      { id: 'ref-p1', householdId: HH, transactionId: first.id, ref: 'pluggy:eeeeeeee-0000-4000-8000-000000000301' },
+      { id: 'ref-p2', householdId: HH, transactionId: second.id, ref: 'pluggy:eeeeeeee-0000-4000-8000-000000000302' },
+    );
+    const buffer = ofx([{ fitid: 'fit-p2', date: '20270108', amount: '-100.00', memo: 'Loja Exemplo - Parcela 2/3' }], '20270102', '20270201');
+
+    const preview = await buildCardOfxPreview({ account: card, buffer });
+
+    expect(preview.proposals.map((p) => [p.kind, p.target?.transactionId])).toEqual([['consume-future', second.id]]);
+    const result = await confirmCardOfxImport({ request: confirmRequest(preview), account: card, userId: 'user-1' });
+    expect(result).toMatchObject({ created: 0, skipped: 0 });
+    expect(onCard()).toHaveLength(3);
+  });
+
+  it('a purchase confirmed from a bank capture (notif:of:<id> and pluggy:<id>) still pairs with its OFX line', async () => {
+    const card = seedCard();
+    const KEY_OF = 'notif:of:eeeeeeee-0000-4000-8000-000000000401';
+    const bought = seedTransaction({ householdId: HH, accountId: CARD, type: 'EXPENSE', categoryName: 'FOOD', description: 'Padaria Exemplo', paid: true, amount: 84.9, date: '2027-01-08', sourceRef: KEY_OF });
+    store.refs.push({ id: 'ref-p4', householdId: HH, transactionId: bought.id, ref: 'pluggy:eeeeeeee-0000-4000-8000-000000000401' });
+    const buffer = ofx([{ fitid: 'fit-pad', date: '20270108', amount: '-84.90', memo: 'Padaria Exemplo' }], '20270102', '20270201');
+
+    const preview = await buildCardOfxPreview({ account: card, buffer });
+
+    expect(preview.proposals.filter((p) => p.kind === 'create')).toEqual([]);
+    expect(preview.proposals.map((p) => p.target?.transactionId)).toEqual([bought.id]);
+
+    // Confirming it is not refused for the bank reference: the row takes the OFX reference too.
+    const result = await confirmCardOfxImport({ request: confirmRequest(preview), account: card, userId: 'user-1' });
+    expect(result).toMatchObject({ enriched: 1, created: 0, skipped: 0 });
+    expect(refsOf(bought.id)).toEqual([expect.stringMatching(/^ofx:fit-pad:/), 'pluggy:eeeeeeee-0000-4000-8000-000000000401']);
+  });
+});

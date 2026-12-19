@@ -309,7 +309,7 @@ describe('buildSuggestion (pure)', () => {
   it('without parsed data only the date is filled', () => {
     expect(buildSuggestion({ package: PKG, postedAt, parsed: null }, rules)).toEqual({
       type: null, accountId: null, categoryName: null, categorySource: null, amount: null, description: null, date: '2026-11-09T14:03:21.000Z',
-      cardLast4: null, warning: null,
+      cardLast4: null, warning: null, installments: null, installmentAmount: null, bankInvoiceMonth: null,
     });
   });
 
@@ -435,8 +435,24 @@ describe('GET /captures', () => {
     const { data } = (await get('/captures')).json();
     expect(data[0].suggestion).toEqual({
       type: null, accountId: null, categoryName: null, categorySource: null, amount: null, description: null, date: '2026-11-09T12:01:00.000Z',
-      cardLast4: null, warning: null,
+      cardLast4: null, warning: null, installments: null, installmentAmount: null, bankInvoiceMonth: null,
     });
+  });
+
+  it('P50 03: a purchase in installments from the bank suggests N, the value of each and the bank bill when it is not Prumo\'s', async () => {
+    store.listedAccounts = [{ id: CARD_ID, householdId: PERSONAL_ID, isActive: true, type: 'CREDIT', name: 'Cartão Teste', closingDay: 2, dueDay: 9 }];
+    const parsed = (billMonth: string) => ({
+      kind: 'CARD_PURCHASE', type: 'EXPENSE', method: 'CREDIT', amountCents: 30000, amount: 300, installments: 3, installmentAmountCents: 10000,
+      billMonth, description: 'Loja Exemplo', accountId: CARD_ID, source: 'open-finance', pluggyTransactionId: 'linha-1',
+    });
+    addCapture(1, { package: 'open-finance', postedAt: new Date('2026-12-08T15:00:00.000Z'), parsed: parsed('2027-01') });
+    addCapture(2, { package: 'open-finance', postedAt: new Date('2026-12-08T15:00:00.000Z'), parsed: parsed('2027-02') });
+
+    const { data } = (await get('/captures')).json();
+
+    const byId = Object.fromEntries(data.map((c: { id: string; suggestion: unknown }) => [c.id, c.suggestion]));
+    expect(byId[capId(1)]).toMatchObject({ accountId: CARD_ID, amount: 300, installments: 3, installmentAmount: 100, bankInvoiceMonth: null });
+    expect(byId[capId(2)]).toMatchObject({ amount: 300, installments: 3, bankInvoiceMonth: '2027-02' });
   });
 
   it('suggests the account from the rule only for a parsed kind that matches', async () => {
@@ -813,7 +829,7 @@ describe('buildSuggestion with a parsed notification', () => {
   it('fills type, amount, description and the account of the rule; the category stays null without hints', () => {
     expect(buildSuggestion({ package: PKG, postedAt, parsed }, rules)).toEqual({
       type: 'EXPENSE', accountId: CARD_ID, categoryName: null, categorySource: null, amount: 37.5, description: 'PADARIA ZETA', date: '2026-11-09T14:03:21.000Z',
-      cardLast4: null, warning: null,
+      cardLast4: null, warning: null, installments: null, installmentAmount: null, bankInvoiceMonth: null,
     });
   });
 

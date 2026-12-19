@@ -17,6 +17,9 @@ const suggestion = (over: Partial<CaptureSuggestion> = {}): CaptureSuggestion =>
   date: '2026-11-09T15:00:00.000Z',
   cardLast4: null,
   warning: null,
+  installments: null,
+  installmentAmount: null,
+  bankInvoiceMonth: null,
   ...over,
 });
 const plain = { kind: 'CARD_PURCHASE', transferPair: false };

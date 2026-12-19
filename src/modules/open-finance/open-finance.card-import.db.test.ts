@@ -104,4 +104,53 @@ describe.skipIf(!adminUrl)('card purchase from Open Finance becomes a capture an
     expect(await prisma.capturedNotification.count({ where: { householdId } })).toBe(1);
     expect(await prisma.transaction.count({ where: { householdId } })).toBe(1);
   }, 60_000);
+
+  it('P50 03: installment 1 of 3 -> one capture in 3x; confirm -> the whole series, one per invoice; the OFX of the next invoice adopts installment 2', async () => {
+    const { importOpenFinance } = await import('./open-finance.import.js');
+    const { confirmCapture } = await import('../captures/captures.service.js');
+    const { buildCardOfxPreview } = await import('../transactions/card-ofx-import.service.js');
+    const db = prisma as unknown as import('./open-finance.import.js').ImportDb;
+    const L1 = 'eeeeeeee-0000-4000-8000-000000000031';
+    const part = (id: string, number: number, date: string): PluggyTransaction => ({
+      id, accountId: PC, date, amount: 100, description: 'Loja Exemplo', type: 'DEBIT', status: 'POSTED',
+      installment: { number, total: 3, billMonth: `2027-0${number}` }, card: { totalAmount: 300 },
+    });
+    const lines = [part(L1, 1, '2026-12-08'), part('eeeeeeee-0000-4000-8000-000000000032', 2, '2026-12-08'), part('eeeeeeee-0000-4000-8000-000000000033', 3, '2026-12-08')];
+    const series: PluggyClient = { ...client, listTransactions: async (accountId) => (accountId === PC ? lines : []) };
+
+    const first = await importOpenFinance({ householdId, db, client: series, now: NOW });
+    expect(first).toMatchObject({ cardDrafts: 1 });
+    const capture = await prisma.capturedNotification.findFirstOrThrow({ where: { householdId, dedupKey: `of:${L1}` } });
+    expect(capture.parsed).toMatchObject({ amountCents: 30000, installments: 3, installmentAmountCents: 10000 });
+
+    const confirmed = await confirmCapture({ householdId, userId }, capture.id, {
+      type: 'EXPENSE', accountId: card, categoryName: 'SHOPPING', amount: 300, description: 'Loja Exemplo', date: new Date(2026, 11, 8), paid: true, installments: 3,
+    });
+    expect(confirmed.installmentIds).toHaveLength(2);
+
+    const rows = await prisma.transaction.findMany({ where: { householdId, installmentId: `notif:of:${L1}` }, orderBy: { installmentNumber: 'asc' } });
+    expect(rows.map((r) => [r.installmentNumber, Number(r.amount), r.sourceRef, r.date.toISOString().slice(0, 10)])).toEqual([
+      [1, 100, `notif:of:${L1}`, '2026-12-08'],
+      [2, 100, `notif:of:${L1}:f1`, '2027-01-08'],
+      [3, 100, `notif:of:${L1}:f2`, '2027-02-08'],
+    ]);
+    const refs = await prisma.transactionExternalRef.findMany({ where: { householdId, ref: { startsWith: 'pluggy:eeeeeeee-0000-4000-8000-00000000003' } }, select: { ref: true, transactionId: true } });
+    expect(refs).toEqual([{ ref: `pluggy:${L1}`, transactionId: rows[0]!.id }]);
+
+    // The next run: no capture for any installment (installment 1 is referenced; 2 and 3 never become captures).
+    const again = await importOpenFinance({ householdId, db, client: series, now: NOW });
+    expect(again).toMatchObject({ cardDrafts: 0 });
+    expect(await prisma.capturedNotification.count({ where: { householdId, status: 'PENDING' } })).toBe(0);
+
+    // The OFX of the invoice of February (02/01 to 01/02) lists installment 2: it adopts the captured future.
+    const ofx = Buffer.from([
+      'OFXHEADER:100', 'DATA:OFXSGML', 'VERSION:102', 'CHARSET:1252', '<OFX>', '<CREDITCARDMSGSRSV1><CCSTMTTRNRS><CCSTMTRS>', '<BANKTRANLIST>',
+      '<DTSTART>20270102000000[-3:BRT]</DTSTART>', '<DTEND>20270201000000[-3:BRT]</DTEND>',
+      '<STMTTRN>', '<TRNTYPE>DEBIT</TRNTYPE>', '<DTPOSTED>20270108000000[-3:BRT]</DTPOSTED>', '<TRNAMT>-100.00</TRNAMT>', '<FITID>fit-p2</FITID>', '<MEMO>Loja Exemplo - Parcela 2/3</MEMO>', '</STMTTRN>',
+      '</BANKTRANLIST>', '</CCSTMTRS></CCSTMTTRNRS></CREDITCARDMSGSRSV1>', '</OFX>',
+    ].join('\n'), 'utf8');
+    const preview = await buildCardOfxPreview({ account: { id: card, name: 'Cartão Teste', type: 'CREDIT' as never, householdId, closingDay: 2, dueDay: 9 }, buffer: ofx });
+    expect(preview.proposals.map((p) => p.kind)).toEqual(['consume-future']);
+    expect(preview.proposals[0]!.target).toMatchObject({ transactionId: rows[1]!.id });
+  }, 60_000);
 });

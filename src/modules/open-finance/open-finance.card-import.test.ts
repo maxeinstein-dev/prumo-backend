@@ -223,12 +223,11 @@ describe('importOpenFinance: card purchases only the bank saw (P50 02)', () => {
     expect(cardCaptures(state)).toHaveLength(1);
   });
 
-  it('a PENDING line, a credit (refund, payment received) and an installment do not become captures here', async () => {
+  it('a PENDING line, a credit (refund, payment received) and an installment 2 of N do not become captures here', async () => {
     const lines = [
       buy('2026-12-08', 18.37, 'Cafe Exemplo', { status: 'PENDING' }),
       buy('2026-12-08', 25.41, 'Estorno de Loja Exemplo', { type: 'CREDIT' }),
       buy('2026-12-08', 900.43, 'Pagamento recebido', { type: 'CREDIT' }),
-      buy('2026-12-08', 100.47, 'Loja Parcelada', { installment: { number: 1, total: 3, billMonth: '2027-01' } }),
       buy('2026-12-08', 100.47, 'Loja Parcelada', { installment: { number: 2, total: 3, billMonth: '2027-02' } }),
     ];
     const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [prumoExpense('p-1', '2026-12-08', '18.37')] });
@@ -299,5 +298,139 @@ describe('importOpenFinance: card purchases only the bank saw (P50 02)', () => {
     expect(state.links.find((l) => l.id === 'link-c')!.lastError).toBe('Pluggy answered with an error (HTTP 500)');
     expect(state.links.find((l) => l.id === 'link-w')!.lastError).toBeNull();
     expect(result.blocked).toEqual([]);
+  });
+});
+
+describe('importOpenFinance: a purchase in installments the bank lists (P50 03)', () => {
+  const part = (number: number, extra: Partial<PluggyTransaction> = {}) =>
+    buy('2026-12-08', 100, 'Loja Exemplo', { installment: { number, total: 3, billMonth: `2027-0${number}` }, card: { totalAmount: 300 }, ...extra });
+  const prumoPart = (id: string, number: number, date: string, amount = '100.00') =>
+    prumoExpense(id, date, amount, { installmentId: 'plano-1', installmentNumber: number, totalInstallments: 3 });
+
+  it('installment 1 of 3 and the installments 2 and 3 of the same purchase become ONE capture in 3x with the total', async () => {
+    const [first, second, third] = [part(1), part(2), part(3)];
+    const { db, state } = fakeDb({ importFrom: '2026-12-01' });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [first!, second!, third!] }), now: NOW });
+
+    expect(cardCaptures(state)).toHaveLength(1);
+    expect(cardCaptures(state)[0]).toMatchObject({
+      dedupKey: `of:${first!.id}`,
+      parsed: {
+        kind: 'CARD_PURCHASE',
+        type: 'EXPENSE',
+        method: 'CREDIT',
+        amountCents: 30000,
+        amount: 300,
+        installments: 3,
+        installmentAmountCents: 10000,
+        billMonth: '2027-01',
+        accountId: CARD,
+        pluggyTransactionId: first!.id,
+      },
+    });
+    expect(result.cardDrafts).toBe(1);
+  });
+
+  it('without the total from the bank, the total is the installment times N', async () => {
+    const first = part(1, { card: {} });
+    const { db, state } = fakeDb({ importFrom: '2026-12-01' });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [first] }), now: NOW });
+
+    expect(cardCaptures(state)[0].parsed).toMatchObject({ amountCents: 30000, installments: 3, installmentAmountCents: 10000 });
+  });
+
+  it('installments 2 and 3 alone (the series started before) never become captures', async () => {
+    const { db, state } = fakeDb({ importFrom: '2026-12-01' });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [part(2), part(3)] }), now: NOW });
+
+    expect(cardCaptures(state)).toEqual([]);
+    expect(result.cardDrafts).toBe(0);
+  });
+
+  it('a series Prumo already has: each listed installment gets the reference of the installment of the same number, no capture', async () => {
+    const [first, second] = [part(1), part(2, { date: '2027-01-02' })];
+    const { db, state } = fakeDb({
+      importFrom: '2026-12-01',
+      prumo: [prumoPart('p-1', 1, '2026-12-08'), prumoPart('p-2', 2, '2027-01-08'), prumoPart('p-3', 3, '2027-02-08')],
+    });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [first!, second!] }), now: NOW });
+
+    expect(cardCaptures(state)).toEqual([]);
+    expect(state.refs).toEqual([
+      { householdId: HH, transactionId: 'p-1', ref: `pluggy:${first!.id}` },
+      { householdId: HH, transactionId: 'p-2', ref: `pluggy:${second!.id}` },
+    ]);
+    expect(result).toMatchObject({ cardRefs: 2, cardDrafts: 0 });
+  });
+
+  it('a 1-cent difference on the installment (the leftover cents of the division) still pairs', async () => {
+    const first = buy('2026-12-08', 33.33, 'Loja Exemplo', { installment: { number: 1, total: 3, billMonth: '2027-01' } });
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [prumoPart('p-1', 1, '2026-12-08', '33.34')] });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [first] }), now: NOW });
+
+    expect(cardCaptures(state)).toEqual([]);
+    expect(state.refs.map((r) => r.transactionId)).toEqual(['p-1']);
+  });
+
+  it('an installment of another plan size or another card is not taken', async () => {
+    const first = part(1);
+    const { db, state } = fakeDb({
+      importFrom: '2026-12-01',
+      prumo: [
+        prumoExpense('p-6x', '2026-12-08', '100.00', { installmentNumber: 1, totalInstallments: 6 }),
+        prumoExpense('p-other', '2026-12-08', '100.00', { installmentNumber: 1, totalInstallments: 3, accountId: ACC_W }),
+        prumoExpense('p-cash', '2026-12-08', '100.00'),
+      ],
+    });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [first] }), now: NOW });
+
+    expect(state.refs).toEqual([]);
+    expect(cardCaptures(state)).toHaveLength(1);
+  });
+
+  it('after the capture is confirmed (installment 1 referenced), running again creates no capture for any installment', async () => {
+    const [first, second, third] = [part(1), part(2), part(3)];
+    const { db, state, raw } = fakeDb({
+      importFrom: '2026-12-01',
+      refs: [{ householdId: HH, transactionId: 'p-1', ref: `pluggy:${first!.id}` }],
+      prumo: [prumoPart('p-1', 1, '2026-12-08'), prumoPart('p-2', 2, '2027-01-08'), prumoPart('p-3', 3, '2027-02-08')],
+    });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [first!, second!, third!] }), now: NOW });
+
+    expect(raw.capturedNotification.createMany).not.toHaveBeenCalled();
+    expect(cardCaptures(state)).toEqual([]);
+    expect(result.cardDrafts).toBe(0);
+  });
+
+  it('a notification of the purchase (its total) still waiting in the box leaves the installment 1 for the next run', async () => {
+    const notification = {
+      householdId: HH,
+      package: 'com.nu.production',
+      dedupKey: 'notif-3x',
+      status: 'PENDING',
+      postedAt: new Date('2026-12-08T18:05:00.000Z'),
+      parsed: { kind: 'CARD_PURCHASE', type: 'EXPENSE', amountCents: 30000 },
+    };
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', captures: [notification] });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [part(1)] }), now: NOW });
+
+    expect(state.captures).toEqual([notification]);
+  });
+
+  it('installment 1 of a purchase Prumo has as one expense of the whole total: no capture and no reference (P50 06 offers the fix)', async () => {
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [prumoExpense('p-cash', '2026-12-08', '300.00')] });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [part(1)] }), now: NOW });
+
+    expect(cardCaptures(state)).toEqual([]);
+    expect(state.refs).toEqual([]);
   });
 });
