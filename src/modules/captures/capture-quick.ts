@@ -61,6 +61,9 @@ export function quickConfirmBody(
     return { ok: false, reason: 'incomplete' };
   }
   if (cents > QUICK_MAX_CENTS) return { ok: false, reason: 'over-limit' };
+  // P50 04: a purchase in installments (the bank's, taken by the notification) needs the screen: one tap would write the
+  // total at once.
+  if (suggestion.installments) return { ok: false, reason: 'incomplete' };
 
   const body: QuickConfirmBody = { type, accountId, categoryName, amount: cents / 100, date, paid: true };
   const description = suggestion.description?.trim();

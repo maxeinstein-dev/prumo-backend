@@ -196,6 +196,8 @@ export const ERROR_CODES = {
   // `status` is the capture's state in lower case (pending, confirmed, dismissed, ignored, study): the app translates it.
   CAPTURE_NOT_PENDING: { status: 409, params: ['status'] },
   CAPTURE_NOT_DISMISSED: { status: 409, params: ['status'] },
+  // P50 04: the hidden mark of a bank line that a notification took cannot be restored
+  CAPTURE_MERGED: { status: 409 },
   CAPTURE_CHANGED_ELSEWHERE: { status: 409 },
   CAPTURE_CONFIRMED_AS_OTHER: { status: 409 },
   CAPTURE_TRANSACTION_REMOVED: { status: 409 },

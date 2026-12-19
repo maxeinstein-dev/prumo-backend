@@ -83,3 +83,14 @@ describe('quickConfirmBody', () => {
     expect(quickConfirmBody(suggestion(), { kind: 'PIX_OUT', transferPair: false, billPayment: true })).toEqual({ ok: false, reason: 'bill-payment' });
   });
 });
+
+describe('quickConfirmBody: a purchase in installments (P50 04)', () => {
+  it('one tap never confirms a suggestion in installments (it would write the total at once): the screen completes it', () => {
+    expect(quickConfirmBody(suggestion({ amount: 300, installments: 3, installmentAmount: 100 }), plain)).toEqual({ ok: false, reason: 'incomplete' });
+  });
+
+  it('one tap after the merge confirms the value of the bank', () => {
+    const result = quickConfirmBody(suggestion({ amount: 61.4, warning: 'BANK_VALUE_DIFFERS' }), plain);
+    expect(result).toMatchObject({ ok: true, body: { amount: 61.4 } });
+  });
+});

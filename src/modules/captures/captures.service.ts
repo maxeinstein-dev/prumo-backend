@@ -26,6 +26,7 @@ import { captureFacts, sameEntryWhere } from './capture-existing-match.js';
 import { capturesThatMayPayBills } from './capture-payment.query.js';
 import { autoConfirmYields } from './capture-yield.js';
 import { OPEN_FINANCE_PACKAGE } from './open-finance-package.js';
+import { bankLineToReference, bankMergePairs, bankOf, mergedIntoOf, mergedReading, type BankFacts, type MergeBankLine, type MergeNotification } from './capture-bank-merge.js';
 
 /**
  * A notice is dismissed (decided 13/11/2026; "restore" brings it back); anything else waits for the user. XP (P21 L6): a
@@ -106,6 +107,93 @@ async function dismissDuplicates(householdId: string, fresh: readonly FreshCaptu
   return silenced;
 }
 
+/** How far the bank's day may be from the notification's to pair them (capture-bank-merge.ts takes at most one day). */
+const BANK_MERGE_WINDOW_MS = 2 * 24 * 60 * 60 * 1000;
+const SAO_PAULO_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/**
+ * P50 04, the notification arrives after the bank: a card purchase drafted from the bank (package 'open-finance', kind
+ * CARD_PURCHASE) still PENDING is absorbed by the notification of the same purchase (capture-bank-merge.ts). The
+ * notification takes the bank data (`parsed.bank`); the draft becomes the hidden mark (DISMISSED, `mergedInto`), so the
+ * next import knows its line was handled. Both writes in one database transaction, each only while its capture is
+ * still PENDING. The pairs are computed with every pending notification of the window (a second candidate for another
+ * value blocks the merge), but only the ones that involve a capture of this request are acted on.
+ */
+async function absorbBankDrafts(householdId: string, freshKeys: readonly string[]): Promise<void> {
+  if (freshKeys.length === 0) return;
+  const fresh = await prisma.capturedNotification.findMany({
+    where: { householdId, status: 'PENDING', dedupKey: { in: [...freshKeys] }, package: { not: OPEN_FINANCE_PACKAGE } },
+    select: { id: true, postedAt: true },
+  });
+  if (fresh.length === 0) return;
+  const times = fresh.map((c) => c.postedAt.getTime());
+  const window = await prisma.capturedNotification.findMany({
+    where: {
+      householdId,
+      status: 'PENDING',
+      postedAt: { gte: new Date(Math.min(...times) - BANK_MERGE_WINDOW_MS), lte: new Date(Math.max(...times) + BANK_MERGE_WINDOW_MS) },
+    },
+    select: { id: true, package: true, postedAt: true, parsed: true },
+  });
+  const drafts = window.filter((c) => c.package === OPEN_FINANCE_PACKAGE && parsedKind(c.parsed) === 'CARD_PURCHASE' && !mergedIntoOf(c.parsed));
+  if (drafts.length === 0) return;
+  const notifications = window.filter((c) => c.package !== OPEN_FINANCE_PACKAGE && !bankOf(c.parsed) && readingOf(c.parsed));
+  const [{ rules }, cardRules] = await Promise.all([
+    loadSuggestionContext(householdId),
+    prisma.captureCardRule.findMany({ where: { householdId }, select: { package: true, cardLast4: true, accountId: true } }),
+  ]);
+  const typeOf = (parsed: unknown) => ((parsed as { type?: unknown }).type === 'INCOME' ? 'INCOME' : 'EXPENSE') as 'INCOME' | 'EXPENSE';
+  const placeOf = (parsed: unknown) => {
+    const { merchant, description } = parsed as { merchant?: unknown; description?: unknown };
+    return [merchant, description].find((v): v is string => typeof v === 'string' && v.trim().length > 0) ?? null;
+  };
+  const sides: MergeNotification[] = notifications.map((c) => ({
+    id: c.id,
+    accountId: buildSuggestion(c, rules, cardRules).accountId,
+    type: typeOf(c.parsed),
+    cents: readingOf(c.parsed)!.cents,
+    day: SAO_PAULO_DAY.format(c.postedAt),
+    place: placeOf(c.parsed),
+  }));
+  const banks = new Map<string, BankFacts>();
+  const lines: MergeBankLine[] = [];
+  for (const d of drafts) {
+    const p = d.parsed as Record<string, unknown>;
+    const cents = readingOf(p)?.cents;
+    if (!cents || typeof p.accountId !== 'string' || typeof p.pluggyTransactionId !== 'string') continue;
+    const n = typeof p.installments === 'number' ? p.installments : undefined;
+    const part = typeof p.installmentAmountCents === 'number' ? p.installmentAmountCents : undefined;
+    // The draft is posted at noon in Brasília of the bank's day (open-finance.import.ts).
+    const date = d.postedAt.toISOString().slice(0, 10);
+    banks.set(d.id, {
+      pluggyTransactionId: p.pluggyTransactionId,
+      amountCents: cents,
+      date,
+      ...(n && part ? { installments: n, installmentAmountCents: part, ...(typeof p.billMonth === 'string' ? { billMonth: p.billMonth } : {}) } : {}),
+    });
+    lines.push({ id: d.id, accountId: p.accountId, type: typeOf(p), cents: n && part ? part : cents, ...(n && part ? { totalCents: cents } : {}), day: date, place: placeOf(p) });
+  }
+  const freshIds = new Set(fresh.map((c) => c.id));
+  const byId = new Map(window.map((c) => [c.id, c]));
+  for (const pair of bankMergePairs(sides, lines)) {
+    if (!freshIds.has(pair.notificationId)) continue;
+    const draft = byId.get(pair.lineId)!;
+    const notification = byId.get(pair.notificationId)!;
+    await prisma.$transaction(async (tx) => {
+      const marked = await tx.capturedNotification.updateMany({
+        where: { id: draft.id, householdId, status: 'PENDING' },
+        data: { status: 'DISMISSED', parsed: { ...(draft.parsed as Prisma.InputJsonObject), mergedInto: notification.id } },
+      });
+      if (marked.count !== 1) return;
+      const taken = await tx.capturedNotification.updateMany({
+        where: { id: notification.id, householdId, status: 'PENDING' },
+        data: { parsed: mergedReading(notification.parsed as Record<string, unknown>, banks.get(draft.id)!) as Prisma.InputJsonObject },
+      });
+      if (taken.count !== 1) throw new CodedError('CAPTURE_CHANGED_ELSEWHERE', 'The capture is no longer pending');
+    });
+  }
+}
+
 /** A spending worth a notice: an EXPENSE reading with a positive value; never a notice (IGNORE) or an income. */
 export function noticeOfReading(parsed: ParsedCapture | null): CaptureNotice | undefined {
   if (!parsed || parsed.ignore || parsed.type !== 'EXPENSE') return undefined;
@@ -183,6 +271,14 @@ export async function ingestCaptures(
     scope.householdId,
     [...firstByKey.values()].filter((e) => created.has(e.dedupKey)).map((e) => ({ dedupKey: e.dedupKey, postedAt: e.postedAt, package: e.item.package, parsed: e.parsed })),
   );
+
+  // P50 04: a card purchase the bank already drafted takes this notification instead (one capture per purchase). The
+  // captures are already stored: a failure here only leaves the two captures in the box, as before.
+  try {
+    await absorbBankDrafts(scope.householdId, [...firstByKey.values()].filter((e) => created.has(e.dedupKey)).map((e) => e.dedupKey));
+  } catch {
+    /* two captures stay */
+  }
 
   // Yields confirm themselves (capture-yield.ts). The captures are already stored: a failure here only leaves the yield
   // pending in the box (the sweep POST /captures/auto-confirm-yields or the next intake takes it).
@@ -365,6 +461,8 @@ export async function listCaptures(householdId: string, query: { status: Capture
     prisma.captureCardRule.findMany({ where: { householdId }, select: { package: true, cardLast4: true, accountId: true } }),
   ]);
   const page = createPaginatedResponse(rows, query.limit);
+  // P50 04: the hidden mark of a bank line a notification took is no capture of the user (the page may come shorter).
+  page.data = page.data.filter((row) => !mergedIntoOf(row.parsed));
   const [hints, pairs, investments, bills] = await Promise.all([
     loadCategoryHints(householdId, page.data),
     loadTransferPairs(householdId, page.data, rules, cardRules),
@@ -411,18 +509,11 @@ export function captureSourceRef(dedupKey: string): string {
 }
 
 /**
- * P50 02: the bank line an Open Finance capture came from (`parsed.pluggyTransactionId`), or null. Its transaction gets the
- * reference `pluggy:<id>` on confirm, so the next import neither offers the line again nor gives the transaction to another.
+ * Writes the bank reference in the confirm's database transaction: of an Open Finance capture, or (P50 04) of the posted
+ * bank line a notification took. Nothing for the others.
  */
-export function bankLineOf(capture: { package: string; parsed: unknown }): string | null {
-  if (capture.package !== OPEN_FINANCE_PACKAGE) return null;
-  const id = (capture.parsed as { pluggyTransactionId?: unknown } | null)?.pluggyTransactionId;
-  return typeof id === 'string' && id.length > 0 && id.length <= 112 ? id : null;
-}
-
-/** Writes the bank reference of an Open Finance capture in the confirm's database transaction (nothing for others). */
 async function writeBankRefInTx(tx: Prisma.TransactionClient, householdId: string, capture: { package: string; parsed: unknown }, transactionId: string) {
-  const line = bankLineOf(capture);
+  const line = bankLineToReference(capture);
   if (!line) return;
   await tx.transactionExternalRef.createMany({ data: [{ householdId, transactionId, ref: `pluggy:${line}` }], skipDuplicates: true });
 }
@@ -808,8 +899,13 @@ export async function dismissCapture(householdId: string, id: string) {
   return toCaptureDto(capture, []);
 }
 
-/** DISMISSED -> PENDING (undo of an accidental dismiss). Any other status, PENDING included, answers 409. */
+/**
+ * DISMISSED -> PENDING (undo of an accidental dismiss). Any other status, PENDING included, answers 409. The hidden mark of
+ * a bank line a notification took (P50 04, `mergedInto`) is never restored: the purchase lives in that notification.
+ */
 export async function restoreCapture(householdId: string, id: string) {
+  const before = await loadCapture(householdId, id);
+  if (mergedIntoOf(before.parsed)) throw new CodedError('CAPTURE_MERGED', 'This bank line was merged into another capture and cannot be restored');
   const { count } = await prisma.capturedNotification.updateMany({
     where: { id, householdId, status: 'DISMISSED' },
     data: { status: 'PENDING' },
@@ -940,14 +1036,17 @@ export async function reparseCaptures(householdId: string): Promise<ReparseResul
   const rows = await prisma.capturedNotification.findMany({
     // Only packages with a reader: a draft that carries its own reading (Open Finance) would lose it.
     where: { householdId, status: { in: REPARSABLE_STATUSES }, package: { in: [...PARSED_PACKAGES] }, OR: READ_BY_OLDER_PARSER },
-    select: { id: true, package: true, title: true, text: true, status: true, dedupKey: true, postedAt: true },
+    select: { id: true, package: true, title: true, text: true, status: true, dedupKey: true, postedAt: true, parsed: true },
     orderBy: CAPTURE_ORDER,
     take: REPARSE_LIMIT,
   });
   const result: ReparseResult = { scanned: rows.length, updated: 0, understood: 0, dismissed: 0, notUnderstood: 0, parserVersion: PARSER_VERSION };
   const reread: FreshCapture[] = [];
   for (const row of rows) {
-    const parsed = parseCapture(row);
+    const read = parseCapture(row);
+    // P50 04: the bank data a notification took is not in its text: it stays with the new reading.
+    const bank = bankOf(row.parsed);
+    const parsed = (read && bank && !read.ignore ? mergedReading(read as unknown as Record<string, unknown>, bank) : read) as ParsedCapture | null;
     const { count } = await prisma.capturedNotification.updateMany({
       where: { id: row.id, householdId, status: row.status, OR: READ_BY_OLDER_PARSER },
       data: {

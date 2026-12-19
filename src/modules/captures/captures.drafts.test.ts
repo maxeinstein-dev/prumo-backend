@@ -491,6 +491,15 @@ describe('GET /captures', () => {
     expect(prisma.recurringTransaction.findMany).not.toHaveBeenCalled();
   });
 
+  it('P50 04: the hidden mark of a bank line a notification took is not listed among the dismissed', async () => {
+    addCapture(1, { status: 'DISMISSED', package: 'open-finance', parsed: { kind: 'CARD_PURCHASE', type: 'EXPENSE', amountCents: 3990, mergedInto: capId(2) } });
+    addCapture(2, { status: 'DISMISSED' });
+
+    const res = await get('/captures?status=DISMISSED');
+
+    expect(res.json().data.map((c: { id: string }) => c.id)).toEqual([capId(2)]);
+  });
+
   it('filters by status', async () => {
     addCapture(1, { status: 'DISMISSED' });
     addCapture(2);
@@ -1019,6 +1028,15 @@ describe('POST /captures/reparse', () => {
     expect(store.captures[0]).toMatchObject({ parsed: { amount: 37.5, amountCents: 3750 }, parserVersion: PARSER_VERSION });
     expect(isNullJson(store.captures[1]!.parsed)).toBe(true);
     expect(store.captures[1]!.parserVersion).toBe(PARSER_VERSION);
+  });
+
+  it('P50 04: reading again keeps the bank data a notification took (and its warning)', async () => {
+    const bank = { pluggyTransactionId: 'linha-teste', amountCents: 3990, date: '2026-12-08' };
+    addCapture(1, { package: NU, title: 'Compra no crédito aprovada', text: purchaseText, parsed: { kind: 'CARD_PURCHASE', amount: 37.5, amountCents: 3750, bank, warning: 'BANK_VALUE_DIFFERS' }, parserVersion: 0 });
+
+    await postTo('/captures/reparse');
+
+    expect(store.captures[0]).toMatchObject({ parserVersion: PARSER_VERSION, parsed: { amountCents: 3750, cardLast4: '1234', bank, warning: 'BANK_VALUE_DIFFERS' } });
   });
 
   it('turns the own transfers of the first reader into income with a warning', async () => {

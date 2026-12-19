@@ -1,6 +1,7 @@
 import { CARD_LAST4_PATTERN, type CaptureKind } from './captures.schema.js';
 import type { CaptureWarning } from './parsers/types.js';
 import { OPEN_FINANCE_PACKAGE } from './open-finance-package.js';
+import { bankOf, type BankFacts } from './capture-bank-merge.js';
 import type { CategoryHints, CategorySource } from './capture-category.js';
 import { effectiveClosingDay } from '../accounts/closing-day.js';
 import { dueMonthOf, invoiceMonthOf } from '../open-finance/open-finance.installments.js';
@@ -64,7 +65,7 @@ export interface SuggestionInput {
   parsed: unknown;
 }
 
-const WARNINGS: readonly CaptureWarning[] = ['POSSIBLE_OWN_TRANSFER'];
+const WARNINGS: readonly CaptureWarning[] = ['POSSIBLE_OWN_TRANSFER', 'BANK_VALUE_DIFFERS'];
 
 /** `parsed.kind` when the parser recognized the notification, else null. */
 export function parsedKind(parsed: unknown): CaptureKind | string | null {
@@ -110,16 +111,16 @@ function ownAccount(capture: SuggestionInput): string | null {
 
 const SAO_PAULO_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' });
 
-/** 2..24 installments the reading carries, else null. */
-function suggestedInstallments(parsed: unknown): number | null {
-  const n = parsedField(parsed, 'installments');
+/** 2..24 installments the reading carries (the bank's, when the notification took them, P50 04), else null. */
+function suggestedInstallments(parsed: unknown, bank: BankFacts | null): number | null {
+  const n = bank ? bank.installments : parsedField(parsed, 'installments');
   return typeof n === 'number' && Number.isInteger(n) && n >= 2 && n <= 24 ? n : null;
 }
 
 /** The bank's bill of installment 1 when it is not the one Prumo computes for the capture's day (P50 03). */
-function bankInvoiceMonth(capture: SuggestionInput, accountId: string | null, cards: ReadonlyMap<string, SuggestionCard> | undefined): string | null {
-  const billMonth = parsedField(capture.parsed, 'billMonth');
-  if (capture.package !== OPEN_FINANCE_PACKAGE || typeof billMonth !== 'string' || !/^\d{4}-\d{2}$/.test(billMonth)) return null;
+function bankInvoiceMonth(capture: SuggestionInput, accountId: string | null, cards: ReadonlyMap<string, SuggestionCard> | undefined, bank: BankFacts | null): string | null {
+  const billMonth = bank ? bank.billMonth : capture.package === OPEN_FINANCE_PACKAGE ? parsedField(capture.parsed, 'billMonth') : undefined;
+  if (typeof billMonth !== 'string' || !/^\d{4}-\d{2}$/.test(billMonth)) return null;
   const card = accountId ? cards?.get(accountId) : undefined;
   if (!card || (!card.closingDay && !card.dueDay)) return null;
   const day = SAO_PAULO_DAY.format(capture.postedAt);
@@ -147,20 +148,22 @@ export function buildSuggestion(
   const knownType = type === 'INCOME' || type === 'EXPENSE' ? type : null;
   const hint = hints && knownType && place ? hints.lookup(knownType, place) : null;
   const accountId = ownAccount(capture) ?? cardRule?.accountId ?? rule?.accountId ?? null;
-  const installments = suggestedInstallments(capture.parsed);
-  const partCents = parsedField(capture.parsed, 'installmentAmountCents');
+  // P50 04: a notification that took the bank data suggests the bank's value and installments (capture-bank-merge.ts).
+  const bank = bankOf(capture.parsed);
+  const installments = suggestedInstallments(capture.parsed, bank);
+  const partCents = bank ? bank.installmentAmountCents : parsedField(capture.parsed, 'installmentAmountCents');
   return {
     type: knownType,
     accountId,
     categoryName: hint?.categoryName ?? null,
     categorySource: hint?.source ?? null,
-    amount: suggestedAmount(capture.parsed),
+    amount: bank ? bank.amountCents / 100 : suggestedAmount(capture.parsed),
     description: typeof description === 'string' && description.length > 0 ? description : null,
     date: capture.postedAt.toISOString(),
     cardLast4,
     warning: WARNINGS.find((w) => w === warning) ?? null,
     installments,
     installmentAmount: installments && typeof partCents === 'number' && Number.isSafeInteger(partCents) && partCents > 0 ? partCents / 100 : null,
-    bankInvoiceMonth: installments ? bankInvoiceMonth(capture, accountId, cards) : null,
+    bankInvoiceMonth: installments ? bankInvoiceMonth(capture, accountId, cards, bank) : null,
   };
 }

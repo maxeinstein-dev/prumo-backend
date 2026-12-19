@@ -14,7 +14,8 @@
  *
  * - A line whose notification is still waiting in the box is not drafted (the next run sees it again).
  * - The linked cards: their purchases paid at once become drafts too, from the start of the card import on, and the ones
- *   Prumo already has get the reference (P50 02, open-finance.card-import.ts).
+ *   Prumo already has get the reference (P50 02, open-finance.card-import.ts). A card purchase whose notification still
+ *   waits in the box completes that notification instead (P50 04, one capture per purchase).
  *
  * Idempotent: lines already referenced or drafted are left out, Prumo transactions already referenced are never offered
  * to another line, and every write skips duplicates (`dedupKey` and `ref` are unique per household).
@@ -25,7 +26,11 @@ import { PARSER_VERSION } from '../captures/parsers/index.js';
 import { OPEN_FINANCE_PACKAGE } from '../captures/open-finance-package.js';
 import { analyzeOpenFinance, ymd, type AnalyzeDb } from './open-finance.analyze.js';
 import type { BankLine } from './open-finance.classify.js';
-import { planCardImport } from './open-finance.card-import.js';
+import { planCardImport, type WaitingNotification } from './open-finance.card-import.js';
+import { buildSuggestion, type SuggestionCardRule, type SuggestionRule } from '../captures/capture-suggestion.js';
+import { effectiveAccountRules } from '../captures/capture-bank-accounts.js';
+import { bankOf } from '../captures/capture-bank-merge.js';
+import { readingOf } from '../captures/capture-pairing.js';
 import { estimatedSavingsBalance, splitYieldsByDay, type SavingsConfig } from './open-finance.savings.js';
 import type { PluggyClient } from './pluggy.client.js';
 
@@ -41,9 +46,14 @@ export interface ImportDb extends AnalyzeDb {
     createMany(args: { data: Array<Record<string, unknown>>; skipDuplicates?: boolean }): Promise<unknown>;
   };
   capturedNotification: {
-    findMany(args: unknown): Promise<Array<{ dedupKey: string; package?: string; status?: string; postedAt?: Date; parsed?: unknown }>>;
+    findMany(args: unknown): Promise<Array<{ id?: string; dedupKey: string; package?: string; status?: string; postedAt?: Date; parsed?: unknown }>>;
     createMany(args: { data: Array<Record<string, unknown>>; skipDuplicates?: boolean }): Promise<unknown>;
+    /** P50 04: the bank data written into a notification, only while it is still PENDING. */
+    updateMany(args: unknown): Promise<{ count: number }>;
   };
+  /** P50 04: the card of a notification comes from the same rules as its suggestion. */
+  captureAccountRule: { findMany(args: unknown): Promise<SuggestionRule[]> };
+  captureCardRule: { findMany(args: unknown): Promise<SuggestionCardRule[]> };
   householdMember: { findFirst(args: unknown): Promise<{ userId: string } | null> };
 }
 
@@ -58,6 +68,8 @@ export interface ImportResult {
   cardRefs: number;
   /** P50 02: card accounts that could not be read (the bank accounts were imported anyway). */
   cardFailed: Array<{ itemId: string; reason: string }>;
+  /** P50 04: card purchases whose notification, still waiting in the box, took the bank data (no second capture). */
+  cardMerged: number;
 }
 
 /** dedupKey of the draft of a bank line (VarChar(40)): 'of:' + the Pluggy id, or a hash of it when too long. */
@@ -161,10 +173,15 @@ export async function importOpenFinance(input: {
         status: 'PENDING',
         postedAt: { gte: new Date(Date.parse(`${from}T00:00:00Z`) - DAY_MS), lte: new Date(Date.parse(`${today}T00:00:00Z`) + 2 * DAY_MS) },
       },
-      select: { dedupKey: true, package: true, status: true, postedAt: true, parsed: true },
+      select: { id: true, dedupKey: true, package: true, status: true, postedAt: true, parsed: true },
     })
   ).filter((c) => c.package !== OPEN_FINANCE_PACKAGE && c.status === 'PENDING' && c.postedAt);
   const usedWaiting = new Set<string>();
+  // A notification a posted bank line already completed (P50 04) waits for nothing else.
+  for (const c of waiting) {
+    const bank = bankOf(c.parsed);
+    if (bank && !bank.pending) usedWaiting.add(c.dedupKey);
+  }
   const waitingInBox = (line: BankLine): boolean => waitingFor(line.cents < 0 ? 'EXPENSE' : 'INCOME', Math.abs(line.cents), line.date);
   const waitingFor = (type: 'EXPENSE' | 'INCOME', cents: number, date: string): boolean => {
     const hit = waiting.find((c) => {
@@ -235,7 +252,10 @@ export async function importOpenFinance(input: {
     }
   }
 
-  // The linked cards (P50 02): after the bank accounts, so a failure here never costs them their drafts.
+  // The linked cards (P50 02): after the bank accounts, so a failure here never costs them their drafts. The notifications
+  // waiting in the box may take the bank data of a card line (P50 04).
+  const notifications = analysis.cardLinks.length > 0 ? await waitingCardNotifications(householdId, db, waiting.filter((c) => !usedWaiting.has(c.dedupKey))) : [];
+  const keyOf = new Map(notifications.map((n) => [n.id, n.dedupKey]));
   const card = await planCardImport({
     householdId,
     db,
@@ -246,11 +266,24 @@ export async function importOpenFinance(input: {
     handled: (lineId) => referencedLines.has(lineId) || knownDrafts.has(draftKey(lineId)),
     takenTransactionIds: new Set([...knownRefs.map((r) => r.transactionId), ...refRows.map((r) => r.transactionId)]),
     waitingInBox: waitingFor,
+    notifications,
+    onMerge: (id) => usedWaiting.add(keyOf.get(id)!),
     draftKey,
     postedAt,
   });
   refRows.push(...card.refRows);
   captures.push(...card.captures);
+  let cardMerged = 0;
+  for (const merge of card.merges) {
+    // Confirmed or dismissed meanwhile: no mark, the line is seen again by the next run (then referenced, or drafted).
+    const { count } = await db.capturedNotification.updateMany({
+      where: { id: merge.notificationId, householdId, status: 'PENDING' },
+      data: { parsed: merge.parsed },
+    });
+    if (count !== 1) continue;
+    captures.push(merge.mark);
+    cardMerged++;
+  }
 
   if (refRows.length > 0) await db.transactionExternalRef.createMany({ data: refRows, skipDuplicates: true });
   if (captures.length > 0) {
@@ -325,5 +358,40 @@ export async function importOpenFinance(input: {
     cardDrafts: card.captures.length,
     cardRefs: card.refRows.length,
     cardFailed: card.failed.map(({ itemId, reason }) => ({ itemId, reason })),
+    cardMerged,
   };
+}
+
+/**
+ * P50 04: the notifications still waiting in the box that a card line may complete (an expense with a value, not yet
+ * completed by a posted line), with the card their suggestion takes (the same rules the box uses) and their place.
+ */
+async function waitingCardNotifications(
+  householdId: string,
+  db: ImportDb,
+  waiting: ReadonlyArray<{ id?: string; dedupKey: string; package?: string; postedAt?: Date; parsed?: unknown }>,
+): Promise<Array<WaitingNotification & { dedupKey: string }>> {
+  const candidates = waiting.filter((c) => c.id && readingOf(c.parsed) && (c.parsed as { type?: unknown }).type === 'EXPENSE');
+  if (candidates.length === 0) return [];
+  const [own, cardRules, accounts] = await Promise.all([
+    db.captureAccountRule.findMany({ where: { householdId }, select: { package: true, kind: true, accountId: true } }),
+    db.captureCardRule.findMany({ where: { householdId }, select: { package: true, cardLast4: true, accountId: true } }),
+    db.account.findMany({ where: { householdId, isActive: true }, select: { id: true, name: true, type: true } }) as Promise<Array<{ id: string; name?: string; type: string }>>,
+  ]);
+  const rules = effectiveAccountRules(own, accounts.map((a) => ({ id: a.id, name: a.name ?? '', type: a.type })));
+  return candidates.map((c) => {
+    const parsed = c.parsed as Record<string, unknown>;
+    const place = [parsed.merchant, parsed.description].find((v): v is string => typeof v === 'string' && v.trim().length > 0) ?? null;
+    return {
+      id: c.id!,
+      dedupKey: c.dedupKey,
+      accountId: buildSuggestion({ package: c.package ?? '', postedAt: c.postedAt!, parsed }, rules, cardRules).accountId,
+      type: 'EXPENSE' as const,
+      cents: readingOf(parsed)!.cents,
+      // The device's day in Brasília (UTC-3), as the wait above.
+      day: ymd(new Date(c.postedAt!.getTime() - 3 * 60 * 60 * 1000)),
+      place,
+      parsed,
+    };
+  });
 }

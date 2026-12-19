@@ -57,7 +57,7 @@ function fakeClient(tx: Record<string, PluggyTransaction[]>, options: { cardFail
 
 type Row = Record<string, any>;
 
-function fakeDb(options: { importFrom?: string | null; prumo?: Row[]; refs?: Row[]; captures?: Row[]; cardType?: string } = {}) {
+function fakeDb(options: { importFrom?: string | null; prumo?: Row[]; refs?: Row[]; captures?: Row[]; cardType?: string; rules?: Row[]; cardRules?: Row[] } = {}) {
   const importFrom = options.importFrom === undefined ? null : options.importFrom;
   const at = importFrom ? new Date(`${importFrom}T00:00:00Z`) : null;
   const state = {
@@ -89,7 +89,16 @@ function fakeDb(options: { importFrom?: string | null; prumo?: Row[]; refs?: Row
         for (const c of data) if (!state.captures.some((x) => x.dedupKey === c.dedupKey)) state.captures.push(c);
         return { count: data.length };
       }),
+      // P50 04: the merge writes the bank data into a notification only while it is still PENDING.
+      updateMany: vi.fn(async ({ where, data }: Row) => {
+        const rows = state.captures.filter((c) => c.id === where.id && c.householdId === where.householdId && c.status === where.status);
+        rows.forEach((r) => Object.assign(r, data));
+        return { count: rows.length };
+      }),
     },
+    // P50 04: the card of a notification comes from the same account rules as its suggestion.
+    captureAccountRule: { findMany: vi.fn(async () => options.rules ?? []) },
+    captureCardRule: { findMany: vi.fn(async () => options.cardRules ?? []) },
     householdMember: { findFirst: vi.fn(async () => ({ userId: OWNER })) },
   };
   return { db: db as unknown as ImportDb, raw: db, state };
@@ -432,5 +441,123 @@ describe('importOpenFinance: a purchase in installments the bank lists (P50 03)'
 
     expect(cardCaptures(state)).toEqual([]);
     expect(state.refs).toEqual([]);
+  });
+});
+
+describe('importOpenFinance: the notification and the bank line of the same purchase become one capture (P50 04)', () => {
+  const CARD_B = 'cccccccc-0000-4000-8000-0000000000c2';
+  const NUBANK = 'com.nu.production';
+  const rules = [{ package: NUBANK, kind: 'CARD_PURCHASE', accountId: CARD }];
+  const notification = (cents: number, over: Row = {}) => ({
+    id: 'n-1',
+    householdId: HH,
+    package: NUBANK,
+    dedupKey: 'notif-1',
+    status: 'PENDING',
+    postedAt: new Date('2026-12-08T18:05:00.000Z'),
+    parsed: { kind: 'CARD_PURCHASE', type: 'EXPENSE', amountCents: cents, amount: cents / 100, description: 'Farmácia Exemplo', merchant: 'Farmácia Exemplo', cardLast4: '1234' },
+    ...over,
+  });
+  const visible = (state: { captures: Row[] }) => state.captures.filter((c) => c.status === 'PENDING');
+
+  it('the notification waiting in the box takes the bank data; the line is kept only as a hidden mark, no capture to see', async () => {
+    const bank = buy('2026-12-08', 59.9, 'FARMACIA EXEMPLO');
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', captures: [notification(5990)], rules });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [bank] }), now: NOW });
+
+    expect(visible(state).map((c) => c.dedupKey)).toEqual(['notif-1']);
+    expect(state.captures[0]!.parsed).toEqual({
+      ...notification(5990).parsed,
+      bank: { pluggyTransactionId: bank.id, amountCents: 5990, date: '2026-12-08' },
+    });
+    const mark = state.captures.find((c) => c.dedupKey === `of:${bank.id}`);
+    expect(mark).toMatchObject({ package: 'open-finance', status: 'DISMISSED', parsed: { pluggyTransactionId: bank.id, mergedInto: 'n-1' } });
+    expect(result).toMatchObject({ cardDrafts: 0, cardMerged: 1 });
+  });
+
+  it('another value at the same place on the same day: one capture, with the bank value and the warning', async () => {
+    const bank = buy('2026-12-08', 61.4, 'FARMACIA EXEMPLO');
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', captures: [notification(5990)], rules });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [bank] }), now: NOW });
+
+    expect(visible(state)).toHaveLength(1);
+    expect(state.captures[0]!.parsed).toMatchObject({ amountCents: 5990, warning: 'BANK_VALUE_DIFFERS', bank: { amountCents: 6140 } });
+  });
+
+  it('the notification of another card does not take the line (two cards, the same value)', async () => {
+    const bank = buy('2026-12-08', 59.9, 'FARMACIA EXEMPLO');
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', captures: [notification(5990)], rules: [{ package: NUBANK, kind: 'CARD_PURCHASE', accountId: CARD_B }] });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [bank] }), now: NOW });
+
+    expect(state.captures[0]!.parsed).not.toHaveProperty('bank');
+    expect(state.captures.some((c) => c.dedupKey === `of:${bank.id}` && c.parsed?.mergedInto)).toBe(false);
+    expect(result.cardMerged).toBe(0);
+  });
+
+  it('installment 1 of 3: the notification of the total takes the installments from the bank', async () => {
+    const first = buy('2026-12-08', 100, 'FARMACIA EXEMPLO', { installment: { number: 1, total: 3, billMonth: '2027-01' }, card: { totalAmount: 300 } });
+    const second = buy('2026-12-08', 100, 'FARMACIA EXEMPLO', { installment: { number: 2, total: 3, billMonth: '2027-02' }, card: { totalAmount: 300 } });
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', captures: [notification(30000)], rules });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [first, second] }), now: NOW });
+
+    expect(visible(state)).toHaveLength(1);
+    expect(state.captures[0]!.parsed.bank).toEqual({
+      pluggyTransactionId: first.id,
+      amountCents: 30000,
+      date: '2026-12-08',
+      installments: 3,
+      installmentAmountCents: 10000,
+      billMonth: '2027-01',
+    });
+    expect(state.captures[0]!.parsed).not.toHaveProperty('warning');
+  });
+
+  it('a PENDING line also completes the notification (marked as pending), and never becomes a capture', async () => {
+    const bank = buy('2026-12-08', 59.9, 'FARMACIA EXEMPLO', { status: 'PENDING' });
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', captures: [notification(5990)], rules });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [bank] }), now: NOW });
+
+    expect(visible(state)).toHaveLength(1);
+    expect(state.captures[0]!.parsed.bank).toEqual({ pluggyTransactionId: bank.id, amountCents: 5990, date: '2026-12-08', pending: true });
+  });
+
+  it('the posted line of a pending one with another id takes the notification over (no second capture)', async () => {
+    const pending = buy('2026-12-08', 59.9, 'FARMACIA EXEMPLO', { status: 'PENDING' });
+    const posted = buy('2026-12-08', 59.9, 'FARMACIA EXEMPLO');
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', captures: [notification(5990)], rules });
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [pending] }), now: NOW });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [posted] }), now: NOW });
+
+    expect(visible(state)).toHaveLength(1);
+    expect(state.captures[0]!.parsed.bank).toEqual({ pluggyTransactionId: posted.id, amountCents: 5990, date: '2026-12-08' });
+  });
+
+  it('after the merge, dismissing the notification does not make the next run bring the purchase back', async () => {
+    const bank = buy('2026-12-08', 59.9, 'FARMACIA EXEMPLO');
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', captures: [notification(5990)], rules });
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [bank] }), now: NOW });
+    state.captures[0]!.status = 'DISMISSED';
+
+    const again = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [bank] }), now: NOW });
+
+    expect(visible(state)).toEqual([]);
+    expect(again).toMatchObject({ cardDrafts: 0, cardMerged: 0 });
+  });
+
+  it('a notification confirmed between the read and the write keeps its transaction: no mark, the line waits for the reference', async () => {
+    const bank = buy('2026-12-08', 59.9, 'FARMACIA EXEMPLO');
+    const { db, raw, state } = fakeDb({ importFrom: '2026-12-01', captures: [notification(5990)], rules });
+    raw.capturedNotification.updateMany.mockImplementationOnce(async () => ({ count: 0 }));
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [bank] }), now: NOW });
+
+    expect(state.captures.map((c) => c.dedupKey)).toEqual(['notif-1']);
+    expect(result).toMatchObject({ cardDrafts: 0, cardMerged: 0 });
   });
 });
