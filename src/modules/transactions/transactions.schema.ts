@@ -299,6 +299,8 @@ export const installmentSeriesParamSchema = z.object({ installmentId: z.string()
 export const deleteInstallmentSeriesQuerySchema = z.object({
   householdId: z.string().uuid().optional(), // Optional - the personal household when not provided
   fromNumber: z.coerce.number().int().min(1).optional(),
+  // P48 03: what to do with the refunds linked to the installments that go (without it, refused when there are any)
+  refunds: z.enum(['delete', 'keep']).optional(),
 });
 
 /**

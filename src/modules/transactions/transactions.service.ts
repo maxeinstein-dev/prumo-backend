@@ -56,7 +56,7 @@ import {
   assertRefundFitsInTx,
   assertRefundLinkShape,
   refundableOf,
-  refundedAmountByPurchase,
+  refundFactsByPurchase,
   refundsToDeleteWithPurchase,
   type RefundsOnDelete,
 } from './refund-link.js';
@@ -977,11 +977,9 @@ export async function listTransactions(query: ListTransactionsQuery) {
 
   // Get total count for the filters
   const total = await prisma.transaction.count({ where });
-  // P48 01: how much of each purchase of the page was refunded (one query for the page, never one per row)
-  const refunded = await refundedAmountByPurchase(
-    householdId,
-    transactions.filter((t) => t.type === TransactionType.EXPENSE).map((t) => t.id),
-  );
+  // P48 01: how much of each purchase of the page was refunded (a few queries for the page, never one per row). P48 03:
+  // an installment answers for the whole purchase (its series)
+  const refunded = await refundFactsByPurchase(transactions.filter((t) => t.type === TransactionType.EXPENSE));
 
   // Convert Prisma.Decimal to number for JSON serialization
   const convertedTransactions = transactions.map(t => ({
@@ -989,8 +987,9 @@ export async function listTransactions(query: ListTransactionsQuery) {
     amount: t.amount.toNumber(),
     isSettlement: isSettlement(t),
     ...(t.type === TransactionType.EXPENSE && {
-      refundedAmount: refunded.get(t.id) ?? 0,
-      refundableAmount: refundableOf(t, refunded.get(t.id) ?? 0),
+      refundedAmount: refunded.get(t.id)?.refunded ?? 0,
+      refundableAmount: refundableOf(t, refunded.get(t.id)?.refunded ?? 0, refunded.get(t.id)?.total),
+      purchaseTotal: refunded.get(t.id)?.total ?? t.amount.toNumber(),
     }),
     // Under an account filter a transfer row says what it did to that account (negative out, positive in)
     ...(accountId && t.type === TransactionType.TRANSFER ? { accountAmount: transferEffectOnAccount(t, accountId) } : {}),
@@ -1706,8 +1705,15 @@ async function deleteLockedRow(tx: Prisma.TransactionClient, transactionId: stri
  * each row goes through the same code as the single delete (balance, limit, divisions between people, invoice
  * payments), so either every row is gone or none is. The card rows are locked first (in id order), like the purchase.
  * Answers 404 when the household has no such series (or no installment from that number on).
+ * P48 03: the refunds linked to the installments that go follow `refunds`, like the single delete of ticket 02: `ask`
+ * refuses (409 TRANSACTION_PURCHASE_HAS_REFUNDS with the count) when there are any, `delete` deletes them first in the
+ * same database transaction, `keep` (the default of internal callers) leaves them as loose refunds.
  */
-export async function deleteInstallmentSeries(installmentId: string, householdId: string, options: { fromNumber?: number } = {}) {
+export async function deleteInstallmentSeries(
+  installmentId: string,
+  householdId: string,
+  options: { fromNumber?: number; refunds?: RefundsOnDelete } = {},
+) {
   let spots: AlertSpot[] = [];
   const result = await prisma.$transaction(
     async (tx: Prisma.TransactionClient) => {
@@ -1724,14 +1730,32 @@ export async function deleteInstallmentSeries(installmentId: string, householdId
       });
       if (rows.length === 0) throw new NotFoundError('Installments');
       await lockAccountsInOrder(tx, rows.flatMap((r) => (r.accountId ? [r.accountId] : [])));
+      const refunds = await refundsOfSeriesToDelete(tx, rows.map((r) => r.id), householdId, options.refunds ?? 'keep');
+      for (const refund of refunds) await deleteTransaction(refund.id, householdId, { tx });
       for (const row of rows) await deleteTransaction(row.id, householdId, { tx });
-      spots = rows;
-      return { installmentId, deletedIds: rows.map((r) => r.id) };
+      spots = [...rows, ...refunds];
+      return { installmentId, deletedIds: rows.map((r) => r.id), deletedRefundIds: refunds.map((r) => r.id) };
     },
     { maxWait: 10_000, timeout: 60_000 },
   );
   await refreshAlertsFor(householdId, spots);
   return result;
+}
+
+/** P48 03: the refunds linked to the installments of a series being deleted, by the choice of the caller (see above). */
+async function refundsOfSeriesToDelete(tx: Prisma.TransactionClient, installmentIds: string[], householdId: string, choice: RefundsOnDelete) {
+  if (choice === 'keep') return [];
+  const refunds = await tx.transaction.findMany({
+    where: { householdId, refundOfTransactionId: { in: installmentIds } },
+    select: { id: true, accountId: true, type: true, categoryName: true, date: true, competenceMonth: true },
+    orderBy: { id: 'asc' },
+  });
+  if (refunds.length > 0 && choice === 'ask') {
+    throw new CodedError('TRANSACTION_PURCHASE_HAS_REFUNDS', 'This purchase has linked refunds: say whether to delete them too or keep them (refunds=delete|keep)', {
+      count: refunds.length,
+    });
+  }
+  return refunds;
 }
 
 /**

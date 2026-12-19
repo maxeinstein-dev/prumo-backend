@@ -59,10 +59,14 @@ export function isPlainPurchase(row: PurchaseFacts): boolean {
   );
 }
 
-/** What can still be refunded of a row: the rest of a plain purchase, 0 on anything else. In reais. */
-export function refundableOf(row: PurchaseFacts & { amount: Prisma.Decimal | number }, refundedAmount: number): number {
+/**
+ * What can still be refunded of a row: the rest of a plain purchase, 0 on anything else. In reais. `total` is the ceiling
+ * when it is not the row's own amount (P48 03: the sum of its series of installments).
+ */
+export function refundableOf(row: PurchaseFacts & { amount: Prisma.Decimal | number }, refundedAmount: number, total?: number): number {
   if (!isPlainPurchase(row)) return 0;
-  return Math.max(0, toCents(row.amount) - Math.round(refundedAmount * 100)) / 100;
+  const totalCents = total === undefined ? toCents(row.amount) : Math.round(total * 100);
+  return Math.max(0, totalCents - Math.round(refundedAmount * 100)) / 100;
 }
 
 /** The link only belongs on a refund. `refundOfTransactionId` null/undefined means "no link" and always passes. */
@@ -74,18 +78,59 @@ export function assertRefundLinkShape(refundOfTransactionId: string | null | und
 }
 
 /**
+ * P48 03: the rows the refunds of a purchase are counted against. A row of a series of installments (`installmentId`)
+ * stands for the WHOLE purchase: every expense of that series in the household (only the installments that exist, for a
+ * history imported from the middle). Any other row stands for itself. `totalCents` is the ceiling of the refunds.
+ */
+export interface PurchaseScope {
+  ids: string[];
+  totalCents: number;
+}
+
+type Db = Prisma.TransactionClient | typeof prisma;
+
+export async function purchaseScopeOf(
+  db: Db,
+  householdId: string,
+  row: { id: string; installmentId: string | null; amount: Prisma.Decimal | number },
+): Promise<PurchaseScope> {
+  if (!row.installmentId) return { ids: [row.id], totalCents: toCents(row.amount) };
+  const series = await db.transaction.findMany({
+    where: { householdId, installmentId: row.installmentId, type: TransactionType.EXPENSE },
+    select: { id: true, amount: true },
+  });
+  if (!series.some((r) => r.id === row.id)) series.push({ id: row.id, amount: new Prisma.Decimal(row.amount) });
+  return { ids: series.map((r) => r.id), totalCents: series.reduce((sum, r) => sum + toCents(r.amount), 0) };
+}
+
+/** Locks rows in id order (the order every writer of a series uses, so two writers never wait on each other in a circle). */
+async function lockRowsInOrder(tx: Prisma.TransactionClient, ids: string[]): Promise<void> {
+  const sorted = [...new Set(ids)].sort();
+  if (sorted.length === 0) return;
+  await tx.$queryRaw`SELECT id FROM transactions WHERE id IN (${Prisma.join(sorted.map((id) => Prisma.sql`${id}::uuid`))}) ORDER BY id FOR UPDATE`;
+}
+
+/**
  * Locks the purchase and checks that a refund of `amount` linked to it fits. `refundId` is the refund being edited (its
- * own current amount is not counted twice); absent on create.
+ * own current amount is not counted twice); absent on create. P48 03: on an installment the ceiling is the whole series
+ * (every installment is locked, in id order, so two refunds made from different installments at once cannot both pass).
  */
 export async function assertRefundFitsInTx(
   tx: Prisma.TransactionClient,
   params: { householdId: string; purchaseId: string; amount: number; refundId?: string },
 ): Promise<void> {
   const { householdId, purchaseId, amount, refundId } = params;
-  await tx.$queryRaw`SELECT id FROM transactions WHERE id = ${purchaseId}::uuid FOR UPDATE`;
+  const head = await tx.transaction.findFirst({ where: { id: purchaseId, householdId }, select: { installmentId: true } });
+  if (!head) {
+    throw new CodedError('TRANSACTION_REFUND_TARGET_NOT_FOUND', 'The purchase of this refund was not found in this household');
+  }
+  const series = head.installmentId
+    ? await tx.transaction.findMany({ where: { householdId, installmentId: head.installmentId }, select: { id: true } })
+    : [];
+  await lockRowsInOrder(tx, [purchaseId, ...series.map((r) => r.id)]);
   const purchase = await tx.transaction.findFirst({
     where: { id: purchaseId, householdId },
-    select: { id: true, amount: true, ...PURCHASE_FACTS_SELECT },
+    select: { id: true, amount: true, installmentId: true, ...PURCHASE_FACTS_SELECT },
   });
   if (!purchase) {
     throw new CodedError('TRANSACTION_REFUND_TARGET_NOT_FOUND', 'The purchase of this refund was not found in this household');
@@ -93,11 +138,12 @@ export async function assertRefundFitsInTx(
   if (!isPlainPurchase(purchase)) {
     throw new CodedError('TRANSACTION_REFUND_TARGET_NOT_PURCHASE', 'Only a plain purchase can be refunded');
   }
+  const scope = await purchaseScopeOf(tx, householdId, purchase);
   const others = await tx.transaction.aggregate({
-    where: { refundOfTransactionId: purchaseId, ...(refundId && { id: { not: refundId } }) },
+    where: { refundOfTransactionId: { in: scope.ids }, ...(refundId && { id: { not: refundId } }) },
     _sum: { amount: true },
   });
-  const remainingCents = toCents(purchase.amount) - toCents(others._sum.amount ?? 0);
+  const remainingCents = scope.totalCents - toCents(others._sum.amount ?? 0);
   if (toCents(amount) > remainingCents) {
     throw new CodedError('TRANSACTION_REFUND_OVER_PURCHASE', 'The refunds of this purchase would add up to more than its amount', {
       remaining: Math.max(0, remainingCents) / 100,
@@ -120,6 +166,12 @@ export interface RefundDetail {
   refundedAmount: number;
   /** What can still be refunded: the rest of a plain purchase, 0 on anything else (the screen offers "Estornar" above 0). */
   refundableAmount: number;
+  /**
+   * P48 03: the amount the refunds are counted against: the row itself, or the sum of its series of installments (the
+   * whole purchase). 0 on a row that is not an expense.
+   */
+  purchaseTotal: number;
+  /** The refunds of the purchase (of the whole series, on an installment). */
   refunds: LinkedRefund[];
   /** The purchase this refund gives back; null when the row is not a linked refund (or the purchase is gone). */
   refundOf: LinkedRefund | null;
@@ -136,34 +188,86 @@ const linked = (row: { id: string; amount: Prisma.Decimal; date: Date; descripti
 /** The refunds of a purchase and the purchase of a refund, for the detail of one row. */
 export async function refundDetailOf(transactionId: string, householdId: string): Promise<RefundDetail> {
   const select = { id: true, amount: true, date: true, description: true } as const;
-  const [refunds, row] = await Promise.all([
-    prisma.transaction.findMany({ where: { householdId, refundOfTransactionId: transactionId }, select, orderBy: [{ date: 'asc' }, { createdAt: 'asc' }] }),
-    prisma.transaction.findFirst({ where: { id: transactionId, householdId }, select: { amount: true, ...PURCHASE_FACTS_SELECT, refundOf: { select } } }),
-  ]);
+  const row = await prisma.transaction.findFirst({
+    where: { id: transactionId, householdId },
+    select: { id: true, amount: true, installmentId: true, ...PURCHASE_FACTS_SELECT, refundOf: { select } },
+  });
+  const isExpense = row?.type === TransactionType.EXPENSE;
+  const scope = row && isExpense ? await purchaseScopeOf(prisma, householdId, row) : { ids: [transactionId], totalCents: 0 };
+  const refunds = await prisma.transaction.findMany({
+    where: { householdId, refundOfTransactionId: { in: scope.ids } },
+    select,
+    orderBy: [{ date: 'asc' }, { createdAt: 'asc' }],
+  });
   const list = refunds.map(linked);
-  const refundedAmount = list.reduce((sum, r) => sum + Math.round(r.amount * 100), 0) / 100;
+  const refundedCents = list.reduce((sum, r) => sum + Math.round(r.amount * 100), 0);
   return {
-    refundedAmount,
-    refundableAmount: row ? refundableOf(row, refundedAmount) : 0,
+    refundedAmount: refundedCents / 100,
+    refundableAmount: row && isPlainPurchase(row) ? Math.max(0, scope.totalCents - refundedCents) / 100 : 0,
+    purchaseTotal: scope.totalCents / 100,
     refunds: list,
     refundOf: row?.refundOf ? linked(row.refundOf) : null,
   };
 }
 
+/** What the statement list says about the refunds of one purchase. */
+export interface PurchaseRefundFacts {
+  /** Sum of the refunds linked to the purchase (to any installment of it, on a series). */
+  refunded: number;
+  /** The ceiling: the row itself, or the sum of its series. */
+  total: number;
+}
+
 /**
- * How much of each purchase of a page was refunded, in ONE query for the whole page (the statement list). Purchases
- * without a linked refund get 0.
+ * How much of each purchase of a page was refunded, and its total, in at most THREE queries for the whole page (never one
+ * per row): the refunds of the single purchases; and, when the page has installments (P48 03), the sum of each series
+ * and the refunds linked to any installment of it. Purchases without a linked refund get 0.
  */
-export async function refundedAmountByPurchase(householdId: string | undefined, purchaseIds: string[]): Promise<Map<string, number>> {
-  const result = new Map<string, number>(purchaseIds.map((id) => [id, 0]));
-  if (purchaseIds.length === 0) return result;
-  const sums = await prisma.transaction.groupBy({
-    by: ['refundOfTransactionId'],
-    where: { ...(householdId && { householdId }), refundOfTransactionId: { in: purchaseIds } },
-    _sum: { amount: true },
-  });
-  for (const s of sums) {
-    if (s.refundOfTransactionId) result.set(s.refundOfTransactionId, toCents(s._sum.amount ?? 0) / 100);
+export async function refundFactsByPurchase(
+  rows: Array<{ id: string; householdId: string; installmentId: string | null; amount: Prisma.Decimal | number }>,
+): Promise<Map<string, PurchaseRefundFacts>> {
+  const result = new Map<string, PurchaseRefundFacts>();
+  if (rows.length === 0) return result;
+  const single = rows.filter((r) => !r.installmentId);
+  const inSeries = rows.filter((r) => r.installmentId);
+  const seriesKey = (householdId: string, installmentId: string) => `${householdId}|${installmentId}`;
+
+  const singleRefunded = new Map<string, number>();
+  if (single.length > 0) {
+    const sums = await prisma.transaction.groupBy({
+      by: ['refundOfTransactionId'],
+      where: { refundOfTransactionId: { in: single.map((r) => r.id) } },
+      _sum: { amount: true },
+    });
+    for (const s of sums) if (s.refundOfTransactionId) singleRefunded.set(s.refundOfTransactionId, toCents(s._sum.amount ?? 0));
+  }
+  for (const r of single) result.set(r.id, { refunded: (singleRefunded.get(r.id) ?? 0) / 100, total: toCents(r.amount) / 100 });
+  if (inSeries.length === 0) return result;
+
+  const households = [...new Set(inSeries.map((r) => r.householdId))];
+  const installmentIds = [...new Set(inSeries.map((r) => r.installmentId as string))];
+  const [totals, refunds] = await Promise.all([
+    prisma.transaction.groupBy({
+      by: ['householdId', 'installmentId'],
+      where: { householdId: { in: households }, installmentId: { in: installmentIds }, type: TransactionType.EXPENSE },
+      _sum: { amount: true },
+    }),
+    prisma.transaction.findMany({
+      where: { refundOf: { householdId: { in: households }, installmentId: { in: installmentIds }, type: TransactionType.EXPENSE } },
+      select: { amount: true, refundOf: { select: { householdId: true, installmentId: true } } },
+    }),
+  ]);
+  const totalBySeries = new Map<string, number>();
+  for (const t of totals) if (t.installmentId) totalBySeries.set(seriesKey(t.householdId, t.installmentId), toCents(t._sum.amount ?? 0));
+  const refundedBySeries = new Map<string, number>();
+  for (const r of refunds) {
+    if (!r.refundOf?.installmentId) continue;
+    const key = seriesKey(r.refundOf.householdId, r.refundOf.installmentId);
+    refundedBySeries.set(key, (refundedBySeries.get(key) ?? 0) + toCents(r.amount));
+  }
+  for (const r of inSeries) {
+    const key = seriesKey(r.householdId, r.installmentId as string);
+    result.set(r.id, { refunded: (refundedBySeries.get(key) ?? 0) / 100, total: (totalBySeries.get(key) ?? toCents(r.amount)) / 100 });
   }
   return result;
 }
@@ -183,8 +287,13 @@ export async function assertPurchaseKeepsRefundsInTx(
   tx: Prisma.TransactionClient,
   params: { purchaseId: string; amount: number; staysPurchase: boolean },
 ): Promise<void> {
+  const row = await tx.transaction.findUnique({ where: { id: params.purchaseId }, select: { id: true, householdId: true, installmentId: true, amount: true } });
+  if (!row) return;
+  // P48 03: an installment answers for the whole purchase: the refunds of the series, against the series with this
+  // installment at its new amount
+  const scope = await purchaseScopeOf(tx, row.householdId, row);
   const linkedRefunds = await tx.transaction.aggregate({
-    where: { refundOfTransactionId: params.purchaseId },
+    where: { refundOfTransactionId: { in: scope.ids } },
     _sum: { amount: true },
     _count: { _all: true },
   });
@@ -193,9 +302,10 @@ export async function assertPurchaseKeepsRefundsInTx(
     throw new CodedError('TRANSACTION_REFUNDED_PURCHASE_TYPE', 'A purchase with linked refunds stays a purchase: unlink or delete the refunds first');
   }
   const refundedCents = toCents(linkedRefunds._sum.amount ?? 0);
-  if (toCents(params.amount) < refundedCents) {
+  const othersCents = scope.totalCents - toCents(row.amount);
+  if (othersCents + toCents(params.amount) < refundedCents) {
     throw new CodedError('TRANSACTION_PURCHASE_BELOW_REFUNDED', 'The amount of this purchase cannot go below what was already refunded', {
-      minimum: refundedCents / 100,
+      minimum: Math.max(0, refundedCents - othersCents) / 100,
     });
   }
 }

@@ -718,7 +718,7 @@ export async function transactionRoutes(app: FastifyInstance) {
         tags: ['Transactions'],
         security: [{ bearerAuth: [] }],
         params: { type: 'object', required: ['installmentId'], properties: { installmentId: { type: 'string' } } },
-        querystring: { type: 'object', properties: { fromNumber: { type: 'string' }, householdId: { type: 'string' } } },
+        querystring: { type: 'object', properties: { fromNumber: { type: 'string' }, householdId: { type: 'string' }, refunds: { type: 'string', enum: ['delete', 'keep'] } } },
         response: {
           200: {
             type: 'object',
@@ -732,13 +732,13 @@ export async function transactionRoutes(app: FastifyInstance) {
     },
     async (request, reply) => {
       const { installmentId } = installmentSeriesParamSchema.parse(request.params);
-      const { fromNumber, householdId: requested } = deleteInstallmentSeriesQuerySchema.parse(request.query);
+      const { fromNumber, refunds, householdId: requested } = deleteInstallmentSeriesQuerySchema.parse(request.query);
 
       // The household comes from the caller (like the other routes); only rows of that household are ever deleted
       const householdId = requested || await ensurePersonalHousehold(request);
       await requireEditor(request, householdId);
 
-      const result = await transactionsService.deleteInstallmentSeries(installmentId, householdId, { fromNumber });
+      const result = await transactionsService.deleteInstallmentSeries(installmentId, householdId, { fromNumber, refunds: refunds ?? 'ask' });
       return reply.status(200).send({ success: true, data: result });
     }
   );

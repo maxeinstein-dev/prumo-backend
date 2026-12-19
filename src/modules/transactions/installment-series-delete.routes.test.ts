@@ -44,7 +44,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(requireEditor).mockResolvedValue({} as never);
   vi.mocked(ensurePersonalHousehold).mockResolvedValue(HH);
-  vi.mocked(transactionsService.deleteInstallmentSeries).mockResolvedValue({ installmentId: SERIES, deletedIds: ['a', 'b'] });
+  vi.mocked(transactionsService.deleteInstallmentSeries).mockResolvedValue({ installmentId: SERIES, deletedIds: ['a', 'b'], deletedRefundIds: [] });
 });
 
 const del = (query = '', headers: Record<string, string> = AUTH) =>
@@ -60,15 +60,23 @@ describe('DELETE /transactions/installments/:installmentId', () => {
   it('deletes the whole series for an editor of its household and answers the deleted ids', async () => {
     const res = await del(withHousehold(HH));
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ success: true, data: { installmentId: SERIES, deletedIds: ['a', 'b'] } });
+    expect(res.json()).toEqual({ success: true, data: { installmentId: SERIES, deletedIds: ['a', 'b'], deletedRefundIds: [] } });
     expect(requireEditor).toHaveBeenCalledWith(expect.anything(), HH);
-    expect(transactionsService.deleteInstallmentSeries).toHaveBeenCalledWith(SERIES, HH, { fromNumber: undefined });
+    expect(transactionsService.deleteInstallmentSeries).toHaveBeenCalledWith(SERIES, HH, { fromNumber: undefined, refunds: 'ask' });
   });
 
   it('passes fromNumber to delete from that installment on', async () => {
     const res = await del(withHousehold(HH, '&fromNumber=2'));
     expect(res.statusCode).toBe(200);
-    expect(transactionsService.deleteInstallmentSeries).toHaveBeenCalledWith(SERIES, HH, { fromNumber: 2 });
+    expect(transactionsService.deleteInstallmentSeries).toHaveBeenCalledWith(SERIES, HH, { fromNumber: 2, refunds: 'ask' });
+  });
+
+  it('P48 03: passes the choice about the linked refunds (delete|keep); anything else is 400', async () => {
+    expect((await del(withHousehold(HH, '&refunds=keep'))).statusCode).toBe(200);
+    expect(transactionsService.deleteInstallmentSeries).toHaveBeenLastCalledWith(SERIES, HH, { fromNumber: undefined, refunds: 'keep' });
+    expect((await del(withHousehold(HH, '&fromNumber=2&refunds=delete'))).statusCode).toBe(200);
+    expect(transactionsService.deleteInstallmentSeries).toHaveBeenLastCalledWith(SERIES, HH, { fromNumber: 2, refunds: 'delete' });
+    expect((await del(withHousehold(HH, '&refunds=sim'))).statusCode).toBe(400);
   });
 
   it('400 for a fromNumber that is not a positive integer', async () => {
@@ -81,7 +89,7 @@ describe('DELETE /transactions/installments/:installmentId', () => {
   it('without householdId it works on the personal household of the caller', async () => {
     await del();
     expect(requireEditor).toHaveBeenCalledWith(expect.anything(), HH);
-    expect(transactionsService.deleteInstallmentSeries).toHaveBeenCalledWith(SERIES, HH, { fromNumber: undefined });
+    expect(transactionsService.deleteInstallmentSeries).toHaveBeenCalledWith(SERIES, HH, { fromNumber: undefined, refunds: 'ask' });
   });
 
   it('403 for a household where the caller is not an editor, and the series is never touched', async () => {
