@@ -434,6 +434,10 @@ model Transaction {
   // Ajuste de saldo: o lançamento que corrige o saldo da conta ("Ajustar saldo"). Fica no saldo e no extrato, mas não é gasto
   // nem receita: todo leitor de gasto e de receita o deixa de fora (balance-adjustment.ts).
   isBalanceAdjustment    Boolean         @default(false) @map("is_balance_adjustment")
+  // P48 #01: the purchase this refund gives back ("Estornar" in the statement). Only a refund (INCOME + isRefund) carries
+  // it, the target is a plain expense of the same household, and the refunds of a purchase add up to at most its amount
+  // (refund-link.ts). Deleting the purchase leaves the refund loose (SetNull).
+  refundOfTransactionId  String?         @map("refund_of_transaction_id") @db.Uuid
   createdAt              DateTime        @default(now()) @map("created_at")
   updatedAt              DateTime        @updatedAt @map("updated_at")
 
@@ -452,6 +456,8 @@ model Transaction {
   settlement            Settlement? // Acerto de pessoa ao qual esta transação está vinculada
   capturedNotifications CapturedNotification[] // Notificações do banco que originaram esta transação
   capturePayments       CapturePayment[] // Capturas confirmadas como o pagamento desta transação
+  refundOf              Transaction?          @relation("TransactionRefunds", fields: [refundOfTransactionId], references: [id], onDelete: SetNull)
+  refunds               Transaction[]         @relation("TransactionRefunds") // Estornos ligados a esta compra (P48 #01)
 
   // Indexes for common queries
   @@index([householdId])
@@ -468,6 +474,7 @@ model Transaction {
   @@index([date])
   @@index([recurringTransactionId])
   @@index([installmentId])
+  @@index([refundOfTransactionId])
   @@unique([householdId, sourceRef])
   @@map("transactions")
 }

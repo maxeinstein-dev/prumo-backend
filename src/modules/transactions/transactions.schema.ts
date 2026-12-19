@@ -65,6 +65,7 @@ export const createTransactionSchema = z.object({
   sourceRef: z.string().max(120).optional(), // Identificador de origem de importação (dedup exata / reimportação idempotente)
   competenceMonth: competenceMonthSchema.nullish(), // Mês de referência (INCOME/EXPENSE); null/omitido = mês da data
   isRefund: z.boolean().optional(), // Estorno: receita que cancela uma despesa (só INCOME); não conta como receita
+  refundOfTransactionId: z.string().uuid().optional(), // P48 01: a compra que este estorno devolve (refund-link.ts)
   // Split expense fields (only for EXPENSE transactions in shared households)
   isSplit: z.boolean().optional().default(false),
   splits: z.array(transactionSplitInputSchema).optional(), // Array of splits when isSplit is true
@@ -165,6 +166,7 @@ export const updateTransactionSchema = z.object({
   attachmentUrl: z.string().max(500).nullable().optional(), // Pode ser URL ou identificador técnico do pagamento de fatura (ver invoice-payment-link.ts)
   competenceMonth: competenceMonthSchema.nullable().optional(), // Mês de referência; null limpa (volta ao mês da data)
   isRefund: z.boolean().optional(), // Estorno (só INCOME)
+  refundOfTransactionId: z.string().uuid().nullable().optional(), // P48 01: a compra deste estorno; null desfaz o vínculo
 });
 
 export type UpdateTransactionInput = z.infer<typeof updateTransactionSchema>;

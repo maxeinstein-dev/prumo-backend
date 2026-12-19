@@ -50,6 +50,8 @@ export {
   undoCreditCardPayment,
 } from './credit-card-invoice.service.js';
 import { NOT_BALANCE_ADJUSTMENT_WHERE } from './balance-adjustment.js';
+import { assertRefundFitsInTx, assertRefundLinkShape, refundableOf, refundedAmountByPurchase } from './refund-link.js';
+export { refundDetailOf } from './refund-link.js';
 
 /** A refund is an income row that cancels an expense: no other type carries the marker. */
 export function assertValidRefund(isRefund: boolean, type: string): void {
@@ -248,6 +250,9 @@ export async function createTransaction(
   assertValidCompetence(competenceMonth, transactionType, date);
   const isRefund = input.isRefund === true;
   assertValidRefund(isRefund, transactionType);
+  // P48 01: a refund created from the purchase keeps it (refund-link.ts; the ceiling is checked under the lock below)
+  const refundOfTransactionId = input.refundOfTransactionId ?? null;
+  assertRefundLinkShape(refundOfTransactionId, transactionType, isRefund);
   const isSplit = input.isSplit === true && input.splits && input.splits.length > 0;
   // P44: an expense paid by another person leaves no account, is not split with others and has no installments
   const payerId = input.paidByPersonId ?? null;
@@ -269,6 +274,7 @@ export async function createTransaction(
     // A custom category must still exist when the row is written (a merge/delete holds it FOR UPDATE), also with an explicit type.
     await lockCustomCategory(tx, householdId, categoryName);
     if (payerId) await assertPayerUsable(tx, householdId, payerId, userId);
+    if (refundOfTransactionId) await assertRefundFitsInTx(tx, { householdId, purchaseId: refundOfTransactionId, amount });
     const transaction = await tx.transaction.create({
       data: {
         householdId,
@@ -290,6 +296,7 @@ export async function createTransaction(
         ...(input.attachmentUrl && { attachmentUrl: input.attachmentUrl, ...invoicePaymentColumnsFromTag(input.attachmentUrl) }),
         ...(competenceMonth && { competenceMonth }),
         ...(isRefund && { isRefund }),
+        ...(refundOfTransactionId && { refundOfTransactionId }),
       },
       include: {
         account: {
@@ -961,12 +968,21 @@ export async function listTransactions(query: ListTransactionsQuery) {
 
   // Get total count for the filters
   const total = await prisma.transaction.count({ where });
+  // P48 01: how much of each purchase of the page was refunded (one query for the page, never one per row)
+  const refunded = await refundedAmountByPurchase(
+    householdId,
+    transactions.filter((t) => t.type === TransactionType.EXPENSE).map((t) => t.id),
+  );
 
   // Convert Prisma.Decimal to number for JSON serialization
   const convertedTransactions = transactions.map(t => ({
     ...t,
     amount: t.amount.toNumber(),
     isSettlement: isSettlement(t),
+    ...(t.type === TransactionType.EXPENSE && {
+      refundedAmount: refunded.get(t.id) ?? 0,
+      refundableAmount: refundableOf(t, refunded.get(t.id) ?? 0),
+    }),
     // Under an account filter a transfer row says what it did to that account (negative out, positive in)
     ...(accountId && t.type === TransactionType.TRANSFER ? { accountAmount: transferEffectOnAccount(t, accountId) } : {}),
     splits: t.splits?.map(split => ({
@@ -1109,6 +1125,16 @@ async function updateTransactionOnce(
   const finalTypeForRefund = input.type ?? existingTransaction.type;
   const finalRefund = input.isRefund ?? (finalTypeForRefund === TransactionType.INCOME ? existingTransaction.isRefund : false);
   assertValidRefund(finalRefund, finalTypeForRefund);
+  // P48 01: the purchase of a refund. A link sent on a row that will not be a refund is refused; a row that stops being a
+  // refund without naming the link loses it (only a refund carries one). The ceiling is checked under the lock below.
+  assertRefundLinkShape(input.refundOfTransactionId, finalTypeForRefund, finalRefund);
+  const isStillRefund = finalTypeForRefund === TransactionType.INCOME && finalRefund;
+  const finalRefundOf = !isStillRefund
+    ? null
+    : input.refundOfTransactionId !== undefined
+      ? input.refundOfTransactionId
+      : existingTransaction.refundOfTransactionId;
+  const refundLinkChanged = finalRefundOf !== existingTransaction.refundOfTransactionId;
 
   // Calculate balance adjustments
   const oldAmount = existingTransaction.amount.toNumber();
@@ -1170,6 +1196,9 @@ async function updateTransactionOnce(
       await lockAccountsInOrder(tx, [oldAccountId, newAccountId]);
     }
     await options.beforeWrite?.(tx);
+    if (finalRefundOf && (refundLinkChanged || amountChanged)) {
+      await assertRefundFitsInTx(tx, { householdId, purchaseId: finalRefundOf, amount: newAmount, refundId: transactionId });
+    }
 
     // Case 1: Type changed (INCOME <-> EXPENSE) - need to reverse old balance and apply new balance
     // This handles type change alone or with other changes
@@ -1252,6 +1281,7 @@ async function updateTransactionOnce(
         ...(input.sourceRef !== undefined && { sourceRef: input.sourceRef }),
         ...(input.competenceMonth !== undefined && { competenceMonth: input.competenceMonth }),
         ...(finalRefund !== existingTransaction.isRefund && { isRefund: finalRefund }),
+        ...(refundLinkChanged && { refundOfTransactionId: finalRefundOf }),
       },
       include: {
         account: {

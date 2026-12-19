@@ -501,10 +501,12 @@ export async function transactionRoutes(app: FastifyInstance) {
       await requireHouseholdMember(request, transaction.householdId);
       // P46: an entry born from a capture keeps where the phone was (the detail shows it; the list does not)
       const captureLocation = await captureLocationOfTransaction(transaction.id, transaction.householdId);
+      // P48 01: the refunds of a purchase ("Estornado R$ X de R$ Y") and the purchase of a refund ("Estorno de")
+      const refundDetail = await transactionsService.refundDetailOf(transaction.id, transaction.householdId);
 
       return reply.send({
         success: true,
-        data: { ...transaction, captureLocation },
+        data: { ...transaction, captureLocation, ...refundDetail },
       });
     }
   );
