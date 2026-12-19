@@ -22,13 +22,22 @@
  * (`parsed.bank`) and the line is kept as a hidden mark (`of:<id>`, DISMISSED, `mergedInto`). A PENDING line may complete a
  * notification too (marked `pending`, and taken over by its posted line later), but never becomes a capture.
  *
- * PENDING lines are left for a later run (Pluggy may change their id or value when it posts them); credits (refunds,
- * "Pagamento recebido") are another ticket (P50 07). A card that cannot be read is reported and does not stop the import
- * of the bank accounts. Plans only: the caller writes the rows.
+ * Refunds (P50 07, decision 5 of the user): a CREDIT line whose text is a refund (the reading of the card OFX,
+ * `classifyCardOfxLine`; "Pagamento recebido" and the discount of an early payment stay out) is handled like a purchase,
+ * as an income: a refund Prumo already has (`isRefund`, same value, up to 3 days away) only gets the reference; a
+ * notification of it waiting in the box takes the bank data; else it becomes a capture of kind REFUND that already points
+ * to the probable purchase (`parsed.refundOf`, capture-refund-origin.ts: only with one candidate) and keeps the
+ * candidates for the user to pick another one (`parsed.refundCandidates`). Confirming it links the refund (P48 01).
+ *
+ * PENDING lines are left for a later run (Pluggy may change their id or value when it posts them). A card that cannot be
+ * read is reported and does not stop the import of the bank accounts. Plans only: the caller writes the rows.
  */
 import type { AnalyzeLink } from './open-finance.analyze.js';
 import { PluggyError, type PluggyClient } from './pluggy.client.js';
 import { bankMergePairs, mergedReading, type BankFacts, type MergeBankLine, type MergeNotification } from '../captures/capture-bank-merge.js';
+import { MAX_REFUND_CANDIDATES, REFUND_LOOKBACK_DAYS, originRef, refundCandidates, refundOrigin, type RefundPurchase } from '../captures/capture-refund-origin.js';
+import { isPlainPurchase, PURCHASE_FACTS_SELECT, type PurchaseFacts } from '../transactions/refund-link.js';
+import { classifyCardOfxLine } from '../transactions/parsers/ofx-card.parser.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** How far the Prumo purchase may be from the bank's day (the notification, the OFX and the bank may disagree). */
@@ -58,7 +67,13 @@ export interface CardImportDb {
         date: Date;
         totalInstallments?: number | null;
         installmentNumber?: number | null;
-      }>
+        // P50 07: what the origin of a refund reads.
+        description?: string | null;
+        categoryName?: string | null;
+        installmentId?: string | null;
+        isRefund?: boolean;
+        refundOfTransactionId?: string | null;
+      } & Partial<Omit<PurchaseFacts, 'type' | 'isRefund'>>>
     >;
   };
 }
@@ -83,6 +98,16 @@ export interface CardLine {
 export interface WaitingNotification extends MergeNotification {
   parsed: Record<string, unknown>;
 }
+
+/** P50 07: what a refund capture reads about its purchase. */
+export interface RefundReading {
+  /** The probable purchase; null when there is none or more than one. */
+  refundOf: ReturnType<typeof originRef> | null;
+  /** The purchases the user may pick, closest first. */
+  refundCandidates: Array<ReturnType<typeof originRef>>;
+}
+
+const noOrigin = (): RefundReading => ({ refundOf: null, refundCandidates: [] });
 
 export interface CardImportPlan {
   refRows: Array<{ householdId: string; transactionId: string; ref: string }>;
@@ -126,6 +151,7 @@ export async function planCardImport(input: {
   const { householdId, db, today } = input;
   const plan: CardImportPlan = { refRows: [], captures: [], merges: [], failed: [] };
   const lines: CardLine[] = [];
+  const refunds: CardLine[] = [];
   const startOf = new Map<string, string>();
 
   for (const link of input.cardLinks) {
@@ -145,7 +171,20 @@ export async function planCardImport(input: {
     startOf.set(link.accountId, start);
     for (const t of rows) {
       const cents = Math.abs(Math.round(t.amount * 100));
-      if (t.type !== 'DEBIT' || cents === 0 || input.handled(t.id)) continue;
+      if (cents === 0 || input.handled(t.id)) continue;
+      if (t.type === 'CREDIT' && classifyCardOfxLine(t.description, 1) === 'refund') {
+        refunds.push({
+          id: t.id,
+          accountId: link.accountId,
+          cents,
+          day: t.at ? SAO_PAULO_DAY.format(new Date(t.at)) : t.date,
+          description: t.description.trim(),
+          posted: t.status === 'POSTED',
+          cardLast4: t.card?.cardLast4 ?? null,
+        });
+        continue;
+      }
+      if (t.type !== 'DEBIT') continue;
       const totalCents = t.card?.totalAmount ? Math.abs(Math.round(t.card.totalAmount * 100)) : undefined;
       lines.push({
         id: t.id,
@@ -160,10 +199,10 @@ export async function planCardImport(input: {
       });
     }
   }
-  if (lines.length === 0) return plan;
+  if (lines.length === 0 && refunds.length === 0) return plan;
 
   const cards = [...startOf.keys()];
-  const prumo = (
+  const prumo = lines.length === 0 ? [] : (
     await db.transaction.findMany({
       where: {
         householdId,
@@ -249,7 +288,11 @@ export async function planCardImport(input: {
     day: line.day,
     place: line.description || null,
   });
-  const merged = new Map(bankMergePairs(notifications, open.map(asMergeLine)).map((p) => [p.lineId, p.notificationId]));
+  const refundSide = refunds.length > 0 ? await refundsPlan() : { open: [] as CardLine[], originOf: noOrigin };
+  const refundLine = (line: CardLine): MergeBankLine => ({ id: line.id, accountId: line.accountId, type: 'INCOME', cents: line.cents, day: line.day, place: line.description || null });
+  const merged = new Map(
+    bankMergePairs(notifications, [...open.map(asMergeLine), ...refundSide.open.map(refundLine)]).map((p) => [p.lineId, p.notificationId]),
+  );
   for (const { line, series } of open) {
     const notificationId = merged.get(line.id);
     if (notificationId) {
@@ -270,6 +313,26 @@ export async function planCardImport(input: {
       input.onMerge?.(notificationId);
     }
   }
+  // P50 07: a refund the notification of it did not take.
+  for (const line of refundSide.open) {
+    const notificationId = merged.get(line.id);
+    const reading = refundSide.originOf(line);
+    if (notificationId) {
+      const notification = byNotification.get(notificationId)!;
+      const bank: BankFacts = { pluggyTransactionId: line.id, amountCents: line.cents, date: line.day, ...(line.posted ? {} : { pending: true as const }) };
+      const mark = refundCapture(line, reading);
+      plan.merges.push({
+        notificationId,
+        parsed: { ...mergedReading(notification.parsed, bank), ...reading },
+        mark: { ...mark, parsed: { ...mark.parsed, mergedInto: notificationId }, status: 'DISMISSED' },
+      });
+      input.onMerge?.(notificationId);
+      continue;
+    }
+    if (!line.posted || line.day < startOf.get(line.accountId)!) continue;
+    if (input.waitingInBox('INCOME', line.cents, line.day)) continue;
+    plan.captures.push(refundCapture(line, reading));
+  }
   for (const { line, series } of open) {
     if (merged.has(line.id) || !line.posted) continue;
     if (line.day < startOf.get(line.accountId)!) continue;
@@ -282,6 +345,128 @@ export async function planCardImport(input: {
     plan.captures.push(capture(line));
   }
   return plan;
+
+  /**
+   * P50 07: the refunds Prumo already has get the reference; the others stay open, each with its probable purchase. The
+   * purchases are the expenses of the cards up to REFUND_LOOKBACK_DAYS before the first refund; a series of installments
+   * counts once, as its installment 1, with the total of the series (P48 03); what is already refunded comes off.
+   */
+  async function refundsPlan(): Promise<{ open: CardLine[]; originOf: (line: CardLine) => RefundReading }> {
+    const days = refunds.map((r) => r.day).sort();
+    const first = days[0]!;
+    const last = days[days.length - 1]!;
+    const select = { id: true, accountId: true, amount: true, date: true, description: true, categoryName: true, installmentId: true, installmentNumber: true, totalInstallments: true, refundOfTransactionId: true, ...PURCHASE_FACTS_SELECT };
+    const inWindow = (r: { date: Date }, from: string, to: string) => ymd(r.date) >= from && ymd(r.date) <= to;
+    const rows = (
+      await db.transaction.findMany({
+        where: {
+          householdId,
+          accountId: { in: cards },
+          OR: [
+            { type: 'EXPENSE', date: { gte: new Date(`${shiftDay(first, -REFUND_LOOKBACK_DAYS)}T00:00:00Z`), lte: new Date(`${last}T00:00:00Z`) } },
+            { type: 'INCOME', isRefund: true, date: { gte: new Date(`${shiftDay(first, -CARD_MATCH_DAYS)}T00:00:00Z`), lte: new Date(`${shiftDay(last, CARD_MATCH_DAYS)}T00:00:00Z`) } },
+          ],
+        },
+        select,
+      })
+    ).filter((r) => !!r.accountId && cards.includes(r.accountId));
+    const toCents = (amount: unknown) => Math.abs(Math.round(Number(amount) * 100));
+
+    // A refund Prumo already has: the reference only (the same rule as a purchase, as an income marked isRefund).
+    const typed = rows.filter((r) => r.type === 'INCOME' && r.isRefund && !input.takenTransactionIds.has(r.id) && inWindow(r, shiftDay(first, -CARD_MATCH_DAYS), shiftDay(last, CARD_MATCH_DAYS)));
+    const usedRefunds = new Set<string>();
+    const open: CardLine[] = [];
+    for (const line of [...refunds].sort((a, b) => a.day.localeCompare(b.day) || a.id.localeCompare(b.id))) {
+      const pair = line.posted
+        ? typed
+            .filter((r) => !usedRefunds.has(r.id) && r.accountId === line.accountId && toCents(r.amount) === line.cents && daysApart(ymd(r.date), line.day) <= CARD_MATCH_DAYS)
+            .sort((a, b) => daysApart(ymd(a.date), line.day) - daysApart(ymd(b.date), line.day) || a.id.localeCompare(b.id))[0]
+        : undefined;
+      if (pair) {
+        usedRefunds.add(pair.id);
+        plan.refRows.push({ householdId, transactionId: pair.id, ref: `${REF_PREFIX}${line.id}` });
+        continue;
+      }
+      open.push(line);
+    }
+    if (open.length === 0) return { open, originOf: noOrigin };
+
+    const expenses = rows.filter((r) => r.type === 'EXPENSE' && inWindow(r, shiftDay(first, -REFUND_LOOKBACK_DAYS), last));
+    const seriesIds = [...new Set(expenses.map((r) => r.installmentId).filter((id): id is string => !!id))];
+    const seriesRows =
+      seriesIds.length === 0
+        ? []
+        : (await db.transaction.findMany({ where: { householdId, installmentId: { in: seriesIds }, type: 'EXPENSE' }, select })).filter(
+            (r) => r.type === 'EXPENSE' && !!r.installmentId && seriesIds.includes(r.installmentId),
+          );
+    // A purchase: one row, or a series (every installment Prumo has of it).
+    const groups = new Map<string, typeof rows>();
+    for (const r of [...expenses, ...seriesRows]) {
+      const key = r.installmentId ? `s:${r.installmentId}` : r.id;
+      const group = groups.get(key) ?? [];
+      if (!group.some((g) => g.id === r.id)) group.push(r);
+      groups.set(key, group);
+    }
+    const allIds = [...groups.values()].flat().map((r) => r.id);
+    const refunded = new Map<string, number>();
+    const linked = (await db.transaction.findMany({ where: { householdId, refundOfTransactionId: { in: allIds } }, select: { refundOfTransactionId: true, amount: true } })).filter(
+      (r) => !!r.refundOfTransactionId && allIds.includes(r.refundOfTransactionId),
+    );
+    for (const r of linked) refunded.set(r.refundOfTransactionId!, (refunded.get(r.refundOfTransactionId!) ?? 0) + toCents(r.amount));
+    const purchases: RefundPurchase[] = [...groups.values()].map((group) => {
+      const head = [...group].sort((a, b) => (a.installmentNumber ?? 1) - (b.installmentNumber ?? 1) || a.date.getTime() - b.date.getTime() || a.id.localeCompare(b.id))[0]!;
+      const facts = group.find((r) => expenses.includes(r)) ?? head;
+      return {
+        transactionId: head.id,
+        accountId: head.accountId!,
+        description: head.description ?? '',
+        date: ymd(head.date),
+        totalCents: group.reduce((sum, r) => sum + toCents(r.amount), 0),
+        refundedCents: group.reduce((sum, r) => sum + (refunded.get(r.id) ?? 0), 0),
+        plain: isPlainPurchase({
+          type: facts.type,
+          isRefund: facts.isRefund ?? false,
+          paidByPersonId: facts.paidByPersonId ?? null,
+          isBalanceAdjustment: facts.isBalanceAdjustment ?? false,
+          invoicePaymentAccountId: facts.invoicePaymentAccountId ?? null,
+          attachmentUrl: facts.attachmentUrl ?? null,
+          settlement: facts.settlement ?? null,
+        }),
+        categoryName: head.categoryName ?? null,
+      };
+    });
+    return {
+      open,
+      originOf: (line) => ({
+        refundOf: refundOrigin(line, purchases),
+        refundCandidates: refundCandidates(line, purchases).slice(0, MAX_REFUND_CANDIDATES).map(originRef),
+      }),
+    };
+  }
+
+  /** P50 07: the capture of a refund line, with its probable purchase. */
+  function refundCapture(line: CardLine, reading: RefundReading): CardImportPlan['captures'][number] {
+    return {
+      dedupKey: input.draftKey(line.id),
+      text: line.description,
+      postedAt: input.postedAt(line.day),
+      parsed: {
+        kind: 'REFUND',
+        type: 'INCOME',
+        method: 'CREDIT',
+        amountCents: line.cents,
+        amount: line.cents / 100,
+        description: line.description,
+        ...(line.description ? { merchant: line.description } : {}),
+        accountId: line.accountId,
+        source: 'open-finance',
+        pluggyTransactionId: line.id,
+        ...(line.cardLast4 ? { cardLast4: line.cardLast4 } : {}),
+        refundOf: reading.refundOf,
+        refundCandidates: reading.refundCandidates,
+      },
+    };
+  }
 
   /** The capture of a line: a purchase paid at once, or (P50 03) installment 1 with the total, N and the bank's bill. */
   function capture(line: CardLine, series?: { total: number; installments: number; billMonth: string | null }): CardImportPlan['captures'][number] {

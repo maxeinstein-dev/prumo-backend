@@ -290,7 +290,10 @@ export async function importOpenFinance(input: {
 
   // The linked cards (P50 02): after the bank accounts, so a failure here never costs them their drafts. The notifications
   // waiting in the box may take the bank data of a card line (P50 04).
-  const cardNotifications = notifications.filter((n) => n.type === 'EXPENSE' && !usedWaiting.has(n.dedupKey));
+  // P50 07: a refund notification (an income of kind REFUND) also goes to the card, for a refund line of it.
+  const cardNotifications = notifications.filter(
+    (n) => (n.type === 'EXPENSE' || (n.type === 'INCOME' && (n.parsed as { kind?: unknown }).kind === 'REFUND')) && !usedWaiting.has(n.dedupKey),
+  );
   const keyOf = new Map(cardNotifications.map((n) => [n.id, n.dedupKey]));
   const card = await planCardImport({
     householdId,
@@ -411,6 +414,7 @@ async function waitingNotifications(
   db: ImportDb,
   waiting: ReadonlyArray<{ id?: string; dedupKey: string; package?: string; postedAt?: Date; parsed?: unknown }>,
 ): Promise<Array<WaitingNotification & { dedupKey: string }>> {
+  // P50 07: a refund notification (an income) may also take the bank data of a refund line of the card.
   const typeOf = (parsed: unknown) => (parsed as { type?: unknown }).type;
   const candidates = waiting.filter((c) => c.id && readingOf(c.parsed) && (typeOf(c.parsed) === 'EXPENSE' || typeOf(c.parsed) === 'INCOME'));
   if (candidates.length === 0) return [];

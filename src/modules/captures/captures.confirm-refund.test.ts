@@ -72,4 +72,20 @@ describe('confirming a capture of kind REFUND', () => {
   it('the client cannot send the marker itself (the body stays strict)', () => {
     expect(confirmCaptureSchema.safeParse({ accountId: ACC, categoryName: 'FOOD', amount: 1, date: '2026-10-12', isRefund: true }).success).toBe(false);
   });
+
+  it('P50 07: the purchase the refund gives back goes to createTransaction, which applies the rules of P48 01', async () => {
+    state.capture = capture('REFUND');
+    await confirm({ refundOfTransactionId: '22222222-2222-4222-8222-222222222222' });
+    expect(state.created[0]).toMatchObject({ type: 'INCOME', isRefund: true, refundOfTransactionId: '22222222-2222-4222-8222-222222222222' });
+  });
+
+  it('P50 07: without the field, no link is sent (the user took the origin out)', async () => {
+    state.capture = capture('REFUND');
+    await confirm();
+    expect(state.created[0]).not.toHaveProperty('refundOfTransactionId');
+  });
+
+  it('P50 07: the field is a uuid', () => {
+    expect(confirmCaptureSchema.safeParse({ accountId: ACC, categoryName: 'FOOD', amount: 1, date: '2026-10-12', refundOfTransactionId: 'x' }).success).toBe(false);
+  });
 });

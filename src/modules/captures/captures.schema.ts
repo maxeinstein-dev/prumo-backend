@@ -140,6 +140,9 @@ export const confirmCaptureSchema = z.object({
   installmentAmount: z.coerce.number().positive('installmentAmount must be positive').optional(),
   // "É um acerto com": the money changed hands with this person (an expense: I paid them; an income: they paid me)
   settlement: z.object({ personId: z.string().uuid() }).strict().optional(),
+  // P50 07: the purchase a refund capture gives back. createTransaction applies the rules of P48 01 (only a refund carries
+  // it, a plain purchase of the household, the ceiling); absent = a refund without origin.
+  refundOfTransactionId: z.string().uuid().optional(),
 }).strict().superRefine((body, ctx) => {
   if (body.installmentAmount !== undefined && body.installments === undefined) {
     ctx.addIssue({ code: 'custom', path: ['installmentAmount'], message: 'installmentAmount needs installments' });
