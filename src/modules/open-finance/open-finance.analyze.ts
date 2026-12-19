@@ -86,6 +86,8 @@ export async function analyzeOpenFinance(input: {
   const items: Array<{ itemId: string; status: string | null; blocked: string | null }> = [];
   const lines: BankLine[] = [];
   const readLinks: AnalyzeLink[] = [];
+  /** Card accounts at the bank linked to a Prumo card: not read here, the import reads them itself (P50 02). */
+  const cardLinks: Array<AnalyzeLink & { pluggyAccountId: string; accountId: string }> = [];
   /** Balance Pluggy gives for each account read (reais; the savings are not in it). */
   const accountBalances = new Map<string, number | null>();
   let cardsNotChecked = 0;
@@ -118,6 +120,7 @@ export async function analyzeOpenFinance(input: {
       if (!account) continue;
       if (account.type === 'CREDIT') {
         cardsNotChecked++;
+        if (prumoTypes.get(link.accountId) === 'CREDIT') cardLinks.push(link);
         continue;
       }
       if (prumoTypes.get(link.accountId) === 'INVESTMENT') {
@@ -175,5 +178,5 @@ export async function analyzeOpenFinance(input: {
     to,
   });
 
-  return { from, to, links, readLinks, accountBalances, items, lines, savings, result, cardsNotChecked, investmentsNotChecked };
+  return { from, to, links, readLinks, cardLinks, accountBalances, items, lines, savings, result, cardsNotChecked, investmentsNotChecked };
 }

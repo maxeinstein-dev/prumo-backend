@@ -70,6 +70,16 @@ export interface PluggyTransaction {
    * for anything else.
    */
   installment?: { number: number; total: number; billMonth: string | null };
+  /**
+   * The instant of the transaction (ISO 8601) when Pluggy sends a time; absent when it sends only the day (a date, or
+   * midnight UTC). A card purchase at 22:30 in Sao Paulo comes dated the next UTC day: the day is taken from this (P50 02).
+   */
+  at?: string;
+  /**
+   * The rest of `creditCardMetadata` (P50 02), when any of it comes: the total of the purchase (reais), the day of the
+   * purchase (Sao Paulo day) and the last four digits of the card. Absent for anything that is not a card line.
+   */
+  card?: { totalAmount?: number; purchaseDate?: string; cardLast4?: string };
 }
 
 export interface PluggyItem {
@@ -224,6 +234,37 @@ function installmentOf(meta: unknown): Pick<PluggyTransaction, 'installment'> {
   return { installment: { number, total, billMonth: forecast && /^\d{4}-\d{2}(-\d{2})?$/.test(forecast) ? forecast.slice(0, 7) : null } };
 }
 
+const SAO_PAULO_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/** The instant of a date-time Pluggy sends, or null when it carries only the day (a bare date, or midnight UTC). */
+function instantOf(value: unknown): string | null {
+  const text = str(value);
+  if (!text || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) return null;
+  const at = new Date(text);
+  if (Number.isNaN(at.getTime())) return null;
+  const iso = at.toISOString();
+  return iso.endsWith('T00:00:00.000Z') ? null : iso;
+}
+
+/** The Sao Paulo day of a date-time Pluggy sends (its own day when it carries no time). */
+function localDayOf(value: unknown): string | null {
+  const at = instantOf(value);
+  return at ? SAO_PAULO_DAY.format(new Date(at)) : dayOf(value);
+}
+
+function cardOf(meta: unknown): Pick<PluggyTransaction, 'card'> {
+  if (!meta || typeof meta !== 'object') return {};
+  const totalAmount = num((meta as Json).totalAmount);
+  const purchaseDate = localDayOf((meta as Json).purchaseDate);
+  const digits = /(\d{4})\s*$/.exec(str((meta as Json).cardNumber) ?? '');
+  const card = {
+    ...(totalAmount !== null && totalAmount > 0 ? { totalAmount } : {}),
+    ...(purchaseDate ? { purchaseDate } : {}),
+    ...(digits ? { cardLast4: digits[1]! } : {}),
+  };
+  return Object.keys(card).length > 0 ? { card } : {};
+}
+
 function toBill(raw: Json): PluggyBill {
   const id = str(raw.id);
   const dueDate = dayOf(raw.dueDate);
@@ -265,6 +306,8 @@ function toTransaction(raw: Json): PluggyTransaction {
     type,
     status: str(raw.status),
     ...installmentOf(raw.creditCardMetadata),
+    ...(instantOf(date) ? { at: instantOf(date)! } : {}),
+    ...cardOf(raw.creditCardMetadata),
   };
 }
 

@@ -13,6 +13,8 @@
  * - An item whose authorization expired is not read; its links keep the reason in `last_error`.
  *
  * - A line whose notification is still waiting in the box is not drafted (the next run sees it again).
+ * - The linked cards: their purchases paid at once become drafts too, from the start of the card import on, and the ones
+ *   Prumo already has get the reference (P50 02, open-finance.card-import.ts).
  *
  * Idempotent: lines already referenced or drafted are left out, Prumo transactions already referenced are never offered
  * to another line, and every write skips duplicates (`dedupKey` and `ref` are unique per household).
@@ -23,6 +25,7 @@ import { PARSER_VERSION } from '../captures/parsers/index.js';
 import { OPEN_FINANCE_PACKAGE } from '../captures/open-finance-package.js';
 import { analyzeOpenFinance, ymd, type AnalyzeDb } from './open-finance.analyze.js';
 import type { BankLine } from './open-finance.classify.js';
+import { planCardImport } from './open-finance.card-import.js';
 import { estimatedSavingsBalance, splitYieldsByDay, type SavingsConfig } from './open-finance.savings.js';
 import type { PluggyClient } from './pluggy.client.js';
 
@@ -50,6 +53,11 @@ export interface ImportResult {
   transferDrafts: number;
   yieldDrafts: number;
   blocked: Array<{ itemId: string; reason: string }>;
+  /** P50 02: captures of card purchases only the bank saw, and card purchases Prumo had that got the reference. */
+  cardDrafts: number;
+  cardRefs: number;
+  /** P50 02: card accounts that could not be read (the bank accounts were imported anyway). */
+  cardFailed: Array<{ itemId: string; reason: string }>;
 }
 
 /** dedupKey of the draft of a bank line (VarChar(40)): 'of:' + the Pluggy id, or a hash of it when too long. */
@@ -157,8 +165,8 @@ export async function importOpenFinance(input: {
     })
   ).filter((c) => c.package !== OPEN_FINANCE_PACKAGE && c.status === 'PENDING' && c.postedAt);
   const usedWaiting = new Set<string>();
-  const waitingInBox = (line: BankLine): boolean => {
-    const type = line.cents < 0 ? 'EXPENSE' : 'INCOME';
+  const waitingInBox = (line: BankLine): boolean => waitingFor(line.cents < 0 ? 'EXPENSE' : 'INCOME', Math.abs(line.cents), line.date);
+  const waitingFor = (type: 'EXPENSE' | 'INCOME', cents: number, date: string): boolean => {
     const hit = waiting.find((c) => {
       const parsed = (c.parsed ?? {}) as Record<string, unknown>;
       // The device's day in Brasília (UTC-3).
@@ -166,8 +174,8 @@ export async function importOpenFinance(input: {
       return (
         !usedWaiting.has(c.dedupKey) &&
         parsed.type === type &&
-        parsed.amountCents === Math.abs(line.cents) &&
-        Math.abs(Date.parse(`${day}T00:00:00Z`) - Date.parse(`${line.date}T00:00:00Z`)) <= DAY_MS
+        parsed.amountCents === cents &&
+        Math.abs(Date.parse(`${day}T00:00:00Z`) - Date.parse(`${date}T00:00:00Z`)) <= DAY_MS
       );
     });
     if (hit) usedWaiting.add(hit.dedupKey);
@@ -227,6 +235,23 @@ export async function importOpenFinance(input: {
     }
   }
 
+  // The linked cards (P50 02): after the bank accounts, so a failure here never costs them their drafts.
+  const card = await planCardImport({
+    householdId,
+    db,
+    client: input.client,
+    cardLinks: analysis.cardLinks,
+    from,
+    today,
+    handled: (lineId) => referencedLines.has(lineId) || knownDrafts.has(draftKey(lineId)),
+    takenTransactionIds: new Set([...knownRefs.map((r) => r.transactionId), ...refRows.map((r) => r.transactionId)]),
+    waitingInBox: waitingFor,
+    draftKey,
+    postedAt,
+  });
+  refRows.push(...card.refRows);
+  captures.push(...card.captures);
+
   if (refRows.length > 0) await db.transactionExternalRef.createMany({ data: refRows, skipDuplicates: true });
   if (captures.length > 0) {
     const owner = await db.householdMember.findFirst({
@@ -279,7 +304,7 @@ export async function importOpenFinance(input: {
   // Sync state of every link: the error of a blocked item, or a clean sync (with the bank balance, when read).
   const blocked = analysis.items.filter((i) => i.blocked).map((i) => ({ itemId: i.itemId, reason: i.blocked! }));
   for (const link of analysis.links) {
-    const reason = blocked.find((b) => b.itemId === link.pluggyItemId)?.reason ?? null;
+    const reason = blocked.find((b) => b.itemId === link.pluggyItemId)?.reason ?? card.failed.find((f) => f.linkId === link.id)?.reason ?? null;
     const bank = bankBalances.get(link.pluggyAccountId);
     const data = reason
       ? { lastError: reason }
@@ -291,5 +316,14 @@ export async function importOpenFinance(input: {
     await db.openFinanceLink.update({ where: { id: link.id }, data });
   }
 
-  return { refs: refRows.length, drafts, transferDrafts, yieldDrafts, blocked };
+  return {
+    refs: refRows.length - card.refRows.length,
+    drafts,
+    transferDrafts,
+    yieldDrafts,
+    blocked,
+    cardDrafts: card.captures.length,
+    cardRefs: card.refRows.length,
+    cardFailed: card.failed.map(({ itemId, reason }) => ({ itemId, reason })),
+  };
 }
