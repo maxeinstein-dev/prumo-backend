@@ -61,6 +61,12 @@ const captureOps = {
     return rows.slice(0, take).map((r) => pick(r, select));
   }),
   count: vi.fn(async ({ where }: { where: Row }) => store.captures.filter((c) => matches(c, where)).length),
+  // P50 ticket 01: the backlog of the Caixa (how many and the oldest createdAt) in one query.
+  aggregate: vi.fn(async ({ where }: { where: Row }) => {
+    const rows = store.captures.filter((c) => matches(c, where));
+    const times = rows.map((r) => (r.createdAt as Date | undefined)?.getTime()).filter((t): t is number => typeof t === 'number');
+    return { _count: { _all: rows.length }, _min: { createdAt: times.length ? new Date(Math.min(...times)) : null } };
+  }),
   updateMany: vi.fn(async ({ where, data }: { where: Row; data: Row }) => {
     const rows = store.captures.filter((c) => matches(c, where));
     rows.forEach((r) => Object.assign(r, data));
@@ -509,10 +515,38 @@ describe('GET /captures/count', () => {
     addCapture(3, { status: 'DISMISSED' });
     addCapture(4, { householdId: OTHER_HOUSEHOLD_ID });
 
-    expect((await get('/captures/count')).json()).toEqual({ success: true, data: { count: 2 } });
+    expect((await get('/captures/count')).json().data.count).toBe(2);
     expect((await get('/captures/count?status=DISMISSED')).json().data.count).toBe(1);
     expect((await get('/captures/count', as(VIEWER_ID))).statusCode).toBe(200);
     expect((await get('/captures/count?status=X')).statusCode).toBe(400);
+  });
+
+  // P50 ticket 01: the backlog of the Caixa. Additive: an old client keeps reading data.count as before.
+  const hoursAgo = (hours: number) => new Date(Date.now() - hours * 3_600_000);
+
+  it('answers the backlog of the pending captures, counting from createdAt (not postedAt), only for PENDING', async () => {
+    // The oldest pending entered the Caixa 3 days ago; its purchase (postedAt) is older still and must not count.
+    addCapture(1, { createdAt: hoursAgo(72 + 1), postedAt: hoursAgo(24 * 9) });
+    addCapture(2, { createdAt: hoursAgo(2) });
+    // Confirmed, dismissed, ignored and "em estudo" never count, however old.
+    addCapture(3, { status: 'CONFIRMED', createdAt: hoursAgo(24 * 30) });
+    addCapture(4, { status: 'DISMISSED', createdAt: hoursAgo(24 * 30) });
+    addCapture(5, { status: 'IGNORED', createdAt: hoursAgo(24 * 30) });
+    addCapture(6, { status: 'STUDY', createdAt: hoursAgo(24 * 30) });
+    addCapture(7, { householdId: OTHER_HOUSEHOLD_ID, createdAt: hoursAgo(24 * 30) });
+
+    expect((await get('/captures/count')).json()).toEqual({
+      success: true,
+      data: { count: 2, backlog: { pending: 2, oldestWaitingDays: 3, overLimit: true } },
+    });
+    // Another status answers only its count, as before.
+    expect((await get('/captures/count?status=DISMISSED')).json()).toEqual({ success: true, data: { count: 1 } });
+  });
+
+  it('under the limits, and an empty Caixa', async () => {
+    expect((await get('/captures/count')).json().data).toEqual({ count: 0, backlog: { pending: 0, oldestWaitingDays: null, overLimit: false } });
+    addCapture(1, { createdAt: hoursAgo(30) });
+    expect((await get('/captures/count')).json().data.backlog).toEqual({ pending: 1, oldestWaitingDays: 1, overLimit: false });
   });
 });
 
