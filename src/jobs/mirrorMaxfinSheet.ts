@@ -3,8 +3,10 @@
  * Writes the month of the app, in the layout of the monthly tab (modules/transactions/maxfin-export.ts), into the
  * `MMM (Prumo)` tab of the user's Google spreadsheet, rewriting it whole. Consultation only: nothing is read back.
  *
- * Months: the current one in the user's local time (Aracaju, America/Maceio), plus the previous one during the first 5 days (it may still change). A month
- * given in MAXFIN_MONTH (YYYY-MM, run by hand) replaces both.
+ * Months: the current one in the user's local time (Aracaju, America/Maceio), plus the previous one during the first 5 days (it may still change),
+ * plus the month each card's open invoice is paid in: a tab holds the payments of its month, so a purchase made after the
+ * card closed (19/12 on a card closing on the 2nd) shows in the next month's tab (JAN) right away. A month given in
+ * MAXFIN_MONTH (YYYY-MM, run by hand) replaces all of them.
  *
  * Needs GOOGLE_SHEETS_SA_JSON (the service account key), MAXFIN_SHEET_ID and MAXFIN_HOUSEHOLD_ID, plus DATABASE_URL.
  * Only tabs ending in " (Prumo)" are written. Prints tab names and row counts only: no amounts, ids, keys or tokens.
@@ -13,7 +15,8 @@ import 'dotenv/config';
 import '../shared/config/env.js';
 
 import { prisma } from '../shared/db/prisma.js';
-import { COMPETENCE_MONTH_RE } from '../shared/utils/competence.js';
+import { addMonths, COMPETENCE_MONTH_RE } from '../shared/utils/competence.js';
+import { effectiveClosingDay } from '../modules/accounts/closing-day.js';
 import { loadMaxFinExport } from '../modules/transactions/maxfin-export.loader.js';
 import { prismaMaxFinExportDb } from '../modules/transactions/maxfin-export.pending.js';
 import { MAXFIN_MIRROR_TAB_SUFFIX } from '../modules/transactions/maxfin-export.js';
@@ -34,8 +37,16 @@ export interface SheetMirrorEnv {
 
 const TRIGGER_LABELS: Record<string, string> = { 'open-finance': 'pelo Open Finance', manual: 'à mão' };
 
+/** A credit card of the household: what decides which invoice is open today. */
+export interface SheetMirrorCard {
+  closingDay: number | null;
+  dueDay: number | null;
+}
+
 export interface SheetMirrorDeps {
   getToken(): Promise<string>;
+  /** The household's credit cards (not read when a month is asked by hand). */
+  listCards(args: { householdId: string }): Promise<SheetMirrorCard[]>;
   loadGrid(args: { householdId: string; month: string }): Promise<{ month: string; tabName: string; rows: string[][] }>;
   writeTab(args: { sheetId: string; tabName: string; templateTab?: string; rows: string[][]; token: string }): Promise<{ created: boolean; formattedFrom?: string | null; rows: number }>;
 }
@@ -55,16 +66,31 @@ function stampTitle(rows: string[][], now: Date, trigger?: string): string[][] {
   return [[[`${first} · ${stamp}`, ...rest].join('\n'), ...rows[0].slice(1)], ...rows.slice(1)];
 }
 
-/** The months to mirror on `now`, oldest first. */
-export function monthsToMirror(now: Date): string[] {
+/**
+ * The tab month of a card purchase made today, by the invoice window of the export (credit-card-invoice-window.ts):
+ * from the closing day on, the purchase is in the next invoice. The closing day of a short month is its last day.
+ * A card with neither closing nor due day follows the calendar month.
+ */
+function openInvoiceMonth(year: number, month: number, day: number, card: SheetMirrorCard): string {
+  const current = `${year}-${String(month).padStart(2, '0')}`;
+  const closingDay = effectiveClosingDay(card);
+  if (!closingDay) return current;
+  const closesOn = Math.min(closingDay, new Date(Date.UTC(year, month, 0)).getUTCDate());
+  return day >= closesOn ? addMonths(current, 1) : current;
+}
+
+/** The months to mirror on `now`, oldest first: today's month(s) plus the months the cards' open invoices are paid in. */
+export function monthsToMirror(now: Date, cards: readonly SheetMirrorCard[] = []): string[] {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
   const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
   const year = get('year');
   const month = get('month');
+  const day = get('day');
   const current = `${year}-${String(month).padStart(2, '0')}`;
-  if (get('day') > PREVIOUS_MONTH_DAYS) return [current];
-  const previous = month === 1 ? `${year - 1}-12` : `${year}-${String(month - 1).padStart(2, '0')}`;
-  return [previous, current];
+  const months = new Set([current]);
+  if (day <= PREVIOUS_MONTH_DAYS) months.add(addMonths(current, -1));
+  for (const card of cards) months.add(openInvoiceMonth(year, month, day, card));
+  return [...months].sort();
 }
 
 export async function runSheetMirrorJob(input: {
@@ -78,12 +104,13 @@ export async function runSheetMirrorJob(input: {
   }
   const manual = env.MAXFIN_MONTH?.trim();
   if (manual && !COMPETENCE_MONTH_RE.test(manual)) throw new SheetMirrorError('MAXFIN_MONTH must be YYYY-MM');
-  const months = manual ? [manual] : monthsToMirror(now);
+  const householdId = env.MAXFIN_HOUSEHOLD_ID!.trim();
+  const months = manual ? [manual] : monthsToMirror(now, await deps.listCards({ householdId }));
 
   const token = await deps.getToken();
   const summary: Array<{ tabName: string; rows: number; created: boolean }> = [];
   for (const month of months) {
-    const grid = await deps.loadGrid({ householdId: env.MAXFIN_HOUSEHOLD_ID!.trim(), month });
+    const grid = await deps.loadGrid({ householdId, month });
     if (!grid.tabName.endsWith(MAXFIN_MIRROR_TAB_SUFFIX)) {
       throw new SheetMirrorError(`Refused to write "${grid.tabName}": only tabs named "MMM (Prumo)" are written`);
     }
@@ -107,6 +134,8 @@ async function main() {
       now: new Date(),
       deps: {
         getToken: () => createGoogleAccessToken({ serviceAccountJson: env.GOOGLE_SHEETS_SA_JSON ?? '', fetch: fetcher, now: new Date() }),
+        listCards: ({ householdId }) =>
+          prisma.account.findMany({ where: { householdId, type: 'CREDIT' }, select: { closingDay: true, dueDay: true } }),
         loadGrid: (args) => loadMaxFinExport(prismaMaxFinExportDb(), args),
         writeTab: (args) => writeMirrorTab({ ...args, fetch: fetcher }),
       },

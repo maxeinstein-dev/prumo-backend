@@ -13,9 +13,10 @@ function deps(overrides: Partial<SheetMirrorDeps> = {}): SheetMirrorDeps & { wri
   return {
     written,
     getToken: vi.fn(async () => 'tok-invented'),
+    listCards: vi.fn(async () => []),
     loadGrid: vi.fn(async ({ month }: { householdId: string; month: string }) => ({
       month,
-      tabName: `${month === '2026-11' ? 'NOV' : 'DEZ'} (Prumo)`,
+      tabName: `${({ '2026-11': 'NOV', '2027-01': 'JAN' } as Record<string, string>)[month] ?? 'DEZ'} (Prumo)`,
       rows: [['Espelho'], ['Salário', 'Renda', 'R$ 1.234,56']],
     })),
     writeTab: vi.fn(async ({ tabName, rows }: { tabName: string; rows: string[][] }) => {
@@ -52,7 +53,64 @@ describe('monthsToMirror', () => {
   });
 });
 
+describe('monthsToMirror with cards: the month the open invoice is paid in also gets its tab', () => {
+  // Invented card: due on the 9th, so it closes on the 2nd (due - 7)
+  const card = { closingDay: null, dueDay: 9 };
+
+  it('after the closing day the open invoice is next month\'s: DEZ and JAN on 19/12', () => {
+    expect(monthsToMirror(new Date('2026-12-19T13:00:00Z'), [card])).toEqual(['2026-12', '2027-01']);
+  });
+
+  it('an explicit closing day counts too', () => {
+    expect(monthsToMirror(new Date('2026-12-19T13:00:00Z'), [{ closingDay: 15, dueDay: 25 }])).toEqual(['2026-12', '2027-01']);
+  });
+
+  it('before the closing day the open invoice is this month\'s: no extra tab', () => {
+    expect(monthsToMirror(new Date('2026-12-10T13:00:00Z'), [{ closingDay: 20, dueDay: 27 }])).toEqual(['2026-12']);
+  });
+
+  it('on the closing day the purchase already goes to the next invoice', () => {
+    expect(monthsToMirror(new Date('2026-12-02T13:00:00Z'), [card])).toEqual(['2026-11', '2026-12', '2027-01']);
+  });
+
+  it('the day before the closing day keeps this month only (plus the previous one in the first days)', () => {
+    expect(monthsToMirror(new Date('2026-12-01T13:00:00Z'), [card])).toEqual(['2026-11', '2026-12']);
+  });
+
+  it('a closing day past the end of a short month closes on its last day', () => {
+    expect(monthsToMirror(new Date('2027-02-28T13:00:00Z'), [{ closingDay: 30, dueDay: null }])).toEqual(['2027-02', '2027-03']);
+    expect(monthsToMirror(new Date('2027-02-27T13:00:00Z'), [{ closingDay: 30, dueDay: null }])).toEqual(['2027-02']);
+  });
+
+  it('a card without closing or due day follows the calendar month, and two cards closing the same way give one tab', () => {
+    expect(monthsToMirror(new Date('2026-12-19T13:00:00Z'), [{ closingDay: null, dueDay: null }])).toEqual(['2026-12']);
+    expect(monthsToMirror(new Date('2026-12-19T13:00:00Z'), [card, { closingDay: 8, dueDay: 15 }])).toEqual(['2026-12', '2027-01']);
+  });
+
+  it('uses the local day: 02:00 UTC on 02/12 is still 01/12, before the closing day', () => {
+    expect(monthsToMirror(new Date('2026-12-02T02:00:00Z'), [card])).toEqual(['2026-11', '2026-12']);
+  });
+});
+
 describe('runSheetMirrorJob', () => {
+  it('writes the tab of the month the open card invoice is paid in (JAN on 19/12), formatted from JAN, with its stamp', async () => {
+    const d = deps({ listCards: vi.fn(async () => [{ closingDay: null, dueDay: 9 }]) });
+    const summary = await runSheetMirrorJob({ env: ENV, now: new Date('2026-12-19T13:05:00Z'), deps: d });
+    expect(d.listCards).toHaveBeenCalledWith({ householdId: HOUSEHOLD });
+    expect(d.loadGrid).toHaveBeenCalledWith({ householdId: HOUSEHOLD, month: '2027-01' });
+    expect(d.written.map((w) => w.tabName)).toEqual(['DEZ (Prumo)', 'JAN (Prumo)']);
+    expect(d.writeTab).toHaveBeenCalledWith(expect.objectContaining({ tabName: 'JAN (Prumo)', templateTab: 'JAN' }));
+    for (const w of d.written) expect(w.rows[0][0]).toBe('Espelho · atualizado em 19/12/2026 às 10:05');
+    expect(summary.map((s) => s.tabName)).toEqual(['DEZ (Prumo)', 'JAN (Prumo)']);
+  });
+
+  it('a month asked by hand does not look at the cards', async () => {
+    const d = deps({ listCards: vi.fn(async () => [{ closingDay: null, dueDay: 9 }]) });
+    await runSheetMirrorJob({ env: { ...ENV, MAXFIN_MONTH: '2026-11' }, now: new Date('2026-12-19T13:00:00Z'), deps: d });
+    expect(d.listCards).not.toHaveBeenCalled();
+    expect(d.written.map((w) => w.tabName)).toEqual(['NOV (Prumo)']);
+  });
+
   it('writes each month into its mirror tab with one token for the whole run', async () => {
     const d = deps();
     const summary = await runSheetMirrorJob({ env: ENV, now: new Date('2026-12-03T13:00:00Z'), deps: d });

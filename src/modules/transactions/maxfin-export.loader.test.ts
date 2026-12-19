@@ -125,6 +125,19 @@ describe('loadMaxFinExport', () => {
     expect(parseMaxFinGrid(out.rows).rows).toEqual([]);
   });
 
+  it('the tab of next month already lists the card purchases of the open invoice; Pix of today stays in this month', async () => {
+    // Invented card closing on the 2nd: a purchase on 19/12 is in the invoice due in January
+    const rows = [
+      { ...base, id: 'c1', description: 'Livraria', accountId: 'card', date: utc('2026-12-19'), amount: dec(45) },
+      { ...base, id: 'p1', description: 'Padaria', accountId: 'chk', date: utc('2026-12-19'), amount: dec(12) },
+    ];
+    const jan = await loadMaxFinExport(fakeDb(rows).db, { householdId: HH, month: '2027-01' });
+    const dec26 = await loadMaxFinExport(fakeDb(rows).db, { householdId: HH, month: '2026-12' });
+    expect(jan.tabName).toBe('JAN (Prumo)');
+    expect(parseMaxFinGrid(jan.rows, { sheetName: jan.tabName }).rows.map((r) => [r.description, r.section])).toEqual([['Livraria', 'credit']]);
+    expect(parseMaxFinGrid(dec26.rows, { sheetName: dec26.tabName }).rows.map((r) => r.description)).toEqual(['Padaria']);
+  });
+
   it('rejects a month that is not YYYY-MM before touching the database', async () => {
     const { db, transactionFindMany } = fakeDb([]);
     await expect(loadMaxFinExport(db, { householdId: HH, month: '2026-13' })).rejects.toThrow();
