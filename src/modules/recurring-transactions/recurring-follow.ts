@@ -43,6 +43,9 @@ export async function followLastAmountInTx(
   // A non-positive value is not the price of the next occurrence (a refund or a mistake): never follow it.
   if (!(update.amount > 0)) return null;
   const newAmount = Math.round(update.amount * 100) / 100;
+  // Follow a change of the occurrence's own amount, not a PATCH that merely carries the amount it already had (marking it
+  // paid, editing the description...): that says nothing about the price of the next occurrence.
+  if (Math.abs(before.amount - newAmount) < 0.005) return null;
 
   const recurrence = await tx.recurringTransaction.findFirst({
     // Only the LAST strategy follows the last confirmed value (FIXED / CONSERVATIVE / PER_BUSINESS_DAY never adopt it)
