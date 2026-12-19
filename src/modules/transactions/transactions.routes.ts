@@ -18,6 +18,7 @@ import {
   createInstallmentPurchaseSchema,
   installmentSeriesParamSchema,
   deleteInstallmentSeriesQuerySchema,
+  deleteTransactionQuerySchema,
   batchDeleteTransactionsSchema,
   payInvoiceSchema,
   creditCardInvoiceParamsSchema,
@@ -670,11 +671,11 @@ export async function transactionRoutes(app: FastifyInstance) {
    * DELETE /transactions/:transactionId
    * Delete transaction (EDITOR+)
    */
-  app.delete<{ Params: { transactionId: string } }>(
+  app.delete<{ Params: { transactionId: string }; Querystring: { refunds?: string } }>(
     '/:transactionId',
     {
       schema: {
-        description: 'Delete transaction (EDITOR+)',
+        description: 'Delete transaction (EDITOR+). A purchase with linked refunds needs ?refunds=delete|keep (409 without it)',
         tags: ['Transactions'],
         security: [{ bearerAuth: [] }],
         params: {
@@ -684,6 +685,7 @@ export async function transactionRoutes(app: FastifyInstance) {
             transactionId: { type: 'string', format: 'uuid' },
           },
         },
+        querystring: { type: 'object', properties: { refunds: { type: 'string', enum: ['delete', 'keep'] } } },
         response: {
           204: { type: 'null' },
         },
@@ -696,7 +698,9 @@ export async function transactionRoutes(app: FastifyInstance) {
       const existingTransaction = await transactionsService.getTransaction(transactionId);
       await requireEditor(request, existingTransaction.householdId);
 
-      await transactionsService.deleteTransaction(transactionId, existingTransaction.householdId);
+      // P48 02: a purchase with linked refunds is only deleted once the caller says what happens to them
+      const { refunds } = deleteTransactionQuerySchema.parse(request.query);
+      await transactionsService.deleteTransaction(transactionId, existingTransaction.householdId, { refunds: refunds ?? 'ask' });
 
       return reply.status(204).send();
     }

@@ -167,3 +167,65 @@ export async function refundedAmountByPurchase(householdId: string | undefined, 
   }
   return result;
 }
+
+/**
+ * P48 02: what an edit of a purchase must respect once refunds are linked to it. Runs inside the caller's database
+ * transaction AFTER the purchase row is locked (the same lock a new refund takes in `assertRefundFitsInTx`), so a refund
+ * saved at the same time cannot slip between the check and the write.
+ *
+ * - It stays a plain purchase (`staysPurchase`): an expense that becomes an income, or one paid by another person, is
+ *   refused with TRANSACTION_REFUNDED_PURCHASE_TYPE.
+ * - Its amount is not below what was refunded: TRANSACTION_PURCHASE_BELOW_REFUNDED with `params.minimum` in reais.
+ *
+ * A purchase without linked refunds passes untouched.
+ */
+export async function assertPurchaseKeepsRefundsInTx(
+  tx: Prisma.TransactionClient,
+  params: { purchaseId: string; amount: number; staysPurchase: boolean },
+): Promise<void> {
+  const linkedRefunds = await tx.transaction.aggregate({
+    where: { refundOfTransactionId: params.purchaseId },
+    _sum: { amount: true },
+    _count: { _all: true },
+  });
+  if (linkedRefunds._count._all === 0) return;
+  if (!params.staysPurchase) {
+    throw new CodedError('TRANSACTION_REFUNDED_PURCHASE_TYPE', 'A purchase with linked refunds stays a purchase: unlink or delete the refunds first');
+  }
+  const refundedCents = toCents(linkedRefunds._sum.amount ?? 0);
+  if (toCents(params.amount) < refundedCents) {
+    throw new CodedError('TRANSACTION_PURCHASE_BELOW_REFUNDED', 'The amount of this purchase cannot go below what was already refunded', {
+      minimum: refundedCents / 100,
+    });
+  }
+}
+
+/** What to do with the refunds linked to a purchase being deleted (DELETE ?refunds=). `ask` refuses when there are any. */
+export type RefundsOnDelete = 'ask' | 'delete' | 'keep';
+
+/**
+ * P48 02: the refunds linked to a purchase about to be deleted (the row is already locked by the delete). With `ask` and
+ * at least one refund, refuses with TRANSACTION_PURCHASE_HAS_REFUNDS (409, `params.count`), so the screen asks. Returns
+ * the ids of the refunds to delete with it (`delete`); `keep` returns none and the foreign key (ON DELETE SET NULL)
+ * leaves them as loose refunds.
+ */
+export async function refundsToDeleteWithPurchase(
+  tx: Prisma.TransactionClient,
+  purchaseId: string,
+  householdId: string,
+  choice: RefundsOnDelete,
+): Promise<string[]> {
+  if (choice === 'keep') return [];
+  const refunds = await tx.transaction.findMany({
+    where: { refundOfTransactionId: purchaseId, householdId },
+    select: { id: true },
+    orderBy: { id: 'asc' },
+  });
+  if (refunds.length === 0) return [];
+  if (choice === 'ask') {
+    throw new CodedError('TRANSACTION_PURCHASE_HAS_REFUNDS', 'This purchase has linked refunds: say whether to delete them too or keep them (refunds=delete|keep)', {
+      count: refunds.length,
+    });
+  }
+  return refunds.map((r) => r.id);
+}

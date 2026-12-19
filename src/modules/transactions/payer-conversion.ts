@@ -18,6 +18,7 @@ import { lockAccountsInOrder } from '../../shared/db/lock-accounts.js';
 import { CodedError, NotFoundError } from '../../shared/errors/app-error.js';
 import { updateBalanceForNormalTransaction } from '../../shared/services/balance.service.js';
 import { AccountType, TransactionType } from '../../shared/enums/index.js';
+import { assertPurchaseKeepsRefundsInTx } from './refund-link.js';
 import { storedToCents } from '../people/money.js';
 import { assertPayerUsable, syncPayerShareInTx } from './payer-expense.js';
 import { isInvoicePayment } from './invoice-payment-link.js';
@@ -130,6 +131,8 @@ export async function convertPayer(
       if (row.isSplit || row._count.splits > 0 || row._count.shares > 0) {
         throw new CodedError('PAYER_HAS_SPLIT', 'Remove the split of this expense before choosing who paid');
       }
+      // P48 02: a purchase with linked refunds stays a purchase of mine (the refunds give back what left my account)
+      await assertPurchaseKeepsRefundsInTx(tx, { purchaseId: transactionId, amount, staysPurchase: false });
       if (row.paid && row.account) await settleAccount(row.account.id, row.account.name, amount);
       if (!dryRun) {
         await tx.transaction.update({ where: { id: transactionId }, data: { accountId: null, paidByPersonId: target } });

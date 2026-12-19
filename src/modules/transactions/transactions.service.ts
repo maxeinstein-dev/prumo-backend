@@ -51,7 +51,15 @@ export {
   undoCreditCardPayment,
 } from './credit-card-invoice.service.js';
 import { NOT_BALANCE_ADJUSTMENT_WHERE } from './balance-adjustment.js';
-import { assertRefundFitsInTx, assertRefundLinkShape, refundableOf, refundedAmountByPurchase } from './refund-link.js';
+import {
+  assertPurchaseKeepsRefundsInTx,
+  assertRefundFitsInTx,
+  assertRefundLinkShape,
+  refundableOf,
+  refundedAmountByPurchase,
+  refundsToDeleteWithPurchase,
+  type RefundsOnDelete,
+} from './refund-link.js';
 export { refundDetailOf } from './refund-link.js';
 
 /** A refund is an income row that cancels an expense: no other type carries the marker. */
@@ -1200,6 +1208,11 @@ async function updateTransactionOnce(
     if (finalRefundOf && (refundLinkChanged || amountChanged)) {
       await assertRefundFitsInTx(tx, { householdId, purchaseId: finalRefundOf, amount: newAmount, refundId: transactionId });
     }
+    // P48 02: a purchase with linked refunds (its row is locked above) keeps being a purchase and keeps its amount at or
+    // above what was refunded
+    if (oldType === TransactionType.EXPENSE && (amountChanged || typeChanged)) {
+      await assertPurchaseKeepsRefundsInTx(tx, { purchaseId: transactionId, amount: newAmount, staysPurchase: newType === TransactionType.EXPENSE });
+    }
 
     // Case 1: Type changed (INCOME <-> EXPENSE) - need to reverse old balance and apply new balance
     // This handles type change alone or with other changes
@@ -1455,6 +1468,12 @@ export interface DeleteTransactionOptions {
    * e.g. a whole series of installments). Reads go through it too, so the rows already deleted by the caller are gone.
    */
   tx?: Prisma.TransactionClient;
+  /**
+   * P48 02: what to do with the refunds linked to the row (a purchase). `ask` refuses when it has any (the single DELETE
+   * route, so the screen asks); `delete` deletes them too, each through this same code (balance, limit, invoice);
+   * `keep` (the default, as before ticket 02) leaves them as loose refunds (ON DELETE SET NULL).
+   */
+  refunds?: RefundsOnDelete;
 }
 
 /** The part of an expense row the budget alerts depend on: its category, date and planning month. */
@@ -1538,6 +1557,11 @@ async function deleteLockedRow(tx: Prisma.TransactionClient, transactionId: stri
   if (!transaction) {
     throw new NotFoundError('Transaction');
   }
+
+  // P48 02: the refunds linked to this purchase go first when asked to (or the delete is refused when nobody said what to
+  // do with them); kept ones become loose refunds through the foreign key
+  const refundIds = await refundsToDeleteWithPurchase(tx, transactionId, householdId, options.refunds ?? 'keep');
+  for (const refundId of refundIds) await deleteLockedRow(tx, refundId, householdId, {});
 
   // The payment of a card invoice is not a plain expense: deleting it is the same as undoing it (P30), so the money
   // also returns to the card and its limit, through the same code as the undo route.
