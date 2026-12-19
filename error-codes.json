@@ -1152,6 +1152,16 @@
     "params": []
   },
   {
+    "code": "PAYROLL_EVENT_COVERED",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "PAYROLL_EVENT_UNKNOWN",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "PAYROLL_FGTS_BIRTHDAY_MONTH",
     "status": 400,
     "params": []

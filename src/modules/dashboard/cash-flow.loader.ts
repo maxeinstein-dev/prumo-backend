@@ -272,8 +272,47 @@ export function withoutReceived(
   return events.filter((e) => !covered.has(e));
 }
 
+/** An income already entered, as the employment events are matched against it (P48 08: with the event it names, if any). */
+export interface ReceivedIncome {
+  id: string;
+  accountId: string | null;
+  date: string;
+  amountCents: number;
+  payrollEmploymentId?: string | null;
+  payrollEventKey?: string | null;
+}
+
+const coveredKey = (employmentId: string, key: string) => `${employmentId}|${key}`;
+
+/**
+ * P48 08: first, every event an entry names by its key (`payroll_event_key`) leaves, whatever the date or the amount of
+ * the entry; then the approximate match (`withoutReceived`) runs with the entries that name no event only, so an entry
+ * that covers the vacation never hides the 13th of the same month too.
+ */
+export function withoutReceivedPayrollEvents(events: readonly CashFlowEventInput[], received: readonly ReceivedIncome[]): CashFlowEventInput[] {
+  const named = new Set<string>();
+  for (const r of received) if (r.payrollEmploymentId && r.payrollEventKey) named.add(coveredKey(r.payrollEmploymentId, r.payrollEventKey));
+  const open = events.filter((e) => !(e.launch?.kind === 'payroll' && named.has(coveredKey(e.launch.employmentId, e.launch.eventKey))));
+  return withoutReceived(open, received.filter((r) => !r.payrollEventKey));
+}
+
 async function withoutReceivedPayroll(householdId: string, events: CashFlowEventInput[], today: string, endUtc: Date): Promise<CashFlowEventInput[]> {
   if (events.length === 0) return events;
+  const toRow = (t: { id: string; accountId: string | null; date: Date; amount: { toNumber(): number }; payrollEmploymentId?: string | null; payrollEventKey?: string | null }): ReceivedIncome => ({
+    id: t.id,
+    accountId: t.accountId,
+    date: dayString(t.date),
+    amountCents: toCents(t.amount.toNumber()),
+    payrollEmploymentId: t.payrollEmploymentId ?? null,
+    payrollEventKey: t.payrollEventKey ?? null,
+  });
+  const select = { id: true, accountId: true, date: true, amount: true, payrollEmploymentId: true, payrollEventKey: true } as const;
+  // Entries that name one of these events, whatever their date (an entry of 30/12 can cover a vacation due on 04/01)
+  const keys = [...new Set(events.flatMap((e) => (e.launch?.kind === 'payroll' ? [e.launch.eventKey] : [])))];
+  const employmentIds = [...new Set(events.flatMap((e) => (e.launch?.kind === 'payroll' ? [e.launch.employmentId] : [])))];
+  const named = keys.length > 0
+    ? await prisma.transaction.findMany({ where: { householdId, payrollEmploymentId: { in: employmentIds }, payrollEventKey: { in: keys } }, select })
+    : [];
   const rows = await prisma.transaction.findMany({
     where: {
       householdId,
@@ -281,15 +320,13 @@ async function withoutReceivedPayroll(householdId: string, events: CashFlowEvent
       isRefund: false,
       isBalanceAdjustment: false, // an adjustment is not a salary that arrived
       recurringTransactionId: null,
+      payrollEventKey: null, // P48 08: an entry that names an event covers that one only
       accountId: { in: [...new Set(events.map((e) => e.accountId))] },
       date: { gte: new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1, 1)), lte: endUtc },
     },
-    select: { id: true, accountId: true, date: true, amount: true },
+    select,
   });
-  return withoutReceived(
-    events,
-    rows.map((t) => ({ id: t.id, accountId: t.accountId, date: dayString(t.date), amountCents: toCents(t.amount.toNumber()) })),
-  );
+  return withoutReceivedPayrollEvents(events, [...named.map(toRow), ...rows.map(toRow)]);
 }
 
 /**
@@ -490,6 +527,18 @@ export function payrollEvents(
     const receiving = link.receivingAccountId;
     if (link.recurrenceActive && receiving && scopeIds.has(receiving)) {
       for (const e of extraPayrollEvents(link.data, { from: today, to: end, today, locale })) {
+        // P48 08: "Lançar a partir deste" opens the form with the forecast of the event; saving names it by its key
+        const launch: CashFlowLaunch = {
+          kind: 'payroll',
+          employmentId: e.employmentId,
+          eventKey: e.key,
+          dueDate: e.date,
+          type: 'INCOME',
+          categoryName: link.recurrenceCategoryName ?? 'SALARY',
+          accountId: receiving,
+          description: e.description,
+          amount: Math.abs(e.netCents) / 100,
+        };
         events.push({
           date: e.date,
           description: e.description,
@@ -500,6 +549,7 @@ export function payrollEvents(
           sourceId: e.employmentId,
           accountId: receiving,
           payrollKind: e.kind === 'vacation' ? 'vacation' : e.kind === 'fgts_birthday' ? 'fgts' : 'thirteenth',
+          launch,
         });
       }
     }

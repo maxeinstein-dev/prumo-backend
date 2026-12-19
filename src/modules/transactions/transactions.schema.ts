@@ -77,6 +77,14 @@ export const createTransactionSchema = z.object({
       dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'dueDate must be YYYY-MM-DD'),
     })
     .optional(),
+  // P48 08: "Lançar a partir deste" on a 13th, vacation or FGTS birthday withdrawal of the Fluxo: the income covers that
+  // event of the employment (key format: payrollEventKey in payroll-events.ts). 409 when another entry already covers it.
+  payrollEvent: z
+    .object({
+      employmentId: z.string().uuid(),
+      key: z.string().min(1).max(80),
+    })
+    .optional(),
 }).refine((data) => {
   // An expense paid by another person has no account (the service checks the rest and answers with the reason)
   if (data.paidByPersonId) {
@@ -109,6 +117,10 @@ export const createTransactionSchema = z.object({
   // P48 07: the occurrence is named once, and only an income or an expense is the occurrence of a recurrence
   message: 'occurrenceOf only applies to INCOME and EXPENSE transactions, without recurringTransactionId',
   path: ['occurrenceOf'],
+}).refine((data) => !(data.payrollEvent && (data.type !== TransactionType.INCOME || data.isRefund === true || data.occurrenceOf || data.recurringTransactionId)), {
+  // P48 08: only an income that is not a refund covers an event of the employment, and it is not a recurrence occurrence
+  message: 'payrollEvent only applies to INCOME transactions that are not refunds, without occurrenceOf or recurringTransactionId',
+  path: ['payrollEvent'],
 }).refine((data) => {
   // If isSplit is true, splits array must be provided and not empty
   if (data.isSplit === true) {
@@ -167,6 +179,8 @@ export const updateTransactionSchema = z.object({
   competenceMonth: competenceMonthSchema.nullable().optional(), // Mês de referência; null limpa (volta ao mês da data)
   isRefund: z.boolean().optional(), // Estorno (só INCOME)
   refundOfTransactionId: z.string().uuid().nullable().optional(), // P48 01: a compra deste estorno; null desfaz o vínculo
+  // P48 08: null = the entry stops covering the event of the employment (the forecast comes back to the Fluxo)
+  payrollEvent: z.null().optional(),
 });
 
 export type UpdateTransactionInput = z.infer<typeof updateTransactionSchema>;

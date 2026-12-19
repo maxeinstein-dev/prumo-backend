@@ -1,5 +1,6 @@
 import { linkEntryToRecurrence, type LinkedRecurring } from '../recurring-transactions/recurring-link-entry.js';
 import { linkLaunchedInTx, lockOccurrenceLaunchInTx, prepareOccurrenceLaunch } from '../recurring-transactions/recurring-occurrence.js';
+import { asPayrollEventConflict, lockPayrollEventInTx, markPayrollEventInTx, payrollEventCleared, preparePayrollEventLaunch, type PayrollEventRefInput } from './payroll-event-link.js';
 import { randomUUID } from 'node:crypto';
 import { lockAccountsInOrder } from '../../shared/db/lock-accounts.js';
 import { Prisma } from '../../generated/prisma/client.js';
@@ -1282,6 +1283,7 @@ async function updateTransactionOnce(
         ...(input.competenceMonth !== undefined && { competenceMonth: input.competenceMonth }),
         ...(finalRefund !== existingTransaction.isRefund && { isRefund: finalRefund }),
         ...(refundLinkChanged && { refundOfTransactionId: finalRefundOf }),
+        ...(input.payrollEvent === null && payrollEventCleared(existingTransaction)),
       },
       include: {
         account: {
@@ -2462,6 +2464,7 @@ export async function createTransfer(
 export async function createTransactionLinkingRecurrence(input: CreateTransactionInput, userId?: string) {
   // Without householdId the normal path below refuses it (createTransaction: householdId is required)
   if (input.occurrenceOf && input.householdId) return createTransactionAsOccurrence(input, input.householdId, input.occurrenceOf, userId);
+  if (input.payrollEvent && input.householdId) return createTransactionCoveringPayrollEvent(input, input.householdId, input.payrollEvent, userId);
   const created = await createTransaction(input, userId);
   let linkedRecurring: LinkedRecurring | null = null;
   if (!input.recurringTransactionId && input.householdId) {
@@ -2496,4 +2499,22 @@ async function createTransactionAsOccurrence(input: CreateTransactionInput, hous
     differentAccount: (created.accountId ?? null) !== launch.recurring.accountId,
   };
   return { ...created, recurringTransactionId: launch.recurring.id, plannedAmount: launch.full, linkedRecurring };
+}
+
+/**
+ * P48 08: "Lançar a partir deste" on a 13th, vacation or FGTS birthday withdrawal of the Fluxo (payroll-event-link.ts).
+ * The entry is created and marked as covering the event in ONE database transaction; the similarity link to a
+ * recurrence does not run (the vacation is not the salary of the month). A refusal creates nothing.
+ */
+async function createTransactionCoveringPayrollEvent(input: CreateTransactionInput, householdId: string, ref: PayrollEventRefInput, userId?: string) {
+  const launch = await preparePayrollEventLaunch(householdId, ref);
+  try {
+    const created = await createTransaction(input, userId, {
+      beforeWrite: (tx) => lockPayrollEventInTx(tx, householdId, launch),
+      inTransaction: (tx, row) => markPayrollEventInTx(tx, launch, row.id),
+    });
+    return { ...created, payrollEmploymentId: launch.employmentId, payrollEventKey: launch.key, plannedAmount: launch.plannedCents / 100, linkedRecurring: null };
+  } catch (error) {
+    throw asPayrollEventConflict(error);
+  }
 }

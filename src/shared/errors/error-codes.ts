@@ -68,6 +68,9 @@ export const ERROR_CODES = {
   // Recurrences: the occurrence a launch from the cash flow names (P48 07, POST /transactions with occurrenceOf)
   RECURRING_OCCURRENCE_MOVED: { status: 409 },
   RECURRING_OCCURRENCE_HELD: { status: 409 },
+  // The event of an employment a launch from the cash flow covers (P48 08, POST /transactions with payrollEvent)
+  PAYROLL_EVENT_COVERED: { status: 409 },
+  PAYROLL_EVENT_UNKNOWN: { status: 400 },
 
   // Who paid an expense (P44): choosing the person, going back to "I paid", the baixa, the payer of a recurrence (P49 03)
   PAYER_FROM_BANK: { status: 409 },

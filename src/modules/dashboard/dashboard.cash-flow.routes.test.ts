@@ -153,6 +153,21 @@ describe('GET /dashboard/cash-flow', () => {
     expect(plain.data.days.flatMap((d: { events: unknown[] }) => d.events).some((e: object) => 'launch' in e)).toBe(false);
   });
 
+  it('P48 08: keeps the launch data of an event of the employment (kind payroll, with the employment and the event key)', async () => {
+    const launch = { kind: 'payroll', employmentId: 'emp-1', eventKey: 'vacation:vac-1', dueDate: '2026-11-27', type: 'INCOME', categoryName: 'SALARY', accountId: ACC, description: 'Férias', amount: 2900 };
+    m.load.mockResolvedValue({
+      currency: 'BRL',
+      ...buildCashFlow({
+        startingBalanceCents: 100000,
+        today: '2026-11-10',
+        days: 30,
+        events: [{ date: '2026-11-27', description: 'Férias', amountCents: 290000, source: 'payroll', certainty: 'estimated', sourceId: 'emp-1', accountId: ACC, launch } as never],
+      }),
+    } as never);
+    const body = (await get(`?householdId=${HH}`)).json();
+    expect(body.data.days[0].events[0].launch).toEqual(launch);
+  });
+
   it('passes the account and the days through', async () => {
     await get(`?householdId=${HH}&accountId=${ACC}&days=30`);
     expect(m.load).toHaveBeenCalledWith({ householdId: HH, accountId: ACC, days: 30, locale: 'pt-BR' });

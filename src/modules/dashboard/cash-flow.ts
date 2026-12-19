@@ -21,12 +21,33 @@ export interface CashFlowEarlyDiscount extends EarlyDiscountQuote {
  * its nextRunAt, the same as `canPayNow`). Saving sends `occurrenceOf: { recurringId, dueDate }` to POST /transactions.
  * `amount` is the full forecast, unsigned (for a salary fed by an employment, the calculated value of the month).
  */
-export interface CashFlowLaunch {
+export type CashFlowLaunch = CashFlowRecurrenceLaunch | CashFlowPayrollLaunch;
+
+export interface CashFlowRecurrenceLaunch {
   kind: 'recurrence';
   recurringId: string;
   /** 'YYYY-MM-DD' of the occurrence. */
   dueDate: string;
   type: 'INCOME' | 'EXPENSE';
+  categoryName: string;
+  accountId: string;
+  description: string;
+  amount: number;
+}
+
+/**
+ * P48 08: the same, on a 13th installment, a vacation or an FGTS birthday withdrawal of an employment (never on a
+ * benefit). Saving sends `payrollEvent: { employmentId, key: eventKey }`; the entry then covers that event, whatever its
+ * date or amount. `dueDate` is the date of the event (the form fills the reference month with its month), `amount` the
+ * forecast net, `categoryName` the one of the employment's salary recurrence.
+ */
+export interface CashFlowPayrollLaunch {
+  kind: 'payroll';
+  employmentId: string;
+  /** See payrollEventKey (payroll-events.ts). */
+  eventKey: string;
+  dueDate: string;
+  type: 'INCOME';
   categoryName: string;
   accountId: string;
   description: string;
@@ -58,7 +79,7 @@ export interface CashFlowEventInput {
   invoiceMonth?: string | null;
   /** Recurrences with an early-payment discount that can still be had: the amount above is the discounted one. */
   earlyDiscount?: CashFlowEarlyDiscount;
-  /** P48 07: only on the next occurrence of a recurrence. */
+  /** P48 07: only on the next occurrence of a recurrence; P48 08: on the 13th, vacation and FGTS birthday withdrawal. */
   launch?: CashFlowLaunch;
   /** P45 L3: what an income is, for the month-by-month forecast. The projection below ignores it. */
   payrollKind?: 'salary' | 'benefit' | 'thirteenth' | 'vacation' | 'fgts';
