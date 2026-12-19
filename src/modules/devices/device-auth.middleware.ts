@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { HouseholdRole } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
-import { ForbiddenError, UnauthorizedError } from '../../shared/errors/index.js';
+import { CodedError, UnauthorizedError } from '../../shared/errors/index.js';
 import { hashDeviceToken, isDeviceTokenShape } from './device-token.js';
 
 /** Who a request authenticated with a device token acts as. Household and user come from the token, never the body. */
@@ -52,7 +52,7 @@ export function deviceAuthMiddleware() {
       where: { householdId_userId: { householdId: device.householdId, userId: device.userId } },
     });
     if (!membership || membership.role === 'VIEWER') {
-      throw new ForbiddenError('The device owner can no longer add data to this household');
+      throw new CodedError('DEVICE_OWNER_LEFT', 'The device owner can no longer add data to this household');
     }
 
     const now = Date.now();

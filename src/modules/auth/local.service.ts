@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { prisma } from '../../shared/db/prisma.js';
 import { env } from '../../shared/config/env.js';
 import {
-  ConflictError,
+  CodedError,
   TooManyRequestsError,
   InvalidTokenError,
   UnauthorizedError,
@@ -123,7 +123,7 @@ export async function register(email: string, password: string) {
     select: { id: true },
   });
   if (existing) {
-    throw new ConflictError('Email already registered');
+    throw new CodedError('AUTH_EMAIL_TAKEN', 'Email already registered');
   }
 
   const passwordHash = await bcrypt.hash(parsed.data.password, BCRYPT_COST);
@@ -137,7 +137,7 @@ export async function register(email: string, password: string) {
   } catch (error) {
     // Two requests for the same email can both pass the lookup above; the unique index decides.
     if (isUniqueConstraintError(error)) {
-      throw new ConflictError('Email already registered');
+      throw new CodedError('AUTH_EMAIL_TAKEN', 'Email already registered');
     }
     throw error;
   }

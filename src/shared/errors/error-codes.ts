@@ -441,6 +441,28 @@ export const ERROR_CODES = {
   MAXFIN_CATEGORY_INVALID: { status: 400, params: ['type'] },
   MAXFIN_CATEGORY_NAME_EMPTY: { status: 400, params: ['key'] },
   MAXFIN_REALIGN_TOO_MANY: { status: 400, params: ['max'] },
+  // P49 ticket 19: the household and its members (a second shared household, invite, change a role, remove, transfer,
+  // leave, the personal accounts a member shares), the invites (accept, reject, cancel), the local sign-up and the device
+  // whose owner left the household. HOUSEHOLD_MEMBER_LIMIT keeps its Portuguese sentence (the contract) and sends the
+  // numbers in params. INVITE_NOT_YOURS and INVITE_NOT_PENDING are the same reason in accept, reject and cancel.
+  HOUSEHOLD_SHARED_LIMIT: { status: 400 },
+  HOUSEHOLD_ALREADY_MEMBER: { status: 409 },
+  HOUSEHOLD_INVITE_PENDING: { status: 409 },
+  HOUSEHOLD_MEMBER_LIMIT: { status: 400, params: ['max', 'current'] },
+  HOUSEHOLD_OWNER_ROLE_FIXED: { status: 400 },
+  HOUSEHOLD_ROLE_OWNER_BY_TRANSFER: { status: 400 },
+  HOUSEHOLD_MEMBER_SETTING_NOT_YOURS: { status: 400 },
+  HOUSEHOLD_PERSONAL_MISSING: { status: 400 },
+  HOUSEHOLD_SHARED_ACCOUNTS_INVALID: { status: 400 },
+  HOUSEHOLD_OWNER_CANNOT_BE_REMOVED: { status: 400 },
+  HOUSEHOLD_ALREADY_OWNER: { status: 400 },
+  HOUSEHOLD_NOT_OWNER: { status: 400 },
+  HOUSEHOLD_OWNER_CANNOT_LEAVE: { status: 400 },
+  INVITE_NOT_YOURS: { status: 400 },
+  INVITE_NOT_PENDING: { status: 400 },
+  INVITE_EXPIRED: { status: 400 },
+  AUTH_EMAIL_TAKEN: { status: 409 },
+  DEVICE_OWNER_LEFT: { status: 403 },
 
   // Open Finance (Pluggy failures)
   OPEN_FINANCE_NOT_CONFIGURED: { status: 503 },

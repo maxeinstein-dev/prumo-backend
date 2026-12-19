@@ -123,6 +123,11 @@
     "params": []
   },
   {
+    "code": "AUTH_EMAIL_TAKEN",
+    "status": 409,
+    "params": []
+  },
+  {
     "code": "BAD_REQUEST",
     "status": 400,
     "params": []
@@ -521,6 +526,11 @@
     "params": []
   },
   {
+    "code": "DEVICE_OWNER_LEFT",
+    "status": 403,
+    "params": []
+  },
+  {
     "code": "EMAIL_NOT_VERIFIED",
     "status": 401,
     "params": []
@@ -593,12 +603,80 @@
     "params": []
   },
   {
+    "code": "HOUSEHOLD_ALREADY_MEMBER",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "HOUSEHOLD_ALREADY_OWNER",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "HOUSEHOLD_INVITE_PENDING",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "HOUSEHOLD_MEMBER_LIMIT",
+    "status": 400,
+    "params": [
+      "max",
+      "current"
+    ]
+  },
+  {
+    "code": "HOUSEHOLD_MEMBER_SETTING_NOT_YOURS",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "HOUSEHOLD_NOT_FOUND",
     "status": 404,
     "params": []
   },
   {
+    "code": "HOUSEHOLD_NOT_OWNER",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "HOUSEHOLD_OWNER_CANNOT_BE_REMOVED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "HOUSEHOLD_OWNER_CANNOT_LEAVE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "HOUSEHOLD_OWNER_ROLE_FIXED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "HOUSEHOLD_PERSONAL_MISSING",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "HOUSEHOLD_REQUIRED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "HOUSEHOLD_ROLE_OWNER_BY_TRANSFER",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "HOUSEHOLD_SHARED_ACCOUNTS_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "HOUSEHOLD_SHARED_LIMIT",
     "status": 400,
     "params": []
   },
@@ -683,8 +761,23 @@
     "params": []
   },
   {
+    "code": "INVITE_EXPIRED",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "INVITE_NOT_FOUND",
     "status": 404,
+    "params": []
+  },
+  {
+    "code": "INVITE_NOT_PENDING",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "INVITE_NOT_YOURS",
+    "status": 400,
     "params": []
   },
   {
