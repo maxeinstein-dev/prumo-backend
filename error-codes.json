@@ -784,7 +784,11 @@
     "status": 409,
     "params": [
       "month",
-      "count"
+      "count",
+      "before",
+      "after",
+      "difference",
+      "paidInvoices"
     ]
   },
   {

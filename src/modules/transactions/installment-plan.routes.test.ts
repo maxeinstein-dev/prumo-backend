@@ -74,6 +74,13 @@ describe('PUT /transactions/:transactionId/installment-plan (P48 04)', () => {
     expect(replanService.replanInstallments).toHaveBeenCalledWith(TX, HH, { installments: 1, preview: false });
   });
 
+  it('P48 06: acknowledgePaidInvoices reaches the service only when sent; not a boolean is a 400', async () => {
+    expect((await put({ installments: 3, acknowledgePaidInvoices: true })).statusCode).toBe(200);
+    expect(replanService.replanInstallments).toHaveBeenCalledWith(TX, HH, { installments: 3, preview: false, acknowledgePaidInvoices: true });
+    expect((await put({ installments: 3, acknowledgePaidInvoices: 'yes' })).statusCode).toBe(400);
+    expect(replanService.replanInstallments).toHaveBeenCalledTimes(1);
+  });
+
   it('400 for a number of installments outside 1..120 or not an integer', async () => {
     for (const installments of [0, 121, 2.5, '3x']) {
       expect((await put({ installments })).statusCode, String(installments)).toBe(400);

@@ -1,6 +1,6 @@
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { ZodError } from 'zod';
-import { AppError, type CodedError, TooManyRequestsError, ValidationError } from './app-error.js';
+import { AppError, type CodedError, type ErrorParamValue, TooManyRequestsError, ValidationError } from './app-error.js';
 import type { ErrorCode } from './error-codes.js';
 import { isDevelopment } from '../config/env.js';
 
@@ -21,7 +21,7 @@ interface ErrorResponse {
     message: string;
     details?: Record<string, string[]>;
     /** P49: the values the app puts in its own text; only when the error has them */
-    params?: Record<string, string | number>;
+    params?: Record<string, ErrorParamValue>;
     stack?: string;
   };
 }
