@@ -6,6 +6,7 @@ import {
   getUserByFirebaseUid,
 } from '../../shared/middleware/authorization.middleware.js';
 import { CodedError } from '../../shared/errors/app-error.js';
+import { assertNoNul } from '../../shared/utils/no-nul.js';
 import {
   MAX_CARD_OFX_LINES,
   buildCardOfxPreview,
@@ -214,6 +215,7 @@ export async function cardOfxImportRoutes(app: FastifyInstance) {
     },
   }, async (request, reply) => {
     const input = cardOfxConfirmBodySchema.parse(request.body);
+    assertNoNul(input);
 
     const account = await resolveCardAccount(input.accountId, (householdId) => requireEditor(request, householdId));
 

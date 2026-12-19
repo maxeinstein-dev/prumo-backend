@@ -25,6 +25,7 @@ import {
   validateConfirmLines,
   type ResolvedCardAccount,
 } from './card-ofx-import.service.js';
+import { cardOfxRef, merchantFromMemo } from './parsers/ofx-card.parser.js';
 import { followLastAmountInTx } from '../recurring-transactions/recurring-follow.js';
 import type { CardOfxConfirmRequest, CardOfxPreviewResponse, CardOfxProposal } from './card-ofx-import.types.js';
 import type { MaxFinCategoryMapInput } from './maxfin-import.types.js';
@@ -1284,6 +1285,30 @@ describe('card OFX confirm: validation before any write', () => {
     request.lines.push({ ...request.lines[0]! });
     await expectRejected(request, 'Duplicate ref');
     await expectRejected(confirmRequest(preview, { monthKey: '2026-13' }), 'monthKey');
+  });
+
+  // PostgreSQL text cannot hold U+0000: it used to reach the insert and come back as a 500.
+  const hasNul = expect.objectContaining({ statusCode: 400, code: 'TEXT_HAS_NUL' });
+
+  it('refuses a NUL character in a line, even with the merchant and the ref recomputed to match', async () => {
+    const request = confirmRequest(preview);
+    const first = request.lines[0]!;
+    const signed = first.type === 'EXPENSE' ? -first.amount : first.amount;
+    const memo = `${first.memo}\u0000x`;
+    request.lines[0] = { ...first, memo, merchant: merchantFromMemo(memo), ref: cardOfxRef(first.fitid, memo, signed, first.date) };
+
+    expect(() => validateConfirmLines(request.lines)).toThrow(hasNul);
+    await expect(confirmCardOfxImport({ request, account: card })).rejects.toEqual(hasNul);
+    expect(fakeServices.createTransaction).not.toHaveBeenCalled();
+  });
+
+  it('refuses a NUL character in the category map before any write', async () => {
+    const request = confirmRequest(preview);
+    request.categoryMap = [{ key: 'Livraria Nova', type: 'EXPENSE', target: { kind: 'create', name: 'Nova\u0000x' } }];
+
+    await expect(confirmCardOfxImport({ request, account: card })).rejects.toEqual(hasNul);
+    expect(fakePrisma.transaction.findMany).not.toHaveBeenCalled();
+    expect(fakeServices.createTransaction).not.toHaveBeenCalled();
   });
 });
 

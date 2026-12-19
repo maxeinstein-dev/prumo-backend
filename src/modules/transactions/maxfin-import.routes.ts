@@ -6,6 +6,7 @@ import {
   getUserByFirebaseUid,
 } from '../../shared/middleware/authorization.middleware.js';
 import { CodedError } from '../../shared/errors/app-error.js';
+import { assertNoNul } from '../../shared/utils/no-nul.js';
 import { CategoryName } from '../../shared/enums/index.js';
 import {
   buildMaxFinPreview,
@@ -324,6 +325,7 @@ export async function maxfinImportRoutes(app: FastifyInstance) {
     },
   }, async (request, reply) => {
     const input = maxfinConfirmBodySchema.parse(request.body);
+    assertNoNul(input);
 
     const resolved = await resolveMaxFinAccounts(input.accounts, (householdId) => requireEditor(request, householdId));
 
