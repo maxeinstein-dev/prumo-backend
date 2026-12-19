@@ -4,8 +4,11 @@ import type { CaptureKind } from '../captures.schema.js';
 export const XP_KINDS = ['XP_INCOME', 'XP_REINVEST_NOTICE', 'XP_REINVEST_DONE', 'XP_STUDY'] as const;
 export type XpKind = (typeof XP_KINDS)[number];
 
-/** Why the user should look twice at a reading. POSSIBLE_OWN_TRANSFER: money that may come from another own account. */
-export type CaptureWarning = 'POSSIBLE_OWN_TRANSFER';
+/**
+ * Why the user should look twice at a reading. POSSIBLE_OWN_TRANSFER: money that may come from another own account.
+ * BANK_VALUE_DIFFERS (P50 04): the bank has another value for the purchase the notification read (the bank's is used).
+ */
+export type CaptureWarning = 'POSSIBLE_OWN_TRANSFER' | 'BANK_VALUE_DIFFERS';
 
 /** What a parser understood from one notification. */
 export interface ParsedCapture {

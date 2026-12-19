@@ -248,6 +248,11 @@
     "params": []
   },
   {
+    "code": "CAPTURE_MERGED",
+    "status": 409,
+    "params": []
+  },
+  {
     "code": "CAPTURE_MOVEMENT_REMOVED",
     "status": 409,
     "params": []

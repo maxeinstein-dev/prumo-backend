@@ -208,6 +208,9 @@ const cases: Case[] = [
   ['dismiss: a confirmed capture', 'CAPTURE_NOT_PENDING', 409, 'A confirmed capture cannot be dismissed',
     () => { put(capture('cap', { status: 'CONFIRMED', transactionId: TX })); return service.dismissCapture(HH, 'cap'); }, { status: 'confirmed' }],
   ['restore: a pending capture', 'CAPTURE_NOT_DISMISSED', 409, 'Only a dismissed capture can be restored (this one is pending)', () => service.restoreCapture(HH, 'cap'), { status: 'pending' }],
+  // P50 04: the hidden mark of a bank line that a notification took
+  ['restore: a bank line merged into a notification', 'CAPTURE_MERGED', 409, 'This bank line was merged into another capture and cannot be restored',
+    () => { put(capture('cap', { status: 'DISMISSED', package: 'open-finance', parsed: { kind: 'CARD_PURCHASE', type: 'EXPENSE', amountCents: 5990, mergedInto: 'outra-captura' } })); return service.restoreCapture(HH, 'cap'); }],
 
   // the transaction of a confirmed capture was deleted
   ['confirm: its transaction was deleted', 'CAPTURE_TRANSACTION_REMOVED', 409, 'The transaction created from this capture was deleted; the capture stays confirmed and cannot be confirmed again',

@@ -17,12 +17,18 @@
  * installments 2 to N never become captures (a series that starts in the middle stays in the installment check, L7).
  * Installment 1 of a purchase Prumo has as one expense of the whole total is left alone (P50 06 will offer the fix).
  *
+ * The same purchase seen by the phone notification (P50 04, capture-bank-merge.ts): a line whose notification still waits
+ * in the box (same card, same value or similar place) does not become a capture; the notification takes the bank data
+ * (`parsed.bank`) and the line is kept as a hidden mark (`of:<id>`, DISMISSED, `mergedInto`). A PENDING line may complete a
+ * notification too (marked `pending`, and taken over by its posted line later), but never becomes a capture.
+ *
  * PENDING lines are left for a later run (Pluggy may change their id or value when it posts them); credits (refunds,
  * "Pagamento recebido") are another ticket (P50 07). A card that cannot be read is reported and does not stop the import
  * of the bank accounts. Plans only: the caller writes the rows.
  */
 import type { AnalyzeLink } from './open-finance.analyze.js';
 import { PluggyError, type PluggyClient } from './pluggy.client.js';
+import { bankMergePairs, mergedReading, type BankFacts, type MergeBankLine, type MergeNotification } from '../captures/capture-bank-merge.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** How far the Prumo purchase may be from the bank's day (the notification, the OFX and the bank may disagree). */
@@ -73,9 +79,19 @@ export interface CardLine {
   totalCents?: number;
 }
 
+/** P50 04: a notification still waiting in the box, as the merge sees it, with its reading. */
+export interface WaitingNotification extends MergeNotification {
+  parsed: Record<string, unknown>;
+}
+
 export interface CardImportPlan {
   refRows: Array<{ householdId: string; transactionId: string; ref: string }>;
   captures: Array<{ dedupKey: string; text: string; postedAt: Date; parsed: Record<string, unknown> }>;
+  /**
+   * P50 04: notifications that take the bank data of a line (their new reading), and the hidden mark of the line. The caller
+   * writes the reading only while the notification is still PENDING, and the mark only when it did.
+   */
+  merges: Array<{ notificationId: string; parsed: Record<string, unknown>; mark: { dedupKey: string; text: string; postedAt: Date; parsed: Record<string, unknown>; status: 'DISMISSED' } }>;
   /** Card links that could not be read, with the reason (a Pluggy failure; never a key). */
   failed: Array<{ linkId: string | undefined; itemId: string; reason: string }>;
 }
@@ -98,13 +114,17 @@ export async function planCardImport(input: {
   takenTransactionIds: ReadonlySet<string>;
   /** A notification of the same move is still waiting in the box (it takes the notification, once). */
   waitingInBox: (type: 'EXPENSE' | 'INCOME', cents: number, day: string) => boolean;
+  /** P50 04: the notifications still waiting in the box that a line may complete (none already completed by a posted line). */
+  notifications?: readonly WaitingNotification[];
+  /** Called for each notification a line completes, before any `waitingInBox` (that notification is spoken for). */
+  onMerge?: (notificationId: string) => void;
   /** The dedupKey of the capture of a bank line. */
   draftKey: (lineId: string) => string;
   /** The instant a capture of that day is posted at. */
   postedAt: (day: string) => Date;
 }): Promise<CardImportPlan> {
   const { householdId, db, today } = input;
-  const plan: CardImportPlan = { refRows: [], captures: [], failed: [] };
+  const plan: CardImportPlan = { refRows: [], captures: [], merges: [], failed: [] };
   const lines: CardLine[] = [];
   const startOf = new Map<string, string>();
 
@@ -174,10 +194,15 @@ export async function planCardImport(input: {
   const nearest = <T extends { id: string; day: string }>(pool: T[], day: string): T | undefined =>
     pool.sort((a, b) => daysApart(a.day, day) - daysApart(b.day, day) || a.day.localeCompare(b.day) || a.id.localeCompare(b.id))[0];
 
-  const ordered = lines.filter((l) => l.posted).sort((a, b) => a.day.localeCompare(b.day) || a.id.localeCompare(b.id));
+  // Lines that may still become a capture, or complete a notification (P50 04), once Prumo's own purchases are paired.
+  const open: Array<{ line: CardLine; series?: { total: number; installments: number; billMonth: string | null } }> = [];
+  const ordered = lines.sort((a, b) => a.day.localeCompare(b.day) || a.id.localeCompare(b.id));
   for (const line of ordered) {
     const inst = line.installment;
-    const pair = inst
+    // A PENDING line gets no reference (its id may change): it may only complete a notification.
+    const pair = !line.posted
+      ? undefined
+      : inst
       ? nearest(
           parts.filter(
             (p) =>
@@ -201,14 +226,56 @@ export async function planCardImport(input: {
     }
     // Installments 2..N never become captures: only installment 1 opens the purchase.
     if (inst && (inst.number !== 1 || inst.total > MAX_CAPTURE_INSTALLMENTS)) continue;
-    if (line.day < startOf.get(line.accountId)!) continue;
     if (inst) {
       const total = line.totalCents && line.totalCents >= line.cents ? line.totalCents : line.cents * inst.total;
       // Prumo has the purchase as one expense of the whole total: another ticket offers the fix (P50 06), no capture here.
       const asOne = cash.some((p) => !used.has(p.id) && p.accountId === line.accountId && p.cents === total && daysApart(p.day, line.day) <= CARD_MATCH_DAYS);
       if (asOne) continue;
-      if (input.waitingInBox('EXPENSE', total, line.day) || input.waitingInBox('EXPENSE', line.cents, line.day)) continue;
-      plan.captures.push(capture(line, { total, installments: inst.total, billMonth: inst.billMonth }));
+      open.push({ line, series: { total, installments: inst.total, billMonth: inst.billMonth } });
+      continue;
+    }
+    open.push({ line });
+  }
+
+  // P50 04: the notification waiting in the box takes the bank data, the line becomes a hidden mark.
+  const notifications = input.notifications ?? [];
+  const byNotification = new Map(notifications.map((n) => [n.id, n]));
+  const asMergeLine = ({ line, series }: (typeof open)[number]): MergeBankLine => ({
+    id: line.id,
+    accountId: line.accountId,
+    type: 'EXPENSE',
+    cents: line.cents,
+    ...(series ? { totalCents: series.total } : {}),
+    day: line.day,
+    place: line.description || null,
+  });
+  const merged = new Map(bankMergePairs(notifications, open.map(asMergeLine)).map((p) => [p.lineId, p.notificationId]));
+  for (const { line, series } of open) {
+    const notificationId = merged.get(line.id);
+    if (notificationId) {
+      const notification = byNotification.get(notificationId)!;
+      const bank: BankFacts = {
+        pluggyTransactionId: line.id,
+        amountCents: series ? series.total : line.cents,
+        date: line.day,
+        ...(series ? { installments: series.installments, installmentAmountCents: line.cents, ...(series.billMonth ? { billMonth: series.billMonth } : {}) } : {}),
+        ...(line.posted ? {} : { pending: true as const }),
+      };
+      const mark = capture(line, series);
+      plan.merges.push({
+        notificationId,
+        parsed: mergedReading(notification.parsed, bank),
+        mark: { ...mark, parsed: { ...mark.parsed, mergedInto: notificationId }, status: 'DISMISSED' },
+      });
+      input.onMerge?.(notificationId);
+    }
+  }
+  for (const { line, series } of open) {
+    if (merged.has(line.id) || !line.posted) continue;
+    if (line.day < startOf.get(line.accountId)!) continue;
+    if (series) {
+      if (input.waitingInBox('EXPENSE', series.total, line.day) || input.waitingInBox('EXPENSE', line.cents, line.day)) continue;
+      plan.captures.push(capture(line, series));
       continue;
     }
     if (input.waitingInBox('EXPENSE', line.cents, line.day)) continue;
