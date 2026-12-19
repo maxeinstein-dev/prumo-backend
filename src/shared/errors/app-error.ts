@@ -33,11 +33,14 @@ export class AppError extends Error {
  * `message` stays the English sentence (log text, and what an old app still shows); `params` carries the values the app
  * puts in its own text (`{name}`, `{max}`; money as a number in reais).
  */
+/** A value of `params`: a text or a number, or (P48 06) a list of flat records, e.g. the paid invoices a change would touch. */
+export type ErrorParamValue = string | number | ReadonlyArray<Readonly<Record<string, string | number>>>;
+
 export class CodedError extends AppError {
   // `declare`: no own property when there are no params, so the response stays as it was
-  declare public readonly params?: Record<string, string | number>;
+  declare public readonly params?: Record<string, ErrorParamValue>;
 
-  constructor(code: ErrorCode, message: string, params?: Record<string, string | number>) {
+  constructor(code: ErrorCode, message: string, params?: Record<string, ErrorParamValue>) {
     super(message, ERROR_CODES[code].status, code);
     if (params !== undefined) this.params = params;
   }

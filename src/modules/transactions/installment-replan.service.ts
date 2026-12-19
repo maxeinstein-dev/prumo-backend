@@ -11,7 +11,9 @@
  *   an exact split (or one with no recorded way) is refused.
  * - The total does not change, so the card balance and limit must end where they were: checked at the end, inside the
  *   ONE database transaction (a failure leaves nothing half done).
- * - Refused until ticket 06: any paid invoice whose amount would change (the purchase's own invoice included).
+ * - P48 06: a paid invoice whose amount would change (the purchase's own invoice included) is refused (409 with the list
+ *   `paidInvoices`) unless the body says `acknowledgePaidInvoices: true`. Then it is written and the payment is never
+ *   touched: the invoice keeps a credit (it covers the next invoices) or a difference to pay, by the one invoice calculation.
  * - P48 05, a purchase already in installments, from any of its installments: installment 1 is the kept row (it takes
  *   the total, or the new installment 1, and the new plan fields, or none in cash); installments 2..N leave through the
  *   one delete (`deleteTransaction` inside this database transaction) and the new ones are born as above. The refunds
@@ -169,7 +171,7 @@ function invoiceDeltas(current: Array<{ cents: number; invoiceMonth: string }>, 
   return deltas;
 }
 
-export async function replanInstallments(transactionId: string, householdId: string, input: { installments: number; preview?: boolean }): Promise<InstallmentPlanResult> {
+export async function replanInstallments(transactionId: string, householdId: string, input: { installments: number; preview?: boolean; acknowledgePaidInvoices?: boolean }): Promise<InstallmentPlanResult> {
   const preview = input.preview === true;
   const rows = await purchaseRows(prisma, transactionId, householdId);
   const kept = rows[0]!;
@@ -213,10 +215,15 @@ export async function replanInstallments(transactionId: string, householdId: str
   // The same number of installments: nothing to change, nothing written
   if (input.installments === currentCount) return { ...result, installmentId: kept.installmentId, transactionIds: rows.map((r) => r.id) };
 
-  if (paidInvoices.length > 0) {
-    throw new CodedError('INSTALLMENT_PLAN_PAID_INVOICE', 'An invoice that was already paid would change: this is not accepted yet', {
-      month: paidInvoices[0]!.month,
+  if (paidInvoices.length > 0 && input.acknowledgePaidInvoices !== true) {
+    const first = paidInvoices[0]!;
+    throw new CodedError('INSTALLMENT_PLAN_PAID_INVOICE', 'An invoice that was already paid would change: confirm it (acknowledgePaidInvoices) to save', {
+      month: first.month,
       count: paidInvoices.length,
+      before: first.before,
+      after: first.after,
+      difference: first.difference,
+      paidInvoices,
     });
   }
 

@@ -8,7 +8,7 @@ import pg from 'pg';
  *
  * The original row BECOMES installment 1 (same id, same date, everything linked to it stays), installments 2..N are
  * born by the one rule of P31, the total does not change, so the card balance and limit end where they were. `preview`
- * writes nothing. A paid invoice that would change is refused until ticket 06.
+ * writes nothing. A paid invoice that would change is refused unless the user confirmed it (ticket 06).
  *
  * Card closes on the 3rd and is due on the 10th: the invoice "2027-01" is 3 Dec..2 Jan, "2027-02" is 3 Jan..2 Feb,
  * "2027-03" is 3 Feb..2 Mar. Opt-in like the other *.db.test.ts: TEST_DATABASE_ADMIN_URL must point at a throwaway server.
@@ -263,9 +263,57 @@ describe.skipIf(!adminUrl)('a purchase in cash on the card becomes installments,
 
     const count = await prisma.transaction.count({ where: { householdId } });
     const state = await cardState(card);
-    await expect(put(purchase.id, { installments: 3 })).rejects.toMatchObject({ code: 'INSTALLMENT_PLAN_PAID_INVOICE', statusCode: 409, params: { month: '2026-11', count: 1 } });
+    // P48 06: the refusal carries the list, so the screen can say what changes
+    await expect(put(purchase.id, { installments: 3 })).rejects.toMatchObject({
+      code: 'INSTALLMENT_PLAN_PAID_INVOICE',
+      statusCode: 409,
+      params: { month: '2026-11', count: 1, before: 300, after: 100, difference: -200, paidInvoices: [{ month: '2026-11', before: 300, after: 100, difference: -200 }] },
+    });
+    await expect(put(purchase.id, { installments: 3, acknowledgePaidInvoices: false })).rejects.toMatchObject({ code: 'INSTALLMENT_PLAN_PAID_INVOICE' });
     expect(await prisma.transaction.count({ where: { householdId } })).toBe(count);
     expect(cents((await prisma.transaction.findUniqueOrThrow({ where: { id: purchase.id } })).amount)).toBe(30000);
+    expect(await cardState(card)).toEqual(state);
+
+    // P48 06: confirmed, it is written; the payment is untouched and November keeps 200,00 of credit (it covers the next invoices)
+    const paymentsBefore = await prisma.transaction.findMany({ where: { householdId, accountId: bank.id }, select: { id: true, amount: true, date: true } });
+    const result = await put(purchase.id, { installments: 3, acknowledgePaidInvoices: true });
+    expect(result.transactionIds).toHaveLength(3);
+    expect(result.paidInvoices).toEqual([{ month: '2026-11', before: 300, after: 100, difference: -200 }]);
+    expect(await prisma.transaction.findMany({ where: { householdId, accountId: bank.id }, select: { id: true, amount: true, date: true } })).toEqual(paymentsBefore);
+    const november = (await invoice.calculateCreditCardInvoice(card, '2026-11', householdId, { limit: 1 })).data;
+    expect([cents(november.statementTotal), cents(november.currentPayments), cents(november.remainingToPay), november.isPaid]).toEqual([10000, 30000, 0, true]);
+    // the 200,00 left of the payment covers the installments of December and January: nothing to pay there
+    for (const month of ['2026-12', '2027-01']) {
+      const next = (await invoice.calculateCreditCardInvoice(card, month, householdId, { limit: 1 })).data;
+      expect([month, cents(next.statementTotal), cents(next.remainingToPay), next.coveredByMonths]).toEqual([month, 10000, 0, ['2026-11']]);
+    }
+    expect(await cardState(card)).toEqual(state);
+  });
+
+  it('06: in 3x with the first invoice paid, "in cash" and 3x -> 2x are refused without the confirmation and leave a difference to pay with it', async () => {
+    const card = await newCard('Cartao Paga Serie');
+    const bank = await prisma.account.create({ data: { householdId, name: 'Conta Pagadora Serie', type: 'CHECKING', balance: 5000, totalBalance: 5000, availableBalance: 5000 } });
+    const invoice = await import('./credit-card-invoice.service.js');
+    // 300,00 in 3x on 10/10/2026: 100,00 in the invoices of November (paid), December and January
+    const cash = await svc.createInstallmentPurchase({ householdId, accountId: card, categoryName: 'CLOTHING', amount: 300, installments: 3, date: day(2026, 10, 10), description: 'Serie Paga' } as never);
+    const swap = await svc.createInstallmentPurchase({ householdId, accountId: card, categoryName: 'CLOTHING', amount: 300, installments: 3, date: day(2026, 10, 10), description: 'Serie Troca' } as never);
+    await invoice.payCreditCardInvoice({ accountId: card, householdId, sourceAccountId: bank.id, month: '2026-11', amount: 200, paymentDate: day(2026, 11, 8) } as never);
+    const state = await cardState(card);
+
+    const toCash = { month: '2026-11', before: 200, after: 400, difference: 200 };
+    expect((await put(cash.transactionIds[1] as string, { installments: 1, preview: true })).paidInvoices).toEqual([toCash]);
+    await expect(put(cash.transactionIds[1] as string, { installments: 1 })).rejects.toMatchObject({ code: 'INSTALLMENT_PLAN_PAID_INVOICE', params: { paidInvoices: [toCash] } });
+    await expect(put(swap.transactionIds[0] as string, { installments: 2 })).rejects.toMatchObject({
+      code: 'INSTALLMENT_PLAN_PAID_INVOICE',
+      params: { paidInvoices: [{ month: '2026-11', before: 200, after: 250, difference: 50 }] },
+    });
+    expect(await prisma.transaction.count({ where: { installmentId: { in: [cash.installmentId, swap.installmentId] } } })).toBe(6);
+
+    await put(cash.transactionIds[1] as string, { installments: 1, acknowledgePaidInvoices: true });
+    await put(swap.transactionIds[0] as string, { installments: 2, acknowledgePaidInvoices: true });
+    const november = (await invoice.calculateCreditCardInvoice(card, '2026-11', householdId, { limit: 1 })).data;
+    // 300,00 + 150,00 in November now; the 200,00 paid stays; 250,00 left to pay
+    expect([cents(november.statementTotal), cents(november.currentPayments), cents(november.remainingToPay)]).toEqual([45000, 20000, 25000]);
     expect(await cardState(card)).toEqual(state);
   });
 
