@@ -12,7 +12,10 @@
  *   from the start of the import on; none when the share is unknown or rounds to zero.
  * - An item whose authorization expired is not read; its links keep the reason in `last_error`.
  *
- * - A line whose notification is still waiting in the box is not drafted (the next run sees it again).
+ * - A Pix of a bank account whose notification (or Mercado Pago e-mail) is still waiting in the box completes that
+ *   notification instead of becoming a draft (P50 05, the same rule as the card): the notification takes the bank data,
+ *   the line becomes a hidden mark. Moves between own accounts, the savings and their yield stay as they were. A line
+ *   whose notification has no known account is not drafted (the next run sees it again).
  * - The linked cards: their purchases paid at once become drafts too, from the start of the card import on, and the ones
  *   Prumo already has get the reference (P50 02, open-finance.card-import.ts). A card purchase whose notification still
  *   waits in the box completes that notification instead (P50 04, one capture per purchase).
@@ -29,7 +32,7 @@ import type { BankLine } from './open-finance.classify.js';
 import { planCardImport, type WaitingNotification } from './open-finance.card-import.js';
 import { buildSuggestion, type SuggestionCardRule, type SuggestionRule } from '../captures/capture-suggestion.js';
 import { effectiveAccountRules } from '../captures/capture-bank-accounts.js';
-import { bankOf } from '../captures/capture-bank-merge.js';
+import { bankMergePairs, bankOf, mergedReading, outsideAccountMerge, type MergeBankLine } from '../captures/capture-bank-merge.js';
 import { readingOf } from '../captures/capture-pairing.js';
 import { estimatedSavingsBalance, splitYieldsByDay, type SavingsConfig } from './open-finance.savings.js';
 import type { PluggyClient } from './pluggy.client.js';
@@ -70,6 +73,8 @@ export interface ImportResult {
   cardFailed: Array<{ itemId: string; reason: string }>;
   /** P50 04: card purchases whose notification, still waiting in the box, took the bank data (no second capture). */
   cardMerged: number;
+  /** P50 05: Pix of a bank account whose notification, still waiting in the box, took the bank data. */
+  accountMerged: number;
 }
 
 /** dedupKey of the draft of a bank line (VarChar(40)): 'of:' + the Pluggy id, or a hash of it when too long. */
@@ -199,13 +204,44 @@ export async function importOpenFinance(input: {
     return !!hit;
   };
 
+  // P50 05: a Pix whose notification waits in the box completes it (one capture per move), before any wait below.
+  const accountLines = result.missing.filter((line) => draftable(line) && line.kind === 'candidate' && !line.savingsName);
+  const notifications =
+    accountLines.length > 0 || analysis.cardLinks.length > 0 ? await waitingNotifications(householdId, db, waiting.filter((c) => !usedWaiting.has(c.dedupKey))) : [];
+  const outside = outsideAccountMerge(
+    waiting.filter((c) => c.id).map((c) => ({ id: c.id!, package: c.package ?? '', status: c.status ?? '', postedAt: c.postedAt!, parsed: c.parsed })),
+  );
+  const asAccountLine = (line: BankLine): MergeBankLine => ({
+    id: line.id,
+    accountId: line.prumoAccountId,
+    type: line.cents < 0 ? 'EXPENSE' : 'INCOME',
+    cents: Math.abs(line.cents),
+    day: line.date,
+    place: line.description || null,
+  });
+  const byNotification = new Map(notifications.map((n) => [n.id, n]));
+  const lineById = new Map(accountLines.map((line) => [line.id, line]));
+  const merges: Array<{ notificationId: string; parsed: Record<string, unknown>; mark: Record<string, unknown>; account: boolean }> = [];
+  for (const pair of bankMergePairs(notifications.filter((n) => !outside.has(n.id)), accountLines.map(asAccountLine))) {
+    const line = lineById.get(pair.lineId)!;
+    const notification = byNotification.get(pair.notificationId)!;
+    merges.push({
+      notificationId: notification.id,
+      parsed: mergedReading(notification.parsed, { pluggyTransactionId: line.id, amountCents: Math.abs(line.cents), date: line.date }),
+      mark: { dedupKey: draftKey(line.id), text: line.description, postedAt: postedAt(line.date), parsed: reading(line, { mergedInto: notification.id }), status: 'DISMISSED' },
+      account: true,
+    });
+    usedWaiting.add(notification.dedupKey);
+  }
+  const mergedLines = new Set(merges.map((m) => (m.mark.parsed as { pluggyTransactionId: string }).pluggyTransactionId));
+
   // Drafts.
   const captures: Array<Record<string, unknown>> = [];
   let drafts = 0;
   let transferDrafts = 0;
   let yieldDrafts = 0;
   for (const line of result.missing) {
-    if (!draftable(line) || waitingInBox(line)) continue;
+    if (!draftable(line) || mergedLines.has(line.id) || waitingInBox(line)) continue;
     captures.push({ dedupKey: draftKey(line.id), text: line.description, postedAt: postedAt(line.date), parsed: reading(line) });
     drafts++;
   }
@@ -254,8 +290,8 @@ export async function importOpenFinance(input: {
 
   // The linked cards (P50 02): after the bank accounts, so a failure here never costs them their drafts. The notifications
   // waiting in the box may take the bank data of a card line (P50 04).
-  const notifications = analysis.cardLinks.length > 0 ? await waitingCardNotifications(householdId, db, waiting.filter((c) => !usedWaiting.has(c.dedupKey))) : [];
-  const keyOf = new Map(notifications.map((n) => [n.id, n.dedupKey]));
+  const cardNotifications = notifications.filter((n) => n.type === 'EXPENSE' && !usedWaiting.has(n.dedupKey));
+  const keyOf = new Map(cardNotifications.map((n) => [n.id, n.dedupKey]));
   const card = await planCardImport({
     householdId,
     db,
@@ -266,15 +302,17 @@ export async function importOpenFinance(input: {
     handled: (lineId) => referencedLines.has(lineId) || knownDrafts.has(draftKey(lineId)),
     takenTransactionIds: new Set([...knownRefs.map((r) => r.transactionId), ...refRows.map((r) => r.transactionId)]),
     waitingInBox: waitingFor,
-    notifications,
+    notifications: cardNotifications,
     onMerge: (id) => usedWaiting.add(keyOf.get(id)!),
     draftKey,
     postedAt,
   });
   refRows.push(...card.refRows);
   captures.push(...card.captures);
+  merges.push(...card.merges.map((m) => ({ ...m, account: false })));
   let cardMerged = 0;
-  for (const merge of card.merges) {
+  let accountMerged = 0;
+  for (const merge of merges) {
     // Confirmed or dismissed meanwhile: no mark, the line is seen again by the next run (then referenced, or drafted).
     const { count } = await db.capturedNotification.updateMany({
       where: { id: merge.notificationId, householdId, status: 'PENDING' },
@@ -282,7 +320,8 @@ export async function importOpenFinance(input: {
     });
     if (count !== 1) continue;
     captures.push(merge.mark);
-    cardMerged++;
+    if (merge.account) accountMerged++;
+    else cardMerged++;
   }
 
   if (refRows.length > 0) await db.transactionExternalRef.createMany({ data: refRows, skipDuplicates: true });
@@ -359,19 +398,21 @@ export async function importOpenFinance(input: {
     cardRefs: card.refRows.length,
     cardFailed: card.failed.map(({ itemId, reason }) => ({ itemId, reason })),
     cardMerged,
+    accountMerged,
   };
 }
 
 /**
- * P50 04: the notifications still waiting in the box that a card line may complete (an expense with a value, not yet
- * completed by a posted line), with the card their suggestion takes (the same rules the box uses) and their place.
+ * P50 04 and 05: the notifications still waiting in the box that a bank line may complete (a reading with a value, not
+ * yet completed by a posted line), with the account their suggestion takes (the same rules the box uses) and their place.
  */
-async function waitingCardNotifications(
+async function waitingNotifications(
   householdId: string,
   db: ImportDb,
   waiting: ReadonlyArray<{ id?: string; dedupKey: string; package?: string; postedAt?: Date; parsed?: unknown }>,
 ): Promise<Array<WaitingNotification & { dedupKey: string }>> {
-  const candidates = waiting.filter((c) => c.id && readingOf(c.parsed) && (c.parsed as { type?: unknown }).type === 'EXPENSE');
+  const typeOf = (parsed: unknown) => (parsed as { type?: unknown }).type;
+  const candidates = waiting.filter((c) => c.id && readingOf(c.parsed) && (typeOf(c.parsed) === 'EXPENSE' || typeOf(c.parsed) === 'INCOME'));
   if (candidates.length === 0) return [];
   const [own, cardRules, accounts] = await Promise.all([
     db.captureAccountRule.findMany({ where: { householdId }, select: { package: true, kind: true, accountId: true } }),
@@ -386,7 +427,7 @@ async function waitingCardNotifications(
       id: c.id!,
       dedupKey: c.dedupKey,
       accountId: buildSuggestion({ package: c.package ?? '', postedAt: c.postedAt!, parsed }, rules, cardRules).accountId,
-      type: 'EXPENSE' as const,
+      type: typeOf(parsed) === 'INCOME' ? ('INCOME' as const) : ('EXPENSE' as const),
       cents: readingOf(parsed)!.cents,
       // The device's day in Brasília (UTC-3), as the wait above.
       day: ymd(new Date(c.postedAt!.getTime() - 3 * 60 * 60 * 1000)),

@@ -16,6 +16,9 @@
  *
  * Pure: the import (Pluggy arrives later) and the intake of notifications (the notification arrives later) read and write.
  */
+import type { PairCandidate } from './capture-pairing.js';
+import { ownTransferPairs } from './capture-transfer.js';
+import { XP_PACKAGE } from './capture-xp.js';
 import { OPEN_FINANCE_PACKAGE } from './open-finance-package.js';
 
 export interface BankFacts {
@@ -154,4 +157,30 @@ export function bankLineToReference(capture: { package: string; parsed: unknown 
   }
   const bank = bankOf(capture.parsed);
   return bank && !bank.pending ? bank.pluggyTransactionId : null;
+}
+
+const ACCOUNT_KINDS: ReadonlySet<string> = new Set(['PIX_OUT', 'PIX_IN']);
+
+/**
+ * P50 05 (decision 7): a bank-account draft the notification of the same Pix may absorb: a Pix sent or received of a
+ * linked account. Never one side of a move between own accounts (`pairKey`), the savings' yield (`yieldDate`), a move of
+ * a savings (`savingsName`) or a draft already merged.
+ */
+export function isAccountDraft(capture: { package: string; parsed: unknown }): boolean {
+  if (capture.package !== OPEN_FINANCE_PACKAGE || !capture.parsed || typeof capture.parsed !== 'object') return false;
+  const p = capture.parsed as Record<string, unknown>;
+  return typeof p.kind === 'string' && ACCOUNT_KINDS.has(p.kind) && !p.pairKey && !p.yieldDate && !p.savingsName && !mergedIntoOf(p);
+}
+
+/**
+ * P50 05: the pending notifications that never take the data of a bank-account line: both sides of a move between own
+ * accounts (they are offered together as one transfer, capture-transfer.ts) and the XP captures.
+ */
+export function outsideAccountMerge(candidates: readonly PairCandidate[]): Set<string> {
+  const out = new Set(candidates.filter((c) => c.package === XP_PACKAGE).map((c) => c.id));
+  for (const pair of ownTransferPairs(candidates)) {
+    out.add(pair.outId);
+    out.add(pair.inId);
+  }
+  return out;
 }

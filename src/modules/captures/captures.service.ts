@@ -26,7 +26,7 @@ import { captureFacts, sameEntryWhere } from './capture-existing-match.js';
 import { capturesThatMayPayBills } from './capture-payment.query.js';
 import { autoConfirmYields } from './capture-yield.js';
 import { OPEN_FINANCE_PACKAGE } from './open-finance-package.js';
-import { bankLineToReference, bankMergePairs, bankOf, mergedIntoOf, mergedReading, type BankFacts, type MergeBankLine, type MergeNotification } from './capture-bank-merge.js';
+import { bankLineToReference, bankMergePairs, bankOf, isAccountDraft, mergedIntoOf, mergedReading, outsideAccountMerge, type BankFacts, type MergeBankLine, type MergeNotification } from './capture-bank-merge.js';
 
 /**
  * A notice is dismissed (decided 13/11/2026; "restore" brings it back); anything else waits for the user. XP (P21 L6): a
@@ -100,6 +100,14 @@ async function dismissDuplicates(householdId: string, fresh: readonly FreshCaptu
       data: { status: 'DISMISSED', parsed: { ...reading, duplicateOf: kept.id } },
     });
     if (count === 0) continue;
+    // P50 05: the bank data the dismissed one took (the e-mail that absorbed the bank draft) goes to the one that stays.
+    const bank = bankOf(dropped.parsed);
+    if (bank && kept.status === 'PENDING' && !bankOf(kept.parsed)) {
+      await prisma.capturedNotification.updateMany({
+        where: { id: kept.id, householdId, status: 'PENDING' },
+        data: { parsed: mergedReading((kept.parsed ?? {}) as Record<string, unknown>, bank) as Prisma.InputJsonObject },
+      });
+    }
     if (freshKeys.has(dropped.dedupKey)) silenced.add(dropped.dedupKey);
     // The kept one arrived in this request only if it is fresh; otherwise it already raised the notice of this Pix.
     if (freshKeys.has(kept.dedupKey) && !freshKeys.has(dropped.dedupKey)) silenced.add(kept.dedupKey);
@@ -113,7 +121,9 @@ const SAO_PAULO_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_
 
 /**
  * P50 04, the notification arrives after the bank: a card purchase drafted from the bank (package 'open-finance', kind
- * CARD_PURCHASE) still PENDING is absorbed by the notification of the same purchase (capture-bank-merge.ts). The
+ * CARD_PURCHASE) still PENDING is absorbed by the notification of the same purchase (capture-bank-merge.ts). P50 05: the
+ * same for a Pix drafted from a bank account, never a side of a move between own accounts, a yield or a savings move,
+ * and never by a notification that is a side of an own transfer in the box. The
  * notification takes the bank data (`parsed.bank`); the draft becomes the hidden mark (DISMISSED, `mergedInto`), so the
  * next import knows its line was handled. Both writes in one database transaction, each only while its capture is
  * still PENDING. The pairs are computed with every pending notification of the window (a second candidate for another
@@ -133,11 +143,13 @@ async function absorbBankDrafts(householdId: string, freshKeys: readonly string[
       status: 'PENDING',
       postedAt: { gte: new Date(Math.min(...times) - BANK_MERGE_WINDOW_MS), lte: new Date(Math.max(...times) + BANK_MERGE_WINDOW_MS) },
     },
-    select: { id: true, package: true, postedAt: true, parsed: true },
+    select: { id: true, package: true, status: true, postedAt: true, parsed: true },
   });
-  const drafts = window.filter((c) => c.package === OPEN_FINANCE_PACKAGE && parsedKind(c.parsed) === 'CARD_PURCHASE' && !mergedIntoOf(c.parsed));
+  const cardDraft = (c: (typeof window)[number]) => c.package === OPEN_FINANCE_PACKAGE && parsedKind(c.parsed) === 'CARD_PURCHASE' && !mergedIntoOf(c.parsed);
+  const drafts = window.filter((c) => cardDraft(c) || isAccountDraft(c));
   if (drafts.length === 0) return;
   const notifications = window.filter((c) => c.package !== OPEN_FINANCE_PACKAGE && !bankOf(c.parsed) && readingOf(c.parsed));
+  const outside = outsideAccountMerge(window);
   const [{ rules }, cardRules] = await Promise.all([
     loadSuggestionContext(householdId),
     prisma.captureCardRule.findMany({ where: { householdId }, select: { package: true, cardLast4: true, accountId: true } }),
@@ -157,7 +169,9 @@ async function absorbBankDrafts(householdId: string, freshKeys: readonly string[
   }));
   const banks = new Map<string, BankFacts>();
   const lines: MergeBankLine[] = [];
+  const accountLines = new Set<string>();
   for (const d of drafts) {
+    if (!cardDraft(d)) accountLines.add(d.id);
     const p = d.parsed as Record<string, unknown>;
     const cents = readingOf(p)?.cents;
     if (!cents || typeof p.accountId !== 'string' || typeof p.pluggyTransactionId !== 'string') continue;
@@ -175,7 +189,12 @@ async function absorbBankDrafts(householdId: string, freshKeys: readonly string[
   }
   const freshIds = new Set(fresh.map((c) => c.id));
   const byId = new Map(window.map((c) => [c.id, c]));
-  for (const pair of bankMergePairs(sides, lines)) {
+  // A notification takes one account only (its suggestion's), so the card and the account pairs never share one.
+  const pairs = [
+    ...bankMergePairs(sides, lines.filter((l) => !accountLines.has(l.id))),
+    ...bankMergePairs(sides.filter((n) => !outside.has(n.id)), lines.filter((l) => accountLines.has(l.id))),
+  ];
+  for (const pair of pairs) {
     if (!freshIds.has(pair.notificationId)) continue;
     const draft = byId.get(pair.lineId)!;
     const notification = byId.get(pair.notificationId)!;

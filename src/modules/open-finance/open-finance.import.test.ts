@@ -56,7 +56,7 @@ function fakeClient(tx: Record<string, PluggyTransaction[]>, blocked: string[] =
 
 type Row = Record<string, any>;
 
-function fakeDb(options: { importFrom?: string | null; prumo?: Row[]; refs?: Row[]; captures?: Row[]; savings?: Row[] } = {}) {
+function fakeDb(options: { importFrom?: string | null; prumo?: Row[]; refs?: Row[]; captures?: Row[]; savings?: Row[]; rules?: Row[] } = {}) {
   const importFrom = options.importFrom === undefined ? null : options.importFrom;
   const state = {
     links: [
@@ -91,7 +91,14 @@ function fakeDb(options: { importFrom?: string | null; prumo?: Row[]; refs?: Row
         for (const c of data) if (!state.captures.some((x) => x.dedupKey === c.dedupKey)) state.captures.push(c);
         return { count: data.length };
       }),
+      updateMany: vi.fn(async ({ where, data }: Row) => {
+        const hit = state.captures.filter((c) => c.id === where.id && (!where.status || c.status === where.status));
+        for (const c of hit) Object.assign(c, data);
+        return { count: hit.length };
+      }),
     },
+    captureAccountRule: { findMany: vi.fn(async () => options.rules ?? []) },
+    captureCardRule: { findMany: vi.fn(async () => []) },
     householdMember: { findFirst: vi.fn(async () => ({ userId: OWNER })) },
   };
   return { db: db as unknown as ImportDb, raw: db, state };
@@ -222,6 +229,111 @@ describe('importOpenFinance', () => {
 
     expect(result.drafts).toBe(1);
     expect(state.captures.filter((c) => c.package === 'open-finance').map((c) => c.text)).toEqual(['Pix enviado Loja']);
+  });
+
+  // P50 05: on the bank account, the notification (or the Mercado Pago e-mail) and the bank line of the same Pix are one
+  // capture: the notification takes the bank data, the line becomes the hidden mark.
+  const NU = 'com.nu.production';
+  const MP = 'com.mercadopago.wallet';
+  const GM = 'com.google.android.gm';
+  const nuRules = [
+    { package: NU, kind: 'PIX_OUT', accountId: ACC_W },
+    { package: NU, kind: 'PIX_IN', accountId: ACC_W },
+  ];
+  const pixNotification = (id: string, kind: 'PIX_OUT' | 'PIX_IN', cents: number, extra: Row = {}) => ({
+    id,
+    householdId: HH,
+    package: NU,
+    dedupKey: `notif-${id}`,
+    status: 'PENDING',
+    postedAt: new Date('2026-12-01T13:05:00.000Z'),
+    parsed: { kind, type: kind === 'PIX_OUT' ? 'EXPENSE' : 'INCOME', amountCents: cents, amount: cents / 100, method: 'PIX', description: 'Fulano Inventado' },
+    ...extra,
+  });
+
+  it('P50 05: a Pix sent whose notification waits in the box: no new capture, the notification takes the bank data', async () => {
+    const line = t(PW, '2026-12-01', -45, 'Pix enviado Fulano Inventado');
+    const notification = pixNotification('n-1', 'PIX_OUT', 4500);
+    const { db, state } = fakeDb({ importFrom: '2026-11-27', captures: [notification], rules: nuRules });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PW]: [line] }), now: NOW });
+
+    expect(result).toMatchObject({ drafts: 0, accountMerged: 1 });
+    expect(state.captures.filter((c) => c.package === 'open-finance' && c.status === 'PENDING')).toEqual([]);
+    expect(notification.parsed).toMatchObject({ amountCents: 4500, bank: { pluggyTransactionId: line.id, amountCents: 4500, date: '2026-12-01' } });
+    expect(notification.parsed).not.toHaveProperty('warning');
+    const mark = state.captures.find((c) => c.package === 'open-finance')!;
+    expect(mark).toMatchObject({ status: 'DISMISSED', dedupKey: `of:${line.id}`, parsed: { mergedInto: 'n-1', pluggyTransactionId: line.id } });
+
+    const again = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PW]: [line] }), now: NOW });
+    expect(again).toMatchObject({ drafts: 0, accountMerged: 0 });
+    expect(state.captures).toHaveLength(2);
+  });
+
+  it('P50 05: a Pix received too; the Mercado Pago e-mail of a Pix sent merges like the app notification', async () => {
+    const received = t(PW, '2026-12-01', 120, 'Pix recebido Fulana Inventada');
+    const sentByMail = t(PB, '2026-12-02', -33.3, 'Pix enviado Loja Inventada');
+    const incoming = pixNotification('n-in', 'PIX_IN', 12000);
+    const email = pixNotification('n-mail', 'PIX_OUT', 3330, { package: GM, postedAt: new Date('2026-12-02T12:00:00.000Z') });
+    const rules = [...nuRules, { package: MP, kind: 'PIX_OUT', accountId: ACC_B }];
+    const { db, state } = fakeDb({ importFrom: '2026-11-27', captures: [incoming, email], rules });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PW]: [received], [PB]: [sentByMail] }), now: NOW });
+
+    expect(result).toMatchObject({ drafts: 0, accountMerged: 2 });
+    expect(incoming.parsed).toMatchObject({ bank: { pluggyTransactionId: received.id, amountCents: 12000 } });
+    expect(email.parsed).toMatchObject({ bank: { pluggyTransactionId: sentByMail.id, amountCents: 3330 } });
+    expect(state.captures.filter((c) => c.status === 'PENDING')).toHaveLength(2);
+  });
+
+  it('P50 05: two Pix of the same value on the same day stay two: one notification takes one line, the other line is a draft', async () => {
+    const first = t(PW, '2026-12-01', -45, 'Pix enviado Fulano Inventado');
+    const second = t(PW, '2026-12-01', -45, 'Pix enviado Fulano Inventado');
+    const { db, state } = fakeDb({ importFrom: '2026-11-27', captures: [pixNotification('n-1', 'PIX_OUT', 4500)], rules: nuRules });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PW]: [first, second] }), now: NOW });
+
+    expect(result).toMatchObject({ drafts: 1, accountMerged: 1 });
+    expect(state.captures.filter((c) => c.status === 'PENDING')).toHaveLength(2);
+  });
+
+  it('P50 05: a move between own accounts stays a transfer pair: its notifications never take the bank data of a side', async () => {
+    const out = t(PW, '2026-12-01', -680, 'Pix enviado Titular');
+    const inn = t(PB, '2026-12-01', 680, 'Transferência recebida Titular');
+    const notification = pixNotification('n-out', 'PIX_OUT', 68000);
+    const deposit = pixNotification('n-dep', 'PIX_IN', 68000, {
+      package: MP,
+      postedAt: new Date('2026-12-01T13:06:00.000Z'),
+      parsed: { kind: 'PIX_IN', type: 'INCOME', amountCents: 68000, amount: 680, method: 'PIX', description: 'Depósito via Pix', warning: 'POSSIBLE_OWN_TRANSFER' },
+    });
+    const rules = [...nuRules, { package: MP, kind: 'PIX_IN', accountId: ACC_B }];
+    const { db } = fakeDb({ importFrom: '2026-11-27', captures: [notification, deposit], rules });
+    const client = fakeClient({ [PW]: [out], [PB]: [inn] });
+
+    const result = await importOpenFinance({ householdId: HH, db, client, now: NOW });
+
+    expect(result).toMatchObject({ transferDrafts: 1, accountMerged: 0 });
+    expect(notification.parsed).not.toHaveProperty('bank');
+    expect(deposit.parsed).not.toHaveProperty('bank');
+
+    // Only one of the two accounts linked: the side Pluggy sees is a single line, but the notifications still pair as a
+    // transfer in the box, so they stay out of the merge.
+    const single = fakeDb({ importFrom: '2026-11-27', captures: [{ ...notification, parsed: { ...notification.parsed } }, { ...deposit, parsed: { ...deposit.parsed } }], rules });
+    const alone = await importOpenFinance({ householdId: HH, db: single.db, client: fakeClient({ [PW]: [out] }), now: NOW });
+    expect(alone.accountMerged).toBe(0);
+    expect(single.state.captures.filter((c) => c.package !== 'open-finance').every((c) => !c.parsed.bank)).toBe(true);
+  });
+
+  it('P50 05: a notification whose account no rule tells is not merged: the line waits for it, as before', async () => {
+    const line = t(PW, '2026-12-01', -45, 'Pix enviado Fulano Inventado');
+    const notification = pixNotification('n-1', 'PIX_OUT', 4500);
+    const { db, state } = fakeDb({ importFrom: '2026-11-27', captures: [notification] });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PW]: [line] }), now: NOW });
+
+    expect(result).toMatchObject({ drafts: 0, accountMerged: 0 });
+    expect(notification.parsed).not.toHaveProperty('bank');
+    expect(state.captures).toHaveLength(1);
   });
 
   it('records the bank balance of each account: the account plus the estimate of its Prumo savings (estimated), or the account alone', async () => {
