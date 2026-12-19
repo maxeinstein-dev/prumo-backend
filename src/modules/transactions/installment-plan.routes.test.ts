@@ -69,8 +69,13 @@ describe('PUT /transactions/:transactionId/installment-plan (P48 04)', () => {
     expect(replanService.replanInstallments).toHaveBeenCalledWith(TX, HH, { installments: 2, preview: false });
   });
 
-  it('400 for a number of installments outside 2..120 or not an integer', async () => {
-    for (const installments of [1, 0, 121, 2.5, '3x']) {
+  it('P48 05: 1 installment (back to "in cash") reaches the service', async () => {
+    expect((await put({ installments: 1 })).statusCode).toBe(200);
+    expect(replanService.replanInstallments).toHaveBeenCalledWith(TX, HH, { installments: 1, preview: false });
+  });
+
+  it('400 for a number of installments outside 1..120 or not an integer', async () => {
+    for (const installments of [0, 121, 2.5, '3x']) {
       expect((await put({ installments })).statusCode, String(installments)).toBe(400);
     }
     expect(replanService.replanInstallments).not.toHaveBeenCalled();
