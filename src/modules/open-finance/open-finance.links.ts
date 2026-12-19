@@ -11,7 +11,10 @@
  *   id when the user renews the authorization).
  */
 import { CodedError, NotFoundError } from '../../shared/errors/app-error.js';
-import { PluggyError, type PluggyAccount, type PluggyClient } from './pluggy.client.js';
+import type { ErrorCode } from '../../shared/errors/error-codes.js';
+import type { AppLocale } from '../../shared/i18n/locale.js';
+import { blockedText } from './open-finance.analyze.js';
+import { PLUGGY_ERROR_MESSAGES, PluggyError, type PluggyAccount, type PluggyClient, type PluggyErrorKind } from './pluggy.client.js';
 
 interface LinkRow {
   pluggyItemId: string;
@@ -51,8 +54,46 @@ export interface LinksItem {
   orphanLinks: Array<{ pluggyAccountId: string; accountId: string | null }>;
   /** Last successful import of this item (ISO), from its links; null = never. */
   lastSyncAt: string | null;
-  /** Why the last import could not read it (e.g. expired authorization); null when fine. */
+  /** Why the last import could not read it (e.g. expired authorization); null when fine. A log text (Portuguese for the
+   * daily job, Pluggy's English sentence on a Pluggy failure): kept for an older app, the screen shows lastErrorCode. */
   lastError: string | null;
+  /** P49 ticket 21: the reason of lastError as a code of the catalog (the app has its text in both languages); null when
+   * there is no error or the text is not one the import writes (the app then shows its own sentence). */
+  lastErrorCode: LastErrorCode | null;
+}
+
+export type LastErrorCode = Extract<ErrorCode, 'OPEN_FINANCE_AUTHORIZATION_EXPIRED' | 'OPEN_FINANCE_WAITING_USER_ACTION' | 'OPEN_FINANCE_UNAVAILABLE' | 'OPEN_FINANCE_AUTH_FAILED' | 'OPEN_FINANCE_NOT_CONFIGURED'>;
+
+/** The texts the import writes for a blocked bank (blockedText, in every language) and their code. */
+const BLOCKED_CODES: ReadonlyMap<string, LastErrorCode> = new Map(
+  (['pt-BR', 'en-US'] satisfies AppLocale[]).flatMap((locale) => [
+    [blockedText('LOGIN_ERROR', null, locale)!, 'OPEN_FINANCE_AUTHORIZATION_EXPIRED'] as const,
+    [blockedText('WAITING_USER_INPUT', null, locale)!, 'OPEN_FINANCE_WAITING_USER_ACTION'] as const,
+  ]),
+);
+
+/** A Pluggy failure the import keeps (its fixed English sentence), by kind; the same codes as the routes' toAppError. */
+const PLUGGY_CODES: Record<PluggyErrorKind, LastErrorCode> = {
+  not_configured: 'OPEN_FINANCE_NOT_CONFIGURED',
+  auth: 'OPEN_FINANCE_AUTH_FAILED',
+  http: 'OPEN_FINANCE_UNAVAILABLE',
+  network: 'OPEN_FINANCE_UNAVAILABLE',
+  invalid_response: 'OPEN_FINANCE_UNAVAILABLE',
+};
+
+/**
+ * The code of a `last_error` text (P49 ticket 21). The column keeps a free text written by the import (open-finance.import),
+ * so the code is read from the texts the import itself writes: blockedText in any language, or a PluggyError message
+ * (with or without " (HTTP n)"). Any other text has no code. No migration: old rows get their code too.
+ */
+export function lastErrorCode(text: string | null | undefined): LastErrorCode | null {
+  if (!text) return null;
+  const blocked = BLOCKED_CODES.get(text);
+  if (blocked) return blocked;
+  for (const [kind, message] of Object.entries(PLUGGY_ERROR_MESSAGES) as Array<[PluggyErrorKind, string]>) {
+    if (text === message || text.startsWith(`${message} (HTTP `)) return PLUGGY_CODES[kind];
+  }
+  return null;
 }
 
 export interface AccountLinkInput {
@@ -103,6 +144,7 @@ export async function listLinks(input: { householdId: string; db: LinksDb; clien
         .map((row) => ({ pluggyAccountId: row.pluggyAccountId!, accountId: row.accountId })),
       lastSyncAt: lastSync ? lastSync.toISOString() : null,
       lastError,
+      lastErrorCode: lastErrorCode(lastError),
     });
   }
   return { items };

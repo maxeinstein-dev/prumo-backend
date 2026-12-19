@@ -2,7 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import multipart from '@fastify/multipart';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { BadRequestError, ForbiddenError } from '../../shared/errors/app-error.js';
+import { CodedError, ForbiddenError } from '../../shared/errors/app-error.js';
 import { errorHandler } from '../../shared/errors/error-handler.js';
 import { requireEditor } from '../../shared/middleware/authorization.middleware.js';
 import { buildCardOfxPreview, confirmCardOfxImport, resolveCardAccount } from './card-ofx-import.service.js';
@@ -128,7 +128,7 @@ describe('POST /transactions/import/card-ofx/preview', () => {
   });
 
   it('answers 400 when the account is not a credit card', async () => {
-    mockedResolve.mockRejectedValue(new BadRequestError('Account "Conta" is not a credit card'));
+    mockedResolve.mockRejectedValue(new CodedError('ACCOUNT_NOT_CREDIT_CARD', 'Account "Conta" is not a credit card'));
 
     const res = await preview({ accountId: CARD_ID }, OFX);
 

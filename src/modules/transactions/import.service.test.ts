@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { prisma } from '../../shared/db/prisma.js';
-import { BadRequestError } from '../../shared/errors/index.js';
+import type { AppError } from '../../shared/errors/index.js';
 import {
   amountsEqual,
   assertNotCardInvoice,
@@ -257,8 +257,8 @@ describe('assertNotCardInvoice (generic importer guard)', () => {
       assertNotCardInvoice('CREDIT', 'Fatura.OFX', Buffer.from(CARD_INVOICE, 'utf-8'));
       expect.unreachable('should have thrown');
     } catch (error) {
-      expect((error as BadRequestError).statusCode).toBe(400);
-      expect((error as BadRequestError).message).toContain('/transactions/import/card-ofx/preview');
+      expect((error as AppError).statusCode).toBe(400);
+      expect((error as AppError).message).toContain('/transactions/import/card-ofx/preview');
     }
   });
 
@@ -268,8 +268,8 @@ describe('assertNotCardInvoice (generic importer guard)', () => {
         assertNotCardInvoice(type, 'fatura.ofx', Buffer.from(CARD_INVOICE, 'utf-8'));
         expect.unreachable(`should have thrown for ${type}`);
       } catch (error) {
-        expect((error as BadRequestError).statusCode).toBe(400);
-        expect((error as BadRequestError).message).toContain('/transactions/import/card-ofx/preview');
+        expect((error as AppError).statusCode).toBe(400);
+        expect((error as AppError).message).toContain('/transactions/import/card-ofx/preview');
       }
     }
   });
@@ -280,9 +280,9 @@ describe('assertNotCardInvoice (generic importer guard)', () => {
       assertNotCardInvoice('CHECKING', 'tudo.ofx', Buffer.from(both, 'utf-8'));
       expect.unreachable('should have thrown');
     } catch (error) {
-      expect((error as BadRequestError).statusCode).toBe(400);
-      expect((error as BadRequestError).message).toMatch(/both/);
-      expect((error as BadRequestError).message).toContain('/transactions/import/card-ofx/preview');
+      expect((error as AppError).statusCode).toBe(400);
+      expect((error as AppError).message).toMatch(/both/);
+      expect((error as AppError).message).toContain('/transactions/import/card-ofx/preview');
     }
   });
 

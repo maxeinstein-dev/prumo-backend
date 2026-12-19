@@ -9,7 +9,7 @@
 type CatalogEntry = { readonly status: number; readonly params?: readonly string[] };
 
 export const ERROR_CODES = {
-  // Generic codes (BAD_REQUEST and CONFLICT only for the files still in generic-code-pending.json)
+  // Generic codes. BAD_REQUEST: invalid JSON and Fastify's own 4xx (error-handler.ts); CONFLICT: a unique violation (P2002)
   BAD_REQUEST: { status: 400 },
   VALIDATION_ERROR: { status: 400 },
   UNAUTHORIZED: { status: 401 },
@@ -477,6 +477,11 @@ export const ERROR_CODES = {
   OPEN_FINANCE_LINK_REPEATED: { status: 400 },
   OPEN_FINANCE_SAVINGS_NAME_REPEATED: { status: 400, params: ['name'] },
   OPEN_FINANCE_ITEM_NOT_FOUND: { status: 404 },
+  // P49 ticket 21: why the last import could not read a connection, sent as items[].lastErrorCode in the 200 of
+  // GET /open-finance/links (open-finance.links.ts › lastErrorCode), never thrown; the status is the one it would have.
+  // A Pluggy failure kept by the import is OPEN_FINANCE_UNAVAILABLE.
+  OPEN_FINANCE_AUTHORIZATION_EXPIRED: { status: 409 },
+  OPEN_FINANCE_WAITING_USER_ACTION: { status: 409 },
 
   // Local login
   REGISTRATION_DISABLED: { status: 403 },

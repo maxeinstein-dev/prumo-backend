@@ -2,7 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import multipart from '@fastify/multipart';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ConflictError, ForbiddenError } from '../../shared/errors/app-error.js';
+import { CodedError, ForbiddenError } from '../../shared/errors/app-error.js';
 import { errorHandler } from '../../shared/errors/error-handler.js';
 import { requireEditor } from '../../shared/middleware/authorization.middleware.js';
 import { getAccount } from '../accounts/accounts.service.js';
@@ -253,12 +253,12 @@ describe('POST /transactions/import/confirm', () => {
   });
 
   it('answers 409 when an import is already running for the account', async () => {
-    mockedConfirm.mockRejectedValue(new ConflictError('An import is already running for this account.'));
+    mockedConfirm.mockRejectedValue(new CodedError('IMPORT_ALREADY_RUNNING', 'An import is already running for this account.'));
 
     const res = await confirm({ accountId: ACCOUNT_ID, rows: [row] });
 
     expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({ success: false, error: { code: 'CONFLICT' } });
+    expect(res.json()).toMatchObject({ success: false, error: { code: 'IMPORT_ALREADY_RUNNING' } });
   });
 
   it('answers 413, not 500, for a body over 1 MB', async () => {

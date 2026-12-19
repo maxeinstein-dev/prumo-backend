@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { ERROR_CODES } from './error-codes.js';
 
@@ -32,14 +32,4 @@ export function* productionFiles(dir: string): Generator<string> {
 /** The code without block and line comments (a `//` right after `:` is a URL, not a comment). */
 export function stripComments(code: string): string {
   return code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1');
-}
-
-/** `new BadRequestError(` + `new ConflictError(` per file of `src` (path relative to `src`, with /), files with none left out. */
-export function countGenericRefusals(srcRoot: string): Record<string, number> {
-  const counts: Record<string, number> = {};
-  for (const file of productionFiles(srcRoot)) {
-    const count = (stripComments(readFileSync(file, 'utf8')).match(/\bnew (?:BadRequestError|ConflictError)\(/g) ?? []).length;
-    if (count > 0) counts[relative(srcRoot, file).split(sep).join('/')] = count;
-  }
-  return Object.fromEntries(Object.entries(counts).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }

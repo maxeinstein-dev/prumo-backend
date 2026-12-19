@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { CodedError, ConflictError } from '../../shared/errors/index.js';
+import { CodedError } from '../../shared/errors/index.js';
 import { createMovement, loadPosition } from './investments.service.js';
 import { createIncomeMovement } from './income-check.js';
 
@@ -30,7 +30,7 @@ describe('createIncomeMovement', () => {
   });
 
   it('a repeated reference is "exists", a closed position is "closed", another household is refused', async () => {
-    vi.mocked(createMovement).mockRejectedValueOnce(new ConflictError('dup'));
+    vi.mocked(createMovement).mockRejectedValueOnce(new CodedError('MOVEMENT_EXISTS', 'dup'));
     expect(await createIncomeMovement('hh')('pos-fii', { date: '2026-11-13', amountCents: 368, sourceRef: 'pluggy:tx-1' })).toBe('exists');
     vi.mocked(createMovement).mockRejectedValueOnce(new CodedError('POSITION_CLOSED', 'The position is closed'));
     expect(await createIncomeMovement('hh')('pos-fii', { date: '2026-11-13', amountCents: 368, sourceRef: 'pluggy:tx-1' })).toBe('closed');
