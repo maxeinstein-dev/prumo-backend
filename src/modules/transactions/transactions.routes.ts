@@ -549,9 +549,6 @@ export async function transactionRoutes(app: FastifyInstance) {
       // An expense paid by another person stays an expense with no account (P44)
       assertPayerExpenseUpdate(existingTransaction, input);
 
-      // Shares of other people must keep fitting the transaction (route-level: internal flows are not blocked)
-      await assertUpdateKeepsShares(existingTransaction.householdId, transactionId, existingTransaction, input);
-
       // An occurrence of a recurrence that follows the last amount: when this is its most recent one, the
       // recurrence takes the new amount in the same database transaction (and the response says so).
       let recurringUpdated: { id: string; amount: number } | null = null;
@@ -562,6 +559,9 @@ export async function transactionRoutes(app: FastifyInstance) {
         existingTransaction.householdId,
         input,
         {
+          // Shares of other people must keep fitting the transaction (route-level: internal flows are not blocked). It
+          // runs under the row lock, so a share or a settlement written after the read above is seen
+          beforeWrite: (tx) => assertUpdateKeepsShares(existingTransaction.householdId, transactionId, existingTransaction, input, tx),
           inTransaction: async (tx) => {
             recurringUpdated = await followLastAmountInTx(tx, existingTransaction, input);
             if (input.amount !== undefined) {

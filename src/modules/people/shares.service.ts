@@ -69,6 +69,14 @@ async function resolveSplit(db: Db, householdId: string, transaction: Transactio
   });
 }
 
+/**
+ * What stays with me: the transaction amount minus what people owe me. What I owe people (I_OWE_THEM) does not reduce
+ * it. The one rule behind `myPart` of the stored shares and of the preview.
+ */
+function myPartCents(amountCents: number, theyOweMeCents: number): number {
+  return amountCents - theyOweMeCents;
+}
+
 async function buildResponse(db: Db, householdId: string, transaction: TransactionFacts): Promise<TransactionSharesResponse> {
   const rows = await db.transactionShare.findMany({
     where: { householdId, transactionId: transaction.id },
@@ -93,7 +101,7 @@ async function buildResponse(db: Db, householdId: string, transaction: Transacti
     transactionId: transaction.id,
     transactionAmount: fromCents(transaction.amountCents),
     shares,
-    myPart: fromCents(transaction.amountCents - theirs),
+    myPart: fromCents(myPartCents(transaction.amountCents, theirs)),
   };
 }
 
@@ -112,9 +120,16 @@ export async function previewTransactionShares(
   const transaction = await loadTransaction(prisma, householdId, transactionId);
   if (transaction.paidByPersonId) throw paidByOther();
   const result = await resolveSplit(prisma, householdId, transaction, input, userId);
+  // The save replaces the shares of this direction only: what people owe me is the new parts when this is that
+  // direction, and what is stored otherwise
+  let theyOweMe = result.parts.reduce((sum, part) => sum + part.amountCents, 0);
+  if (input.direction !== 'THEY_OWE_ME') {
+    const stored = await prisma.transactionShare.findMany({ where: { householdId, transactionId, direction: 'THEY_OWE_ME' }, select: { amount: true } });
+    theyOweMe = stored.reduce((sum, row) => sum + storedToCents(row.amount), 0);
+  }
   return {
     shares: result.parts.map((part) => ({ personId: part.personId, amount: fromCents(part.amountCents) })),
-    myPart: fromCents(result.myPartCents),
+    myPart: fromCents(myPartCents(transaction.amountCents, theyOweMe)),
   };
 }
 
@@ -267,8 +282,8 @@ function formatReais(cents: number): string {
  * is below any share), nor turn from an expense into an income; one linked to a settlement keeps the type the
  * settlement needs (RECEIVED an income, PAID an expense).
  *
- * The check and the update are two steps: a share written in between (PUT shares) locks the row and recomputes
- * against the current amount, but an update that already passed this guard can still land after it.
+ * The route runs it in the `beforeWrite` of `updateTransaction`, with that transaction's client (`db`): after the row
+ * lock, so a share written by a PUT of shares or a settlement linked meanwhile (both take the same row lock) is seen.
  * @throws CodedError telling to reduce or remove the shares, or to unlink the settlement, first.
  */
 export async function assertUpdateKeepsShares(
@@ -276,6 +291,7 @@ export async function assertUpdateKeepsShares(
   transactionId: string,
   current: { type: string; amount?: { toString(): string } | number; paidByPersonId?: string | null },
   change: { amount?: number; type?: string },
+  db: Db = prisma,
 ): Promise<void> {
   // The only share of an expense paid by another person follows the amount by itself (syncPayerShareInTx)
   if (current.paidByPersonId) return;
@@ -284,7 +300,7 @@ export async function assertUpdateKeepsShares(
   if (!amountChanges && !typeChanges) return;
 
   if (typeChanges) {
-    const settlement = await prisma.settlement.findFirst({
+    const settlement = await db.settlement.findFirst({
       where: { householdId, transactionId },
       select: { direction: true },
     });
@@ -299,7 +315,7 @@ export async function assertUpdateKeepsShares(
     }
   }
 
-  const shares = await prisma.transactionShare.findMany({
+  const shares = await db.transactionShare.findMany({
     where: { householdId, transactionId },
     select: { direction: true, amount: true, strategy: true },
   });

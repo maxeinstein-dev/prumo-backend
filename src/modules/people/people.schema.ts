@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { categoryNameSchema } from '../categories/categories.schema.js';
 import { parseLocalDateString } from '../transactions/maxfin-import.helpers.js';
 import { MAX_AMOUNT } from './money.js';
+import { MAX_ALIASES } from './people.common.js';
 import { MAX_SHARES, MAX_SPLIT_ENTRIES, SPLIT_STRATEGIES } from './split-strategies.js';
 
 // Every list and string below is capped: the bodies come from the browser and the organize assistant sends
@@ -10,7 +11,7 @@ import { MAX_SHARES, MAX_SPLIT_ENTRIES, SPLIT_STRATEGIES } from './split-strateg
 
 export const uuid = z.string().uuid();
 export const personName = z.string().trim().min(1, 'Name is required').max(100);
-export const aliasList = z.array(personName).max(20, 'At most 20 aliases');
+export const aliasList = z.array(personName).max(MAX_ALIASES, `At most ${MAX_ALIASES} aliases`);
 const noteText = z.string().trim().max(500);
 export const amount = z.number().positive().max(MAX_AMOUNT);
 
