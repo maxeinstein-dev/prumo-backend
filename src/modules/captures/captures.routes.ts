@@ -196,14 +196,25 @@ export async function captureRoutes(app: FastifyInstance) {
     return reply.send({ success: true, ...result });
   });
 
-  /** GET /captures/count?status= : for a menu badge. */
+  /**
+   * GET /captures/count?status= : for a menu badge. With status PENDING (the default) it also answers the backlog of the
+   * Caixa (P50 ticket 01): `{ pending, oldestWaitingDays, overLimit }`. Additive: `count` is as before.
+   */
   app.get('/count', {
     ...jwt,
-    schema: { ...jwtRoute, description: 'Count the household captures with a status (default PENDING)', response: { 200: objectResponse } },
+    schema: {
+      ...jwtRoute,
+      description: 'Count the household captures with a status (default PENDING). For PENDING it also answers backlog { pending, oldestWaitingDays, overLimit }: over the limit when the oldest pending capture entered the Caixa more than 2 whole days ago, or 10 or more wait.',
+      response: { 200: objectResponse },
+    },
   }, async (request, reply) => {
     const query = countCapturesQuerySchema.parse(request.query);
     const householdId = await resolveHousehold(request, query.householdId);
     await requireHouseholdMember(request, householdId);
+    if (query.status === 'PENDING') {
+      const backlog = await capturesService.countCaptureBacklog(householdId);
+      return reply.send({ success: true, data: { count: backlog.pending, backlog } });
+    }
     const count = await capturesService.countCaptures(householdId, query.status);
     return reply.send({ success: true, data: { count } });
   });

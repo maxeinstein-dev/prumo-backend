@@ -21,6 +21,7 @@ import { isXpKind } from './capture-xp.js';
 import { loadInvestmentHints, type InvestmentHint } from './captures.xp.js';
 import { TRANSFER_WINDOW_MS, isTransferIn, isTransferOut, ownTransferPairs } from './capture-transfer.js';
 import { effectiveAccountRules } from './capture-bank-accounts.js';
+import { captureBacklog, type CaptureBacklog } from './capture-backlog.js';
 import { captureFacts, sameEntryWhere } from './capture-existing-match.js';
 import { capturesThatMayPayBills } from './capture-payment.query.js';
 import { autoConfirmYields } from './capture-yield.js';
@@ -370,6 +371,19 @@ export async function listCaptures(householdId: string, query: { status: Capture
 
 export async function countCaptures(householdId: string, status: CaptureStatusValue): Promise<number> {
   return prisma.capturedNotification.count({ where: { householdId, status } });
+}
+
+/**
+ * P50 ticket 01: how many captures wait in the Caixa, for how long the oldest waits and whether that is over the limit
+ * (capture-backlog.ts). Only PENDING counts: confirmed, dismissed, ignored and "em estudo" are out of the Caixa.
+ */
+export async function countCaptureBacklog(householdId: string, now: Date = new Date()): Promise<CaptureBacklog> {
+  const result = await prisma.capturedNotification.aggregate({
+    where: { householdId, status: 'PENDING' },
+    _count: { _all: true },
+    _min: { createdAt: true },
+  });
+  return captureBacklog(result._count._all, result._min.createdAt ?? null, now);
 }
 
 export async function loadCapture(householdId: string, id: string) {
