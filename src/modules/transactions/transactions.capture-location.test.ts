@@ -41,6 +41,9 @@ vi.mock('../../shared/db/prisma.js', () => ({
         description: 'Compra teste',
         splits: [],
       })),
+      // P48 01: the detail also reads the refunds of the row (none here)
+      findMany: vi.fn(async () => []),
+      findFirst: vi.fn(async () => null),
     },
     capturedNotification: {
       findFirst: vi.fn(async ({ where, select }: { where: Row; select: Record<string, boolean> }) => {

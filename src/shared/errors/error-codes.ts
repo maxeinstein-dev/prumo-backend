@@ -93,6 +93,12 @@ export const ERROR_CODES = {
   // Creating, editing and deleting a transaction: refund, reference month, installments, transfers, splits (P49 04)
   HOUSEHOLD_REQUIRED: { status: 400 },
   TRANSACTION_REFUND_ONLY_INCOME: { status: 400 },
+  // A refund linked to its purchase (P48 01, refund-link.ts): only a refund carries the link, the target is a plain
+  // purchase of the household, and the refunds add up to at most the purchase (`remaining`, in reais, is what is left)
+  TRANSACTION_REFUND_LINK_NOT_REFUND: { status: 400 },
+  TRANSACTION_REFUND_TARGET_NOT_FOUND: { status: 400 },
+  TRANSACTION_REFUND_TARGET_NOT_PURCHASE: { status: 400 },
+  TRANSACTION_REFUND_OVER_PURCHASE: { status: 400, params: ['remaining'] },
   TRANSACTION_COMPETENCE_TYPE: { status: 400 },
   TRANSACTION_COMPETENCE_OUT_OF_RANGE: { status: 400, params: ['months'] },
   TRANSACTION_TYPE_CHANGE_NOT_ALLOWED: { status: 400 },

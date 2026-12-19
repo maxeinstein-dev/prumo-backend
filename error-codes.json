@@ -2007,7 +2007,29 @@
     "params": []
   },
   {
+    "code": "TRANSACTION_REFUND_LINK_NOT_REFUND",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "TRANSACTION_REFUND_ONLY_INCOME",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "TRANSACTION_REFUND_OVER_PURCHASE",
+    "status": 400,
+    "params": [
+      "remaining"
+    ]
+  },
+  {
+    "code": "TRANSACTION_REFUND_TARGET_NOT_FOUND",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "TRANSACTION_REFUND_TARGET_NOT_PURCHASE",
     "status": 400,
     "params": []
   },
