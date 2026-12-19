@@ -28,7 +28,7 @@ vi.mock('../../shared/services/balance.service.js', async (importOriginal) => ({
   recalculateCreditCardLimit: db.recalculateLimit,
 }));
 
-const { updateTransaction } = await import('./transactions.service.js');
+const { updateTransaction, isDeadlock } = await import('./transactions.service.js');
 
 const decimal = (value: number) => ({ toNumber: () => value, toString: () => String(value), equals: (other: { toNumber(): number }) => other.toNumber() === value });
 const CARD = 'card-1';
@@ -196,5 +196,38 @@ describe('updateTransaction: lock, re-read and conflicts', () => {
       statusCode: 409,
       message: expect.stringContaining('alterada'),
     });
+  });
+});
+
+// What @prisma/adapter-pg 7.x really raises for a deadlock (seen against PostgreSQL 18): a model write gives P2034 ("write
+// conflict or a deadlock") and a $queryRaw gives P2010, both with the SQLSTATE in meta.driverAdapterError.cause.originalCode;
+// the DriverAdapterError itself carries it in cause.originalCode.
+const adapterCause = { kind: 'TransactionWriteConflict', originalCode: '40P01', originalMessage: 'deadlock detected' };
+const modelWriteDeadlock = () =>
+  Object.assign(new Error('Transaction failed due to a write conflict or a deadlock. Please retry your transaction'), {
+    code: 'P2034',
+    meta: { modelName: 'Account', driverAdapterError: { name: 'DriverAdapterError', cause: adapterCause } },
+  });
+const rawQueryDeadlock = () =>
+  Object.assign(new Error('Raw query failed. Code: `N/A`. Message: `N/A`'), {
+    code: 'P2010',
+    meta: { driverAdapterError: { name: 'DriverAdapterError', cause: adapterCause } },
+  });
+const adapterDeadlock = () => Object.assign(new Error('deadlock detected'), { name: 'DriverAdapterError', cause: adapterCause });
+
+describe('isDeadlock', () => {
+  it('recognises the deadlock error of the pg driver adapter, as a model write and a $queryRaw raise it', () => {
+    expect(isDeadlock(modelWriteDeadlock())).toBe(true);
+    expect(isDeadlock(rawQueryDeadlock())).toBe(true);
+    expect(isDeadlock(adapterDeadlock())).toBe(true);
+  });
+
+  it('keeps recognising the older shapes and does not take other errors for a deadlock', () => {
+    expect(isDeadlock({ code: '40P01' })).toBe(true);
+    expect(isDeadlock({ code: 'P2010', meta: { code: '40P01' } })).toBe(true);
+    expect(isDeadlock(new Error('boom'))).toBe(false);
+    expect(isDeadlock(null)).toBe(false);
+    expect(isDeadlock({ code: 'P2002' })).toBe(false);
+    expect(isDeadlock(Object.assign(new Error('unique'), { name: 'DriverAdapterError', cause: { kind: 'UniqueConstraintViolation', originalCode: '23505' } }))).toBe(false);
   });
 });

@@ -1006,10 +1006,19 @@ class StaleRowError extends Error {
 
 const MAX_UPDATE_ATTEMPTS = 3;
 
-/** Postgres deadlock detected: two transactions locked rows (or accounts) in opposite orders; one was rolled back. */
-function isDeadlock(error: unknown): boolean {
-  const e = (error ?? {}) as { code?: unknown; meta?: { code?: unknown }; message?: unknown };
-  return e.code === '40P01' || e.meta?.code === '40P01' || (typeof e.message === 'string' && e.message.includes('40P01'));
+/**
+ * Postgres deadlock detected: two transactions locked rows (or accounts) in opposite orders; one was rolled back.
+ * @prisma/adapter-pg 7.x raises a DriverAdapterError whose message is "deadlock detected" and whose SQLSTATE (40P01) is
+ * in `cause.originalCode`; through a $queryRaw it is a P2010 with the same cause under `meta.driverAdapterError`. Older
+ * layers put the code in `code`, `meta.code` or the message.
+ */
+export function isDeadlock(error: unknown): boolean {
+  type Cause = { originalCode?: unknown; code?: unknown; originalMessage?: unknown };
+  const e = (error ?? {}) as { code?: unknown; meta?: { code?: unknown; driverAdapterError?: { cause?: Cause } }; cause?: Cause; message?: unknown };
+  const causes = [e.cause, e.meta?.driverAdapterError?.cause];
+  const codes = [e.code, e.meta?.code, ...causes.flatMap((c) => [c?.originalCode, c?.code])];
+  const texts = [e.message, ...causes.map((c) => c?.originalMessage)].filter((m): m is string => typeof m === 'string');
+  return codes.includes('40P01') || texts.some((m) => m.includes('40P01') || m.includes('deadlock detected'));
 }
 
 /**
@@ -1455,10 +1464,30 @@ export async function deleteTransaction(transactionId: string, householdId: stri
 }
 
 async function deleteTransactionRow(transactionId: string, householdId: string, options: DeleteTransactionOptions) {
-  const db = options.tx ?? prisma;
-  // One database transaction: the caller's when it passed one, otherwise a new one
-  const inTransaction = <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> => (options.tx ? fn(options.tx) : prisma.$transaction(fn));
-  const transaction = await db.transaction.findFirst({
+  // Inside the caller's database transaction there is no retry: a deadlock aborts the caller's whole transaction
+  if (options.tx) return deleteLockedRow(options.tx, transactionId, householdId, options);
+  // A deadlock rolls this transaction back with nothing written: run it again, as updateTransaction does
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await prisma.$transaction((tx: Prisma.TransactionClient) => deleteLockedRow(tx, transactionId, householdId, options));
+    } catch (error) {
+      if (!isDeadlock(error)) throw error;
+      if (attempt >= MAX_UPDATE_ATTEMPTS) {
+        throw new CodedError('TRANSACTION_BUSY', 'A transação está sendo alterada por outra pessoa; tente de novo.');
+      }
+    }
+  }
+}
+
+/**
+ * The whole delete, in one database transaction. Same lock order as updateTransaction: the row first (SELECT ... FOR
+ * UPDATE, then read under the lock, so the balance math uses what is stored now), then the accounts, several of them
+ * in id order. A delete used to revert the account before touching the row, the opposite order of an update of the
+ * same row, and two crossed transfers deleted together took their two accounts in opposite orders.
+ */
+async function deleteLockedRow(tx: Prisma.TransactionClient, transactionId: string, householdId: string, options: DeleteTransactionOptions) {
+  await tx.$queryRaw`SELECT id FROM transactions WHERE id = ${transactionId}::uuid FOR UPDATE`;
+  const transaction = await tx.transaction.findFirst({
     where: { id: transactionId, householdId },
     include: {
       account: {
@@ -1483,12 +1512,10 @@ async function deleteTransactionRow(transactionId: string, householdId: string, 
   const paymentCardId = isInvoicePayment(transaction) ? invoicePaymentCardId(transaction) : null;
   if (paymentCardId && transaction.accountId && transaction.type !== TransactionType.TRANSFER) {
     // An inactive card too: the payment is taken back the same way, so the card and its limit get the money back
-    const card = await db.account.findFirst({ where: { id: paymentCardId, householdId, type: AccountType.CREDIT }, select: { id: true } });
+    const card = await tx.account.findFirst({ where: { id: paymentCardId, householdId, type: AccountType.CREDIT }, select: { id: true } });
     if (card) {
-      await inTransaction(async (tx: Prisma.TransactionClient) => {
-        await options.guard?.(tx);
-        await reverseInvoicePayment(tx, transaction, paymentCardId);
-      });
+      await options.guard?.(tx);
+      await reverseInvoicePayment(tx, transaction, paymentCardId);
       return;
     }
   }
@@ -1502,69 +1529,67 @@ async function deleteTransactionRow(transactionId: string, householdId: string, 
   
   if (wasPaid) {
     if (transactionType === TransactionType.TRANSFER && transaction.fromAccountId && transaction.toAccountId) {
-      // Reverse transfer: move balance back
-      await inTransaction(async (tx: Prisma.TransactionClient) => {
-        await applyTransfer(tx, transaction.toAccountId!, transaction.fromAccountId!, transaction.amount.toNumber());
-        await tx.transaction.delete({ where: { id: transactionId } });
-      });
+      // Reverse transfer: move balance back. Two crossed transfers deleted together: the two accounts in id order
+      await lockAccountsInOrder(tx, [transaction.fromAccountId, transaction.toAccountId]);
+      await applyTransfer(tx, transaction.toAccountId!, transaction.fromAccountId!, transaction.amount.toNumber());
+      await tx.transaction.delete({ where: { id: transactionId } });
     } else if (transactionType === TransactionType.ALLOCATION && transaction.accountId && transaction.relatedEntityId) {
       // Reverse allocation: move from allocated back to available
       const amount = Math.abs(transaction.amount.toNumber()); // Allocation amount is positive
-      await inTransaction(async (tx: Prisma.TransactionClient) => {
-        await applyDeallocation(tx, transaction.accountId!, transaction.relatedEntityId!, amount);
-        await recalculateCreditCardLimit(tx, transaction.relatedEntityId!);
-        await tx.transaction.delete({ where: { id: transactionId } });
-      });
+      await lockAccountsInOrder(tx, [transaction.accountId, transaction.relatedEntityId]);
+      await applyDeallocation(tx, transaction.accountId!, transaction.relatedEntityId!, amount);
+      await recalculateCreditCardLimit(tx, transaction.relatedEntityId!);
+      await tx.transaction.delete({ where: { id: transactionId } });
     } else if (isSplit && transaction.categoryName) {
       // Split transaction: revert balances for each participant's personal account
-      await inTransaction(async (tx: Prisma.TransactionClient) => {
-        // Find individual split transactions in personal households
-        // They have notes containing "Split da transação {transactionId}"
-        const splitNotePattern = `Split da transação ${transactionId}`;
-        const splitTransactions = await tx.transaction.findMany({
-          where: {
-            notes: {
-              contains: splitNotePattern,
-            },
+      // Find individual split transactions in personal households
+      // They have notes containing "Split da transação {transactionId}"
+      const splitNotePattern = `Split da transação ${transactionId}`;
+      const splitTransactions = await tx.transaction.findMany({
+        where: {
+          notes: {
+            contains: splitNotePattern,
           },
-          include: {
-            account: {
-              select: { type: true },
-            },
+        },
+        include: {
+          account: {
+            select: { type: true },
           },
-        });
-
-        // Revert balance for each participant's account
-        for (const splitTransaction of splitTransactions) {
-          if (splitTransaction.accountId && splitTransaction.account && splitTransaction.categoryName) {
-            const isInc = splitTransaction.type === TransactionType.INCOME;
-            const reverseChange = -calculateBalanceChange(
-              splitTransaction.amount.toNumber(),
-              isInc,
-              splitTransaction.account.type
-            );
-            
-            // Revert the balance using the helper function
-            await updateBalanceForNormalTransaction(tx, splitTransaction.accountId, reverseChange);
-            
-            // Recalculate credit card limit if it's a credit card
-            if (splitTransaction.account.type === AccountType.CREDIT) {
-              await recalculateCreditCardLimit(tx, splitTransaction.accountId);
-            }
-            
-            // Delete the individual split transaction
-            await tx.transaction.delete({ where: { id: splitTransaction.id } });
-          }
-        }
-
-        // Delete TransactionSplit records
-        await tx.transactionSplit.deleteMany({
-          where: { transactionId },
-        });
-
-        // Delete the main transaction
-        await tx.transaction.delete({ where: { id: transactionId } });
+        },
       });
+
+      await lockAccountsInOrder(tx, splitTransactions.flatMap((t) => (t.accountId ? [t.accountId] : [])));
+
+      // Revert balance for each participant's account
+      for (const splitTransaction of splitTransactions) {
+        if (splitTransaction.accountId && splitTransaction.account && splitTransaction.categoryName) {
+          const isInc = splitTransaction.type === TransactionType.INCOME;
+          const reverseChange = -calculateBalanceChange(
+            splitTransaction.amount.toNumber(),
+            isInc,
+            splitTransaction.account.type
+          );
+          
+          // Revert the balance using the helper function
+          await updateBalanceForNormalTransaction(tx, splitTransaction.accountId, reverseChange);
+          
+          // Recalculate credit card limit if it's a credit card
+          if (splitTransaction.account.type === AccountType.CREDIT) {
+            await recalculateCreditCardLimit(tx, splitTransaction.accountId);
+          }
+          
+          // Delete the individual split transaction
+          await tx.transaction.delete({ where: { id: splitTransaction.id } });
+        }
+      }
+
+      // Delete TransactionSplit records
+      await tx.transactionSplit.deleteMany({
+        where: { transactionId },
+      });
+
+      // Delete the main transaction
+      await tx.transaction.delete({ where: { id: transactionId } });
     } else if (transaction.accountId && transaction.account && transaction.categoryName) {
       // Regular INCOME/EXPENSE transaction
       const isInc = transaction.type === TransactionType.INCOME;
@@ -1573,32 +1598,16 @@ async function deleteTransactionRow(transactionId: string, householdId: string, 
         isInc,
         transaction.account.type
       );
-      await inTransaction(async (tx: Prisma.TransactionClient) => {
-        await options.guard?.(tx);
-        if (transaction.accountId) {
-          await updateBalanceForNormalTransaction(tx, transaction.accountId, reverseChange);
-          if (transaction.account && transaction.account.type === AccountType.CREDIT) {
-            await recalculateCreditCardLimit(tx, transaction.accountId);
-          }
+      await options.guard?.(tx);
+      if (transaction.accountId) {
+        await updateBalanceForNormalTransaction(tx, transaction.accountId, reverseChange);
+        if (transaction.account && transaction.account.type === AccountType.CREDIT) {
+          await recalculateCreditCardLimit(tx, transaction.accountId);
         }
-        await tx.transaction.delete({ where: { id: transactionId } });
-      });
+      }
+      await tx.transaction.delete({ where: { id: transactionId } });
     } else {
       // Just delete if no account or category
-      await inTransaction(async (tx: Prisma.TransactionClient) => {
-        await options.guard?.(tx);
-        // Delete TransactionSplit records if they exist
-        if (isSplit) {
-          await tx.transactionSplit.deleteMany({
-            where: { transactionId },
-          });
-        }
-        await tx.transaction.delete({ where: { id: transactionId } });
-      });
-    }
-  } else {
-    // Just delete if it wasn't paid (no balance to revert)
-    await inTransaction(async (tx: Prisma.TransactionClient) => {
       await options.guard?.(tx);
       // Delete TransactionSplit records if they exist
       if (isSplit) {
@@ -1607,7 +1616,17 @@ async function deleteTransactionRow(transactionId: string, householdId: string, 
         });
       }
       await tx.transaction.delete({ where: { id: transactionId } });
-    });
+    }
+  } else {
+    // Just delete if it wasn't paid (no balance to revert)
+    await options.guard?.(tx);
+    // Delete TransactionSplit records if they exist
+    if (isSplit) {
+      await tx.transactionSplit.deleteMany({
+        where: { transactionId },
+      });
+    }
+    await tx.transaction.delete({ where: { id: transactionId } });
   }
 }
 
@@ -1621,8 +1640,14 @@ export async function deleteInstallmentSeries(installmentId: string, householdId
   let spots: AlertSpot[] = [];
   const result = await prisma.$transaction(
     async (tx: Prisma.TransactionClient) => {
+      const where = { householdId, installmentId, ...(options.fromNumber !== undefined ? { installmentNumber: { gte: options.fromNumber } } : {}) };
+      const found = await tx.transaction.findMany({ where, select: { id: true } });
+      // The same lock order as a single delete and an update: the rows first (in id order), then the accounts. Read
+      // again under the lock: an installment deleted meanwhile by a single delete is no longer part of the series.
+      const ids = found.map((r) => r.id).sort();
+      if (ids.length > 0) await tx.$queryRaw`SELECT id FROM transactions WHERE id IN (${Prisma.join(ids.map((id) => Prisma.sql`${id}::uuid`))}) ORDER BY id FOR UPDATE`;
       const rows = await tx.transaction.findMany({
-        where: { householdId, installmentId, ...(options.fromNumber !== undefined ? { installmentNumber: { gte: options.fromNumber } } : {}) },
+        where,
         select: { id: true, accountId: true, type: true, categoryName: true, date: true, competenceMonth: true },
         orderBy: [{ installmentNumber: 'asc' }, { id: 'asc' }],
       });
