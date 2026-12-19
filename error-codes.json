@@ -1157,6 +1157,11 @@
     "params": []
   },
   {
+    "code": "PAYROLL_EVENT_NOT_PLAIN_INCOME",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "PAYROLL_EVENT_UNKNOWN",
     "status": 400,
     "params": []

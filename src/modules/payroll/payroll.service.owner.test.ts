@@ -7,6 +7,8 @@ const db = vi.hoisted(() => ({
   employmentItem: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
   account: { findFirst: vi.fn() },
   recurringTransaction: { findFirst: vi.fn(), updateMany: vi.fn() },
+  // P48 09: the entries that cover an event (none here)
+  transaction: { findMany: vi.fn() },
 }));
 const income = vi.hoisted(() => ({ isIncomeCategory: vi.fn() }));
 
@@ -85,6 +87,7 @@ const createInput = (over: Record<string, unknown> = {}) =>
 beforeEach(() => {
   vi.resetAllMocks();
   db.$transaction.mockImplementation((fn: (tx: typeof db) => unknown) => fn(db));
+  db.transaction.findMany.mockResolvedValue([]);
   db.person.findFirst.mockResolvedValue({ id: ANA });
   db.employment.findFirst.mockResolvedValue({ id: EMP });
   db.employment.create.mockResolvedValue(employmentRow());

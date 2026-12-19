@@ -179,8 +179,15 @@ export const updateTransactionSchema = z.object({
   competenceMonth: competenceMonthSchema.nullable().optional(), // Mês de referência; null limpa (volta ao mês da data)
   isRefund: z.boolean().optional(), // Estorno (só INCOME)
   refundOfTransactionId: z.string().uuid().nullable().optional(), // P48 01: a compra deste estorno; null desfaz o vínculo
-  // P48 08: null = the entry stops covering the event of the employment (the forecast comes back to the Fluxo)
-  payrollEvent: z.null().optional(),
+  // P48 08: null = the entry stops covering the event of the employment (the forecast comes back to the Fluxo).
+  // P48 09 ("Já recebi"): { employmentId, key } = an income that already exists covers that event (409 when another does).
+  payrollEvent: z
+    .object({
+      employmentId: z.string().uuid(),
+      key: z.string().min(1).max(80),
+    })
+    .nullable()
+    .optional(),
 });
 
 export type UpdateTransactionInput = z.infer<typeof updateTransactionSchema>;

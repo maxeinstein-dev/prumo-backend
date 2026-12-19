@@ -172,8 +172,9 @@ describe.skipIf(!adminUrl)('P48 08: launch from an event of the employment, on a
 
     expect(await vacationInFlow(w)).toEqual([]);
     expect(await decemberVacation(w)).toEqual([]);
-    // the calculation of the employment is the same
-    expect(JSON.stringify(await employmentEvents(w))).toBe(before);
+    // the calculation of the employment is the same (P48 09: only `received` tells the covered event apart)
+    const withoutReceived = (json: string) => json.replace(/,"received":(null|\{[^}]*\})/g, '');
+    expect(withoutReceived(JSON.stringify(await employmentEvents(w)))).toBe(withoutReceived(before));
 
     const again = await post(w, { amount: 2800 });
     expect(again.statusCode, again.body).toBe(409);

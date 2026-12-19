@@ -16,6 +16,7 @@ import { computeMonthlyPayroll, findGrossForNet, type PayrollItem, type PayrollM
 import { addDays } from './payroll-dates.js';
 import { buildPayrollEvents } from './payroll-events.js';
 import { monthsIncome } from './payroll-month-income.js';
+import { loadCoveredEntries, receivedOfEvents, type CoveredEntry } from './payroll-received.js';
 import { normalizeUf } from './payroll-holidays.js';
 import { employmentInclude, toEmploymentData, type EmploymentRow } from './payroll.links.js';
 import type {
@@ -790,8 +791,10 @@ function eventsRange(q: { from?: string; to?: string }, today: string): { from: 
 }
 
 /** The events of the period plus the value of each month in it (`months`): the one calculation the screens share. */
-function eventsOf(data: ReturnType<typeof toEmploymentData>, range: { from: string; to: string }, today: string, includePast?: boolean) {
-  return { ...buildPayrollEvents(data, { ...range, today, ...(includePast ? { includePast: true } : {}) }), months: monthsIncome(data, range.from.slice(0, 7), range.to.slice(0, 7), { today }) };
+/** P48 09: each 13th installment, vacation and birthday withdrawal carries `received` (the entry that covers it, or null). */
+function eventsOf(data: ReturnType<typeof toEmploymentData>, range: { from: string; to: string }, today: string, includePast: boolean | undefined, covered: readonly CoveredEntry[]) {
+  const events = receivedOfEvents(buildPayrollEvents(data, { ...range, today, ...(includePast ? { includePast: true } : {}) }), covered);
+  return { ...events, months: monthsIncome(data, range.from.slice(0, 7), range.to.slice(0, 7), { today }) };
 }
 
 export async function getEmploymentEvents(householdId: string, id: string, q: { from?: string; to?: string; includePast?: boolean }, today = todayString()) {
@@ -799,7 +802,8 @@ export async function getEmploymentEvents(householdId: string, id: string, q: { 
   if (!row) throw new NotFoundError('Employment');
   if (row.regime !== 'CLT') throw new CodedError('PAYROLL_FORECAST_ONLY_CLT', 'Only CLT employments have a payroll forecast');
   const range = eventsRange(q, today);
-  return moneyDeep({ ...range, today, ...eventsOf(toEmploymentData(row), range, today, q.includePast) });
+  const covered = await loadCoveredEntries(householdId, [row.id]);
+  return moneyDeep({ ...range, today, ...eventsOf(toEmploymentData(row), range, today, q.includePast, covered.get(row.id) ?? []) });
 }
 
 /** The events of every active CLT employment of the household, one entry each (each event set carries its employment id). */
@@ -807,5 +811,6 @@ export async function getHouseholdEvents(householdId: string, q: { from?: string
   if (q.personId) await requirePerson(householdId, q.personId);
   const rows = await prisma.employment.findMany({ where: { householdId, isActive: true, regime: 'CLT', ...(q.personId ? { personId: q.personId } : {}) }, orderBy: { createdAt: 'asc' }, ...full });
   const range = eventsRange(q, today);
-  return moneyDeep({ ...range, today, employments: rows.map((row) => eventsOf(toEmploymentData(row), range, today, q.includePast)) });
+  const covered = await loadCoveredEntries(householdId, rows.map((row) => row.id));
+  return moneyDeep({ ...range, today, employments: rows.map((row) => eventsOf(toEmploymentData(row), range, today, q.includePast, covered.get(row.id) ?? [])) });
 }
