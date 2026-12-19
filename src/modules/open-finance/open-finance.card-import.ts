@@ -15,7 +15,13 @@
  * month the bank gives it); confirming it creates the whole series (captures.service, confirmInInstallments). An
  * installment Prumo already has (same card, number, plan size and value, 1 cent apart) only gets the reference; the
  * installments 2 to N never become captures (a series that starts in the middle stays in the installment check, L7).
- * Installment 1 of a purchase Prumo has as one expense of the whole total is left alone (P50 06 will offer the fix).
+ *
+ * A purchase Prumo already has that the bank shows otherwise (P50 06, capture-adjust.ts): installment 1 of N of a purchase
+ * Prumo has in cash with the whole total, or a purchase of another value at the same store on the same day (one candidate
+ * on each side), becomes the item "O banco mostra diferente": a capture of the line (`of:<id>`) whose reading carries
+ * `adjust` (the transaction and the fix). Only for a purchase that came from a capture (`notif:`) or was typed by hand, not
+ * referenced to a bank line yet; one item per purchase, ever (`adjustedTransactionIds`). The start of the card import does
+ * not cut it: the purchase is already in the books, nothing new is drafted.
  *
  * The same purchase seen by the phone notification (P50 04, capture-bank-merge.ts): a line whose notification still waits
  * in the box (same card, same value or similar place) does not become a capture; the notification takes the bank data
@@ -38,6 +44,8 @@ import { bankMergePairs, mergedReading, type BankFacts, type MergeBankLine, type
 import { MAX_REFUND_CANDIDATES, REFUND_LOOKBACK_DAYS, originRef, refundCandidates, refundOrigin, type RefundPurchase } from '../captures/capture-refund-origin.js';
 import { isPlainPurchase, PURCHASE_FACTS_SELECT, type PurchaseFacts } from '../transactions/refund-link.js';
 import { classifyCardOfxLine } from '../transactions/parsers/ofx-card.parser.js';
+import { adjustableSource, amountBlock, type CaptureAdjust } from '../captures/capture-adjust.js';
+import { samePlace } from '../captures/capture-bank-merge.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** How far the Prumo purchase may be from the bank's day (the notification, the OFX and the bank may disagree). */
@@ -73,6 +81,12 @@ export interface CardImportDb {
         installmentId?: string | null;
         isRefund?: boolean;
         refundOfTransactionId?: string | null;
+        // P50 06: which purchases may get the item "O banco mostra diferente", and whether it may take another value.
+        sourceRef?: string | null;
+        isSplit?: boolean | null;
+        recurringTransactionId?: string | null;
+        _count?: { shares?: number };
+        settlement?: { id: string } | null;
       } & Partial<Omit<PurchaseFacts, 'type' | 'isRefund'>>>
     >;
   };
@@ -117,6 +131,8 @@ export interface CardImportPlan {
    * writes the reading only while the notification is still PENDING, and the mark only when it did.
    */
   merges: Array<{ notificationId: string; parsed: Record<string, unknown>; mark: { dedupKey: string; text: string; postedAt: Date; parsed: Record<string, unknown>; status: 'DISMISSED' } }>;
+  /** P50 06: the items "O banco mostra diferente" (captures of a line, with `adjust`), one per purchase. */
+  adjusts: Array<{ dedupKey: string; text: string; postedAt: Date; parsed: Record<string, unknown> }>;
   /** Card links that could not be read, with the reason (a Pluggy failure; never a key). */
   failed: Array<{ linkId: string | undefined; itemId: string; reason: string }>;
 }
@@ -137,6 +153,8 @@ export async function planCardImport(input: {
   handled: (lineId: string) => boolean;
   /** Prumo transactions already referenced to a bank line: never offered to another one. */
   takenTransactionIds: ReadonlySet<string>;
+  /** P50 06: Prumo transactions that already had an item "O banco mostra diferente" (any status): never a second one. */
+  adjustedTransactionIds?: ReadonlySet<string>;
   /** A notification of the same move is still waiting in the box (it takes the notification, once). */
   waitingInBox: (type: 'EXPENSE' | 'INCOME', cents: number, day: string) => boolean;
   /** P50 04: the notifications still waiting in the box that a line may complete (none already completed by a posted line). */
@@ -149,7 +167,8 @@ export async function planCardImport(input: {
   postedAt: (day: string) => Date;
 }): Promise<CardImportPlan> {
   const { householdId, db, today } = input;
-  const plan: CardImportPlan = { refRows: [], captures: [], merges: [], failed: [] };
+  const plan: CardImportPlan = { refRows: [], captures: [], merges: [], adjusts: [], failed: [] };
+  const adjusted = input.adjustedTransactionIds ?? new Set<string>();
   const lines: CardLine[] = [];
   const refunds: CardLine[] = [];
   const startOf = new Map<string, string>();
@@ -214,7 +233,21 @@ export async function planCardImport(input: {
           lte: new Date(`${shiftDay(today, INSTALLMENT_MATCH_DAYS)}T00:00:00Z`),
         },
       },
-      select: { id: true, type: true, accountId: true, amount: true, date: true, totalInstallments: true, installmentNumber: true },
+      select: {
+        id: true,
+        type: true,
+        accountId: true,
+        amount: true,
+        date: true,
+        totalInstallments: true,
+        installmentNumber: true,
+        description: true,
+        sourceRef: true,
+        isSplit: true,
+        recurringTransactionId: true,
+        _count: { select: { shares: true } },
+        settlement: { select: { id: true } },
+      },
     })
   )
     .filter((r) => r.type === 'EXPENSE' && !!r.accountId && cards.includes(r.accountId))
@@ -226,6 +259,9 @@ export async function planCardImport(input: {
       day: ymd(r.date),
       total: r.totalInstallments ?? 1,
       number: r.installmentNumber ?? 1,
+      description: r.description ?? '',
+      adjustable: adjustableSource(r.sourceRef),
+      block: amountBlock({ isSplit: r.isSplit, recurringTransactionId: r.recurringTransactionId, shares: r._count?.shares ?? 0, settlement: !!r.settlement }),
     }));
   const cash = prumo.filter((p) => p.total <= 1);
   const parts = prumo.filter((p) => p.total > 1);
@@ -267,9 +303,19 @@ export async function planCardImport(input: {
     if (inst && (inst.number !== 1 || inst.total > MAX_CAPTURE_INSTALLMENTS)) continue;
     if (inst) {
       const total = line.totalCents && line.totalCents >= line.cents ? line.totalCents : line.cents * inst.total;
-      // Prumo has the purchase as one expense of the whole total: another ticket offers the fix (P50 06), no capture here.
-      const asOne = cash.some((p) => !used.has(p.id) && p.accountId === line.accountId && p.cents === total && daysApart(p.day, line.day) <= CARD_MATCH_DAYS);
-      if (asOne) continue;
+      // Prumo has the purchase as one expense of the whole total: no capture of a new purchase. P50 06: the item "O banco
+      // mostra diferente" offers the series (only for a posted line and a purchase from a capture or typed by hand).
+      const asOne = cash.filter((p) => !used.has(p.id) && p.accountId === line.accountId && p.cents === total && daysApart(p.day, line.day) <= CARD_MATCH_DAYS);
+      if (asOne.length > 0) {
+        const target = line.posted ? nearest(asOne.filter((p) => p.adjustable), line.day) : undefined;
+        if (target) {
+          used.add(target.id);
+          if (!adjusted.has(target.id)) {
+            plan.adjusts.push(adjustCapture(line, { transactionId: target.id, kind: 'INSTALLMENTS', installments: inst.total, prumo: prumoOf(target) }, { total, installments: inst.total, billMonth: inst.billMonth }));
+          }
+        }
+        continue;
+      }
       open.push({ line, series: { total, installments: inst.total, billMonth: inst.billMonth } });
       continue;
     }
@@ -333,8 +379,36 @@ export async function planCardImport(input: {
     if (input.waitingInBox('INCOME', line.cents, line.day)) continue;
     plan.captures.push(refundCapture(line, reading));
   }
+  // P50 06: a purchase of another value at the same store on the same day, one candidate on each side (no exact pair).
+  const otherValue = (line: CardLine) =>
+    cash.filter((p) => !used.has(p.id) && p.adjustable && p.accountId === line.accountId && p.day === line.day && p.cents !== line.cents && samePlace(p.description, line.description));
+  const amountLines = open.filter(({ line, series }) => !series && line.posted && !merged.has(line.id)).map(({ line }) => line);
+  const amountTargets = new Map<string, (typeof cash)[number]>();
+  for (const line of amountLines) {
+    const mine = otherValue(line);
+    if (mine.length !== 1) continue;
+    const target = mine[0]!;
+    if (amountLines.filter((other) => otherValue(other).some((p) => p.id === target.id)).length !== 1) continue;
+    amountTargets.set(line.id, target);
+  }
+  for (const [lineId, target] of amountTargets) {
+    used.add(target.id);
+    if (adjusted.has(target.id)) continue;
+    const line = amountLines.find((l) => l.id === lineId)!;
+    plan.adjusts.push(
+      adjustCapture(line, {
+        transactionId: target.id,
+        kind: 'AMOUNT',
+        bankAmountCents: line.cents,
+        ...(target.block ? { blocked: target.block } : {}),
+        prumo: prumoOf(target),
+      }),
+    );
+  }
   for (const { line, series } of open) {
     if (merged.has(line.id) || !line.posted) continue;
+    // P50 06: the line is about a purchase Prumo has (the item, or the purchase already had one): no new purchase.
+    if (amountTargets.has(line.id)) continue;
     if (line.day < startOf.get(line.accountId)!) continue;
     if (series) {
       if (input.waitingInBox('EXPENSE', series.total, line.day) || input.waitingInBox('EXPENSE', line.cents, line.day)) continue;
@@ -442,6 +516,16 @@ export async function planCardImport(input: {
         refundCandidates: refundCandidates(line, purchases).slice(0, MAX_REFUND_CANDIDATES).map(originRef),
       }),
     };
+  }
+
+  function prumoOf(row: { cents: number; day: string; description: string }): CaptureAdjust['prumo'] {
+    return { amountCents: row.cents, date: row.day, description: row.description };
+  }
+
+  /** P50 06: the item "O banco mostra diferente": the capture of the line (what the bank says), with the fix offered. */
+  function adjustCapture(line: CardLine, adjust: CaptureAdjust, series?: { total: number; installments: number; billMonth: string | null }): CardImportPlan['adjusts'][number] {
+    const base = capture(line, series);
+    return { ...base, parsed: { ...base.parsed, adjust } };
   }
 
   /** P50 07: the capture of a refund line, with its probable purchase. */

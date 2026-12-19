@@ -20,6 +20,7 @@ import {
   createCapturesSchema,
   deviceCaptureActionSchema,
   linkCaptureSchema,
+  applyAdjustSchema,
   listCapturesQuerySchema,
   possibleMatchesQuerySchema,
   cardRuleSchema,
@@ -29,6 +30,7 @@ import {
 import * as capturesService from './captures.service.js';
 import * as xp from './captures.xp.js';
 import * as capturePayment from './captures.payment.js';
+import { applyCaptureAdjust } from './captures.adjust.js';
 import { findPossibleMatches } from './capture-existing-match.js';
 import { autoConfirmYields } from './capture-yield.js';
 
@@ -330,6 +332,29 @@ export async function captureRoutes(app: FastifyInstance) {
     await requireEditor(request, householdId);
     const result = await capturesService.linkCaptureToTransaction({ householdId, userId: user.id }, id, input.transactionId);
     return reply.send({ success: true, data: { created: false, capture: result.capture, transaction: result.transaction } });
+  });
+
+  /** POST /captures/:id/apply-adjust : P50 06, the item "O banco mostra diferente" is applied or kept (nothing is created). */
+  app.post('/:id/apply-adjust', {
+    ...jwt,
+    schema: {
+      ...jwtRoute,
+      description:
+        'Close the item "O banco mostra diferente" of a purchase already in the books (EDITOR+). Body { action: "apply" | "keep", acknowledgePaidInvoices? }. ' +
+        'apply: INSTALLMENTS replans the purchase in N installments (the rules and refusals of PUT /transactions/:id/installment-plan), AMOUNT writes the bank value ' +
+        '(409 CAPTURE_ADJUST_BLOCKED for a purchase split with people, an installment or a recurrence); the capture becomes CONFIRMED tied to the purchase. ' +
+        'keep: nothing changes in the purchase; the capture is DISMISSED. Both reference the bank line, so it is not offered again. Repeating the same action answers 200.',
+      response: { 200: objectResponse },
+    },
+  }, async (request, reply) => {
+    const { id } = captureIdParamSchema.parse(request.params);
+    const query = captureActionQuerySchema.parse(request.query);
+    const input = applyAdjustSchema.parse(request.body);
+    const authUser = getAuthUser(request);
+    const user = await getUserByFirebaseUid(authUser.uid, authUser.email);
+    const householdId = await resolveHousehold(request, query.householdId);
+    await requireEditor(request, householdId);
+    return reply.send({ success: true, data: await applyCaptureAdjust({ householdId, userId: user.id }, id, input) });
   });
 
   /** POST /captures/:id/confirm : creates the transaction (201), or returns the existing one when already confirmed (200). */

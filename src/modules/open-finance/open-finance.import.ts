@@ -34,6 +34,7 @@ import { buildSuggestion, type SuggestionCardRule, type SuggestionRule } from '.
 import { effectiveAccountRules } from '../captures/capture-bank-accounts.js';
 import { bankMergePairs, bankOf, mergedReading, outsideAccountMerge, type MergeBankLine } from '../captures/capture-bank-merge.js';
 import { readingOf } from '../captures/capture-pairing.js';
+import { adjustOf } from '../captures/capture-adjust.js';
 import { estimatedSavingsBalance, splitYieldsByDay, type SavingsConfig } from './open-finance.savings.js';
 import type { PluggyClient } from './pluggy.client.js';
 
@@ -69,6 +70,8 @@ export interface ImportResult {
   /** P50 02: captures of card purchases only the bank saw, and card purchases Prumo had that got the reference. */
   cardDrafts: number;
   cardRefs: number;
+  /** P50 06: items "O banco mostra diferente" (a purchase Prumo has that the bank shows in installments or with another value). */
+  cardAdjusts: number;
   /** P50 02: card accounts that could not be read (the bank accounts were imported anyway). */
   cardFailed: Array<{ itemId: string; reason: string }>;
   /** P50 04: card purchases whose notification, still waiting in the box, took the bank data (no second capture). */
@@ -127,11 +130,10 @@ export async function importOpenFinance(input: {
     select: { ref: true, transactionId: true },
   });
   const referencedLines = new Set(knownRefs.map((r) => r.ref.slice(REF_PREFIX.length)));
-  const knownDrafts = new Set(
-    (await db.capturedNotification.findMany({ where: { householdId, package: OPEN_FINANCE_PACKAGE }, select: { dedupKey: true } })).map(
-      (c) => c.dedupKey,
-    ),
-  );
+  const drafted = await db.capturedNotification.findMany({ where: { householdId, package: OPEN_FINANCE_PACKAGE }, select: { dedupKey: true, parsed: true } });
+  const knownDrafts = new Set(drafted.map((c) => c.dedupKey));
+  // P50 06: the purchases that already had an item "O banco mostra diferente" (pending, applied or kept).
+  const adjustedTransactionIds = new Set(drafted.map((c) => adjustOf(c.parsed)?.transactionId).filter((id): id is string => !!id));
 
   const analysis = await analyzeOpenFinance({
     householdId,
@@ -304,6 +306,7 @@ export async function importOpenFinance(input: {
     today,
     handled: (lineId) => referencedLines.has(lineId) || knownDrafts.has(draftKey(lineId)),
     takenTransactionIds: new Set([...knownRefs.map((r) => r.transactionId), ...refRows.map((r) => r.transactionId)]),
+    adjustedTransactionIds,
     waitingInBox: waitingFor,
     notifications: cardNotifications,
     onMerge: (id) => usedWaiting.add(keyOf.get(id)!),
@@ -311,7 +314,7 @@ export async function importOpenFinance(input: {
     postedAt,
   });
   refRows.push(...card.refRows);
-  captures.push(...card.captures);
+  captures.push(...card.captures, ...card.adjusts);
   merges.push(...card.merges.map((m) => ({ ...m, account: false })));
   let cardMerged = 0;
   let accountMerged = 0;
@@ -399,6 +402,7 @@ export async function importOpenFinance(input: {
     blocked,
     cardDrafts: card.captures.length,
     cardRefs: card.refRows.length,
+    cardAdjusts: card.adjusts.length,
     cardFailed: card.failed.map(({ itemId, reason }) => ({ itemId, reason })),
     cardMerged,
     accountMerged,

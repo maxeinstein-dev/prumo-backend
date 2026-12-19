@@ -23,7 +23,7 @@ vi.mock('./open-finance.import.js', () => ({ importOpenFinance: vi.fn() }));
 
 const HH = '11111111-1111-4111-8111-111111111111';
 const AUTH = { authorization: 'Bearer test' };
-const RESULT = { refs: 2, drafts: 1, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 0, cardRefs: 0, cardFailed: [], cardMerged: 0, accountMerged: 0 };
+const RESULT = { refs: 2, drafts: 1, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 0, cardRefs: 0, cardAdjusts: 0, cardFailed: [], cardMerged: 0, accountMerged: 0 };
 
 let app: FastifyInstance;
 beforeAll(async () => {
