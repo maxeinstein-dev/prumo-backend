@@ -16,6 +16,7 @@ import {
   transactionSummaryQuerySchema,
   batchCreateTransactionsSchema,
   createInstallmentPurchaseSchema,
+  installmentPlanSchema,
   installmentSeriesParamSchema,
   deleteInstallmentSeriesQuerySchema,
   deleteTransactionQuerySchema,
@@ -37,6 +38,7 @@ import * as transactionSplitsService from './transaction-splits.service.js';
 import { assertPayerExpenseUpdate, syncPayerShareInTx } from './payer-expense.js';
 import { convertPayer } from './payer-conversion.js';
 import { settlePayer } from './payer-settle.js';
+import { replanInstallments } from './installment-replan.service.js';
 import { captureLocationOfTransaction } from '../captures/capture-location.query.js';
 
 export async function transactionRoutes(app: FastifyInstance) {
@@ -623,6 +625,47 @@ export async function transactionRoutes(app: FastifyInstance) {
       const result = await convertPayer(existing.householdId, transactionId, input, membership.userId);
       const transaction = result.dryRun ? undefined : await transactionsService.getTransaction(transactionId);
       return reply.send({ success: true, data: { ...result, ...(transaction ? { transaction } : {}) } });
+    }
+  );
+
+  /**
+   * PUT /transactions/:transactionId/installment-plan
+   * P48 04: a card purchase in cash becomes N installments (the row is installment 1, the others are born here, the total
+   * does not change). `preview: true` answers the plan (amount, date, invoice and its state per installment, and the paid
+   * invoices that would change) without writing (EDITOR+).
+   */
+  app.put<{ Params: { transactionId: string } }>(
+    '/:transactionId/installment-plan',
+    {
+      schema: {
+        description: 'Split a card purchase in cash in N installments; preview shows the plan without saving (EDITOR+)',
+        tags: ['Transactions'],
+        security: [{ bearerAuth: [] }],
+        params: {
+          type: 'object',
+          required: ['transactionId'],
+          properties: { transactionId: { type: 'string', format: 'uuid' } },
+        },
+        response: {
+          200: {
+            type: 'object',
+            properties: {
+              success: { type: 'boolean' },
+              data: { type: 'object', additionalProperties: true },
+            },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { transactionId } = transactionIdParamSchema.parse(request.params);
+      const input = installmentPlanSchema.parse(request.body ?? {});
+
+      const existing = await transactionsService.getTransaction(transactionId);
+      await requireEditor(request, existing.householdId);
+
+      const result = await replanInstallments(transactionId, existing.householdId, input);
+      return reply.send({ success: true, data: result });
     }
   );
 

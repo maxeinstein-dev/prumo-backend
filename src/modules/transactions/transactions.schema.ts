@@ -287,6 +287,19 @@ export const createInstallmentPurchaseSchema = z.object({
 export type CreateInstallmentPurchaseInput = z.infer<typeof createInstallmentPurchaseSchema>;
 
 /**
+ * PUT /transactions/:transactionId/installment-plan (P48 04): the new number of installments of a card purchase in cash.
+ * `preview: true` answers the plan and writes nothing. `.strict()`: a field of a later ticket is refused, not ignored.
+ */
+export const installmentPlanSchema = z
+  .object({
+    installments: z.number().int().min(2).max(MAX_PURCHASE_INSTALLMENTS),
+    preview: z.boolean().optional().default(false),
+  })
+  .strict();
+
+export type InstallmentPlanInput = z.infer<typeof installmentPlanSchema>;
+
+/**
  * Delete a series of installments: all of them, or from installment number N on
  */
 /**

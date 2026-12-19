@@ -746,6 +746,34 @@
     "params": []
   },
   {
+    "code": "INSTALLMENT_PLAN_ALREADY_INSTALLMENTS",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "INSTALLMENT_PLAN_NOT_PURCHASE",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "INSTALLMENT_PLAN_PAID_INVOICE",
+    "status": 409,
+    "params": [
+      "month",
+      "count"
+    ]
+  },
+  {
+    "code": "INSTALLMENT_PLAN_REF_TAKEN",
+    "status": 409,
+    "params": []
+  },
+  {
+    "code": "INSTALLMENT_PLAN_SPLIT_NOT_PROPORTIONAL",
+    "status": 409,
+    "params": []
+  },
+  {
     "code": "INSUFFICIENT_ROLE",
     "status": 403,
     "params": []
