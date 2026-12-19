@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { buildSuggestion } from './capture-suggestion.js';
-import { bankLineToReference, bankMergePairs, mergedIntoOf, mergedReading, samePlace, type MergeBankLine, type MergeNotification } from './capture-bank-merge.js';
+import { bankLineToReference, bankMergePairs, isAccountDraft, mergedIntoOf, outsideAccountMerge, mergedReading, samePlace, type MergeBankLine, type MergeNotification } from './capture-bank-merge.js';
 
 /** P50 04: the same card purchase seen by the phone notification and by the bank (Pluggy). Invented names and values. */
 const CARD_A = 'card-a';
@@ -157,5 +157,32 @@ describe('bankLineToReference', () => {
     expect(bankLineToReference({ package: 'com.nu.production', parsed: { bank: { pluggyTransactionId: 'l1', amountCents: 5990, date: '2026-12-08' } } })).toBe('l1');
     expect(bankLineToReference({ package: 'com.nu.production', parsed: { bank: { pluggyTransactionId: 'l1', amountCents: 5990, date: '2026-12-08', pending: true } } })).toBeNull();
     expect(bankLineToReference({ package: 'com.nu.production', parsed: { pluggyTransactionId: 'l2' } })).toBeNull();
+  });
+});
+
+describe('P50 05: what the merge of a bank account may take', () => {
+  const draft = (extra: Record<string, unknown> = {}) => ({
+    package: 'open-finance',
+    parsed: { kind: 'PIX_OUT', type: 'EXPENSE', amountCents: 4500, accountId: 'acc', pluggyTransactionId: 'l1', ...extra },
+  });
+
+  it('a Pix sent or received drafted from the bank, never a side of an own transfer, a yield, a savings move or a mark', () => {
+    expect(isAccountDraft(draft())).toBe(true);
+    expect(isAccountDraft(draft({ kind: 'PIX_IN', type: 'INCOME' }))).toBe(true);
+    expect(isAccountDraft(draft({ pairKey: 'of:l1' }))).toBe(false);
+    expect(isAccountDraft(draft({ kind: 'PIX_IN', yieldDate: '2026-12-01' }))).toBe(false);
+    expect(isAccountDraft(draft({ savingsName: 'Cofrinho Azul' }))).toBe(false);
+    expect(isAccountDraft(draft({ mergedInto: 'n-1' }))).toBe(false);
+    expect(isAccountDraft(draft({ kind: 'CARD_PURCHASE' }))).toBe(false);
+    expect(isAccountDraft({ ...draft(), package: 'com.nu.production' })).toBe(false);
+  });
+
+  it('the notifications that stay out: both sides of an own transfer in the box, and the XP ones', () => {
+    const postedAt = new Date('2026-12-01T13:05:00.000Z');
+    const out = { id: 'out', package: 'com.nu.production', status: 'PENDING', postedAt, parsed: { kind: 'PIX_OUT', amountCents: 9000 } };
+    const inn = { id: 'in', package: 'com.mercadopago.wallet', status: 'PENDING', postedAt, parsed: { kind: 'PIX_IN', amountCents: 9000, warning: 'POSSIBLE_OWN_TRANSFER' } };
+    const alone = { id: 'alone', package: 'com.nu.production', status: 'PENDING', postedAt, parsed: { kind: 'PIX_OUT', amountCents: 4500 } };
+    const xp = { id: 'xp', package: 'br.com.xp.carteira', status: 'PENDING', postedAt, parsed: { kind: 'XP_DIVIDEND', amountCents: 100 } };
+    expect([...outsideAccountMerge([out, inn, alone, xp])].sort()).toEqual(['in', 'out', 'xp']);
   });
 });

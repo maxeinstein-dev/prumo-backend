@@ -42,6 +42,8 @@ export interface JobSummary {
   cardRefs: number;
   /** P50 04: card purchases whose notification, waiting in the box, took the bank data. */
   cardMerged: number;
+  /** P50 05: Pix of a bank account whose notification, waiting in the box, took the bank data. */
+  accountMerged: number;
   /** Fixed income anchors from Pluggy; `warnings.error` counts a household whose sync threw. */
   fixedIncome: Omit<FixedIncomeSyncResult, 'warnings'> & { warnings: Record<string, number> };
 }
@@ -51,7 +53,7 @@ export function importLine(s: JobSummary): string {
   return (
     `[OpenFinanceJob] households: ${s.households}, references: ${s.refs}, drafts: ${s.drafts}, ` +
     `transfer drafts: ${s.transferDrafts}, yield drafts: ${s.yieldDrafts}, card drafts: ${s.cardDrafts}, card references: ${s.cardRefs}, ` +
-    `card merged into notifications: ${s.cardMerged}`
+    `card merged into notifications: ${s.cardMerged}, account merged into notifications: ${s.accountMerged}`
   );
 }
 
@@ -84,7 +86,7 @@ export async function runOpenFinanceJob(input: {
   ).map((row) => row.householdId);
 
   const summary: JobSummary = {
-    households: households.length, refs: 0, drafts: 0, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 0, cardRefs: 0, cardMerged: 0,
+    households: households.length, refs: 0, drafts: 0, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 0, cardRefs: 0, cardMerged: 0, accountMerged: 0,
     fixedIncome: { accounts: 0, positions: 0, written: 0, unchanged: 0, warnings: {} },
   };
   const fi = summary.fixedIncome;
@@ -104,6 +106,7 @@ export async function runOpenFinanceJob(input: {
       summary.cardDrafts += result.cardDrafts ?? 0;
       summary.cardRefs += result.cardRefs ?? 0;
       summary.cardMerged += result.cardMerged ?? 0;
+      summary.accountMerged += result.accountMerged ?? 0;
       for (const f of result.cardFailed ?? []) problems.push(`card of connection ${f.itemId.slice(0, 8)}: ${f.reason}`);
     } catch (error) {
       problems.push(`household ${householdId.slice(0, 8)}: ${error instanceof Error ? error.message : 'unknown error'}`);
