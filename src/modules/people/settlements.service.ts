@@ -1,3 +1,4 @@
+import type { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { CodedError, NotFoundError, PersonIsSelfError } from '../../shared/errors/app-error.js';
 import { CategoryName, CategoryType, TransactionType, getCategoriesByType } from '../../shared/enums/index.js';
@@ -99,6 +100,42 @@ async function resolveCategory(householdId: string, type: 'INCOME' | 'EXPENSE', 
   return requested;
 }
 
+const LINK_TAKEN = { code: 'SETTLEMENT_LINK_TAKEN', message: 'That transaction is already linked to a settlement' } as const;
+
+/**
+ * Saves a settlement that links an existing transaction, under the row lock of the transaction (by id and household)
+ * and in the database transaction that writes the settlement. An update of the transaction takes the same lock before
+ * its guard (assertUpdateKeepsShares, in its beforeWrite), so a change of the type either finished before (and is what
+ * is checked here) or waits and then sees this settlement.
+ */
+async function linkExistingTransaction(
+  householdId: string,
+  linkedId: string,
+  direction: SettlementDirection,
+  data: Omit<Prisma.SettlementUncheckedCreateInput, 'transactionId' | 'createdTransaction'>,
+) {
+  const type = settlementTransactionType(direction);
+  return conflictOnUnique(LINK_TAKEN, { code: 'SETTLEMENT_PERSON_REMOVED', message: 'The person was removed meanwhile; try again' }, () =>
+    prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<Array<{ type: string; paid_by_person_id?: string | null }>>`SELECT type::text AS type, paid_by_person_id FROM transactions WHERE id = ${linkedId}::uuid AND household_id = ${householdId}::uuid FOR UPDATE`;
+      const transaction = locked[0];
+      if (!transaction) throw new NotFoundError('Transaction');
+      // An expense another person paid is settled by the person's balance, never by a payment linked to it (P44)
+      if (transaction.paid_by_person_id) throw new CodedError('SETTLEMENT_LINK_PAID_BY_OTHER', 'That expense was paid by another person: it cannot be linked to a settlement');
+      if (transaction.type !== type) {
+        throw new CodedError(
+          type === 'INCOME' ? 'SETTLEMENT_LINK_NEEDS_INCOME' : 'SETTLEMENT_LINK_NEEDS_EXPENSE',
+          `A ${direction === 'RECEIVED' ? 'received' : 'paid'} settlement links an ${type.toLowerCase()} transaction`,
+        );
+      }
+      if (await tx.settlement.findFirst({ where: { transactionId: linkedId }, select: { id: true } })) {
+        throw new CodedError(LINK_TAKEN.code, LINK_TAKEN.message);
+      }
+      return tx.settlement.create({ data: { ...data, transactionId: linkedId, createdTransaction: false } });
+    }),
+  );
+}
+
 /**
  * Registers money that changed hands with a person.
  *
@@ -122,30 +159,26 @@ export async function createSettlement(
   if (amountCents < 1) throw new CodedError('SETTLEMENT_AMOUNT_INVALID', 'Amount must be at least 0.01');
   const date = parseLocalDateString(input.date);
   const type = settlementTransactionType(input.direction);
-  const linked = { code: 'SETTLEMENT_LINK_TAKEN', message: 'That transaction is already linked to a settlement' } as const;
+
+  const data = {
+    householdId,
+    personId,
+    direction: input.direction,
+    amount: decimalFromCents(amountCents),
+    date,
+    note: input.note ? input.note : null,
+  };
+
+  if (input.transactionId) {
+    const row = await linkExistingTransaction(householdId, input.transactionId, input.direction, data);
+    const entry = await prisma.transaction.findFirst({ where: { id: input.transactionId, householdId }, select: ORIGIN_SELECT });
+    return toDto(row, originOf(row, entry));
+  }
 
   let transactionId: string | null = null;
   let createdTransactionId: string | null = null;
 
-  if (input.transactionId) {
-    const transaction = await prisma.transaction.findFirst({
-      where: { id: input.transactionId, householdId },
-      select: { id: true, type: true, paidByPersonId: true },
-    });
-    if (!transaction) throw new NotFoundError('Transaction');
-    // An expense another person paid is settled by the person's balance, never by a payment linked to it (P44)
-    if (transaction.paidByPersonId) throw new CodedError('SETTLEMENT_LINK_PAID_BY_OTHER', 'That expense was paid by another person: it cannot be linked to a settlement');
-    if (transaction.type !== type) {
-      throw new CodedError(
-        type === 'INCOME' ? 'SETTLEMENT_LINK_NEEDS_INCOME' : 'SETTLEMENT_LINK_NEEDS_EXPENSE',
-        `A ${input.direction === 'RECEIVED' ? 'received' : 'paid'} settlement links an ${type.toLowerCase()} transaction`,
-      );
-    }
-    if (await prisma.settlement.findFirst({ where: { transactionId: transaction.id }, select: { id: true } })) {
-      throw new CodedError(linked.code, linked.message);
-    }
-    transactionId = transaction.id;
-  } else if (input.createTransaction) {
+  if (input.createTransaction) {
     const categoryName = await resolveCategory(householdId, type, input.createTransaction.categoryName);
     const created = await createTransaction({
       householdId,
@@ -167,19 +200,8 @@ export async function createSettlement(
 
   let row;
   try {
-    row = await conflictOnUnique(linked, { code: 'SETTLEMENT_PERSON_REMOVED', message: 'The person was removed meanwhile; try again' }, () =>
-      prisma.settlement.create({
-        data: {
-          householdId,
-          personId,
-          direction: input.direction,
-          amount: decimalFromCents(amountCents),
-          date,
-          transactionId,
-          createdTransaction: createdTransactionId !== null,
-          note: input.note ? input.note : null,
-        },
-      }),
+    row = await conflictOnUnique(LINK_TAKEN, { code: 'SETTLEMENT_PERSON_REMOVED', message: 'The person was removed meanwhile; try again' }, () =>
+      prisma.settlement.create({ data: { ...data, transactionId, createdTransaction: createdTransactionId !== null } }),
     );
   } catch (error) {
     if (createdTransactionId) {

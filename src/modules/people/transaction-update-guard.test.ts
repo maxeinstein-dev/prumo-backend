@@ -6,7 +6,7 @@ import { errorHandler } from '../../shared/errors/error-handler.js';
 import { requireEditor } from '../../shared/middleware/authorization.middleware.js';
 import { transactionRoutes } from '../transactions/transactions.routes.js';
 import * as transactionsService from '../transactions/transactions.service.js';
-import { resetStore, seedPerson, seedSettlement, seedShare, seedTransaction } from './__fixtures__/people-fake-db.js';
+import { fakePrisma, resetStore, seedPerson, seedSettlement, seedShare, seedTransaction } from './__fixtures__/people-fake-db.js';
 import { assertUpdateKeepsShares } from './shares.service.js';
 
 vi.mock('../../shared/db/prisma.js', async () => ({
@@ -34,6 +34,18 @@ const TX = '11111111-1111-4111-8111-111111111111';
 const mockedGet = vi.mocked(transactionsService.getTransaction);
 const mockedUpdate = vi.mocked(transactionsService.updateTransaction);
 
+/** Updates that got past the guard: the fake runs `beforeWrite` as the real service does, inside its transaction. */
+let written = 0;
+type Hooks = { beforeWrite?: (tx: unknown) => Promise<void> };
+function updateRunsBeforeWrite(between?: () => void) {
+  mockedUpdate.mockImplementation((async (_id: string, _household: string, _input: unknown, options?: Hooks) => {
+    between?.();
+    await options?.beforeWrite?.(fakePrisma);
+    written += 1;
+    return { id: TX };
+  }) as never);
+}
+
 function error(message: RegExp) {
   return expect.objectContaining({ statusCode: 400, message: expect.stringMatching(message) });
 }
@@ -51,6 +63,8 @@ function setup(type: 'EXPENSE' | 'INCOME' = 'EXPENSE') {
 beforeEach(() => {
   resetStore();
   vi.clearAllMocks();
+  written = 0;
+  updateRunsBeforeWrite();
 });
 
 describe('assertUpdateKeepsShares', () => {
@@ -113,7 +127,6 @@ describe('PATCH /transactions/:transactionId', () => {
   beforeEach(() => {
     vi.mocked(requireEditor).mockResolvedValue({} as never);
     mockedGet.mockResolvedValue({ id: TX, householdId: HH, type: 'EXPENSE', amount: 100 } as never);
-    mockedUpdate.mockResolvedValue({ id: TX } as never);
   });
 
   const patch = (payload: unknown) =>
@@ -124,21 +137,43 @@ describe('PATCH /transactions/:transactionId', () => {
     const res = await patch({ amount: 50 });
     expect(res.statusCode).toBe(400);
     expect(res.json().error.message).toMatch(/50\.00.*60\.00.*Reduce the shares first/);
-    expect(mockedUpdate).not.toHaveBeenCalled();
+    expect(written).toBe(0);
   });
 
   it('answers 400 when an expense with shares becomes an income', async () => {
     setup();
     const res = await patch({ type: 'INCOME' });
     expect(res.statusCode).toBe(400);
-    expect(mockedUpdate).not.toHaveBeenCalled();
+    expect(written).toBe(0);
   });
 
   it('updates normally when the shares still fit, or when nothing relevant changes', async () => {
     setup();
     expect((await patch({ amount: 80 })).statusCode).toBe(200);
     expect((await patch({ description: 'x', notes: 'y' })).statusCode).toBe(200);
-    expect(mockedUpdate).toHaveBeenCalledTimes(2);
+    expect(written).toBe(2);
+  });
+
+  it('checks the shares under the row lock: a share written after the route read the transaction is seen', async () => {
+    const bia = seedPerson({ householdId: HH, name: 'Bia' });
+    seedTransaction({ id: TX, householdId: HH, amount: 100 });
+    // A PUT of shares lands between the route's read and the moment the update has locked the row
+    updateRunsBeforeWrite(() => seedShare({ householdId: HH, transactionId: TX, personId: bia.id, amount: 80 }));
+    const res = await patch({ amount: 30 });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.message).toMatch(/30\.00.*80\.00.*Reduce the shares first/);
+    expect(written).toBe(0);
+  });
+
+  it('checks the settlement under the row lock: one linked after the route read the transaction holds the type', async () => {
+    const bia = seedPerson({ householdId: HH, name: 'Bia' });
+    seedTransaction({ id: TX, householdId: HH, type: 'INCOME', amount: 100 });
+    mockedGet.mockResolvedValue({ id: TX, householdId: HH, type: 'INCOME', amount: 100 } as never);
+    updateRunsBeforeWrite(() => seedSettlement({ householdId: HH, personId: bia.id, amount: 100, direction: 'RECEIVED', transactionId: TX }));
+    const res = await patch({ type: 'EXPENSE' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('SETTLEMENT_LINK_KEEPS_INCOME');
+    expect(written).toBe(0);
   });
 
   it('checks the role first: a viewer gets 403, not the shares message', async () => {
@@ -213,6 +248,6 @@ describe('assertUpdateKeepsShares: round 2', () => {
     const res = await app.inject({ method: 'PATCH', url: `/transactions/${TX}`, payload: { type: 'EXPENSE' }, headers: { authorization: 'Bearer t' } });
     await app.close();
     expect(res.statusCode).toBe(400);
-    expect(mockedUpdate).not.toHaveBeenCalled();
+    expect(written).toBe(0);
   });
 });

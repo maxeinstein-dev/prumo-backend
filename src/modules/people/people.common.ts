@@ -80,6 +80,8 @@ export interface KeyRow {
 
 /** `person_aliases.key` is VARCHAR(100); normalization can lengthen a label (NFD of Hangul triples it). */
 export const MAX_KEY_LENGTH = 100;
+/** Aliases a person can have: the create and update bodies are capped here, and a rename trims to it. */
+export const MAX_ALIASES = 20;
 /** A household's people: the free-text matcher and the alias scans are sized for this. */
 export const MAX_PEOPLE_PER_HOUSEHOLD = 500;
 

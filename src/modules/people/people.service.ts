@@ -2,7 +2,7 @@ import { prisma } from '../../shared/db/prisma.js';
 import { CodedError, NotFoundError } from '../../shared/errors/app-error.js';
 import { storedDateString } from '../transactions/maxfin-import.helpers.js';
 import { buildLedger, compareLedgerRows, computeBalance, type BalanceCents } from './balance.js';
-import { MAX_PEOPLE_PER_HOUSEHOLD, buildKeyRows, conflictOnUnique, isLinkedTo, labelKey, peopleLimitReached, type Db } from './people.common.js';
+import { MAX_ALIASES, MAX_PEOPLE_PER_HOUSEHOLD, buildKeyRows, conflictOnUnique, isLinkedTo, labelKey, peopleLimitReached, type Db } from './people.common.js';
 import type { LedgerEntryDto, LedgerPage, PersonBalanceDto, PersonDto } from './people.types.js';
 import { fromCents, storedToCents } from './money.js';
 
@@ -50,6 +50,16 @@ async function loadAliasRows(db: Db, householdId: string): Promise<AliasRow[]> {
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     select: { personId: true, label: true, key: true, isName: true },
   });
+}
+
+/**
+ * The rows of a person's lookup keys, with creation times one millisecond apart: rows written in one statement would
+ * share a timestamp and come back in id (random) order, and that order is what says which aliases are the most recent
+ * when a rename has to trim the list.
+ */
+function aliasInsertData(householdId: string, personId: string, rows: ReadonlyArray<{ label: string; key: string; isName: boolean }>) {
+  const base = Date.now();
+  return rows.map((r, index) => ({ householdId, personId, label: r.label, key: r.key, isName: r.isName, createdAt: new Date(base + index) }));
 }
 
 /** The person of the household, or 404. Nothing outside the household is ever readable through here. */
@@ -104,9 +114,7 @@ export async function createPerson(input: { householdId: string; name: string; a
         throw peopleLimitReached();
       }
       const person = await tx.person.create({ data: { householdId, name: rows[0]!.label } });
-      await tx.personAlias.createMany({
-        data: rows.map((r) => ({ householdId, personId: person.id, label: r.label, key: r.key, isName: r.isName })),
-      });
+      await tx.personAlias.createMany({ data: aliasInsertData(householdId, person.id, rows) });
       return toPersonDto(person, rows.map((r) => ({ ...r, personId: person.id })), viewerUserId);
     }),
   );
@@ -172,13 +180,14 @@ export async function updatePerson(
         const aliases = input.aliases ?? current.filter((a) => !a.isName).map((a) => a.label);
         // A rename keeps answering to the old name (notes and sheets still say it); buildKeyRows drops it when it
         // is only a change of case or accents
-        const rows = buildKeyRows(name, name === person.name ? aliases : [...aliases, person.name]);
+        const built = buildKeyRows(name, name === person.name ? aliases : [...aliases, person.name]);
+        // Every rename adds the old name, so the list would outgrow what the update body accepts: keep the most recent
+        // aliases (the old name is last; buildKeyRows already dropped repeats) up to the cap
+        const rows = [built[0]!, ...built.slice(1).slice(-MAX_ALIASES)];
         name = rows[0]!.label;
         await assertKeysFree(tx, householdId, rows.map((r) => r.key), personId);
         await tx.personAlias.deleteMany({ where: { personId } });
-        await tx.personAlias.createMany({
-          data: rows.map((r) => ({ householdId, personId, label: r.label, key: r.key, isName: r.isName })),
-        });
+        await tx.personAlias.createMany({ data: aliasInsertData(householdId, personId, rows) });
         aliasRows = rows.map((r) => ({ ...r, personId }));
       }
 

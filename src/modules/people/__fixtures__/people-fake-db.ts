@@ -266,8 +266,9 @@ export const fakePrisma = {
     const sql = strings.join('?');
     if (!sql.includes('FOR UPDATE')) throw new Error(`Unexpected raw query: ${sql}`);
     if (sql.includes('FROM transactions')) {
-      const row = store.transaction!.find((t) => t.id === values[0]);
-      return row ? [{ amount: { toString: () => String(row.amount) }, type: row.type }] : [];
+      // The lock of a settlement link also names the household (values[1])
+      const row = store.transaction!.find((t) => t.id === values[0] && (values[1] === undefined || t.householdId === values[1]));
+      return row ? [{ amount: { toString: () => String(row.amount) }, type: row.type, ...(row.paidByPersonId ? { paid_by_person_id: row.paidByPersonId } : {}) }] : [];
     }
     if (sql.includes('FROM people')) {
       const row = store.person!.find((t) => t.id === values[0]);

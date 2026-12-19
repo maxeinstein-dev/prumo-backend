@@ -15,7 +15,7 @@ import {
   seedTransaction,
 } from './__fixtures__/people-fake-db.js';
 import { createPerson, deletePerson, getLedger, listBalances, listPeople, updatePerson } from './people.service.js';
-import { createSettlementSchema } from './people.schema.js';
+import { aliasList, createSettlementSchema, type PutSharesInput } from './people.schema.js';
 import { createSettlement, deleteSettlement, listSettlements } from './settlements.service.js';
 import { getTransactionShares, previewTransactionShares, putTransactionShares } from './shares.service.js';
 
@@ -315,6 +315,24 @@ describe('transaction shares', () => {
     expect(result.myPart).toBe(100);
   });
 
+  it('the preview and the stored shares report the same my part, in both directions', async () => {
+    const { bia, caio, tx } = await setup();
+    await putTransactionShares(HH, tx.id, { direction: 'THEY_OWE_ME', strategy: 'exact', entries: [{ personId: bia.id, amount: 40 }] });
+
+    // What I owe them does not reduce my part: previewing it leaves 100 - 40 = 60, as the save does
+    const owe: PutSharesInput = { direction: 'I_OWE_THEM', strategy: 'exact', entries: [{ personId: caio.id, amount: 10 }] };
+    expect((await previewTransactionShares(HH, tx.id, owe)).myPart).toBe(60);
+    expect((await putTransactionShares(HH, tx.id, owe)).myPart).toBe(60);
+    expect((await getTransactionShares(HH, tx.id)).myPart).toBe(60);
+
+    // The same direction replaces what they owe me: the preview counts the new parts, not the stored ones
+    const theirs: PutSharesInput = { direction: 'THEY_OWE_ME', strategy: 'exact', entries: [{ personId: bia.id, amount: 25 }] };
+    expect((await previewTransactionShares(HH, tx.id, theirs)).myPart).toBe(75);
+    expect((await putTransactionShares(HH, tx.id, theirs)).myPart).toBe(75);
+    // and an empty list in the other direction changes nothing about it
+    expect((await previewTransactionShares(HH, tx.id, { direction: 'I_OWE_THEM', strategy: 'exact', entries: [] })).myPart).toBe(75);
+  });
+
   it('previews without writing anything', async () => {
     const { bia, tx } = await setup();
     const preview = await previewTransactionShares(HH, tx.id, { direction: 'THEY_OWE_ME', strategy: 'equal', entries: [{ personId: bia.id }] });
@@ -483,6 +501,25 @@ describe('settlements', () => {
     const income = seedTransaction({ householdId: HH, type: 'INCOME', amount: 80 });
     fakePrisma.settlement.create.mockRejectedValueOnce(Object.assign(new Error('dup'), { code: 'P2002' }));
     await expect(createSettlement(HH, bia.id, { ...base, direction: 'RECEIVED', transactionId: income.id })).rejects.toEqual(error(409));
+  });
+
+  it('links under the row lock of the transaction, and checks the type it finds there', async () => {
+    const { bia } = await setup();
+    const income = seedTransaction({ householdId: HH, type: 'INCOME', amount: 80 });
+    // An update changed the type after the first read and before the lock was granted
+    fakePrisma.$queryRaw.mockImplementationOnce(async () => {
+      rowsOf('transaction').find((t) => t.id === income.id)!.type = 'EXPENSE';
+      return [{ type: 'EXPENSE', paid_by_person_id: null }] as never;
+    });
+
+    await expect(createSettlement(HH, bia.id, { ...base, direction: 'RECEIVED', transactionId: income.id })).rejects.toEqual(error(400, /income transaction/));
+    expect(rowsOf('settlement')).toHaveLength(0);
+
+    const sql = (fakePrisma.$queryRaw.mock.calls[0]![0] as unknown as string[]).join('?');
+    expect(sql).toMatch(/FROM transactions WHERE id = \?::uuid AND household_id = \?::uuid FOR UPDATE/);
+    // taken inside the database transaction that writes the settlement
+    const orders = fakePrisma.$transaction.mock.invocationCallOrder;
+    expect(orders[orders.length - 1]!).toBeLessThan(fakePrisma.$queryRaw.mock.invocationCallOrder[0]!);
   });
 
   it('rejects a linked transaction of the wrong type or of another household', async () => {
@@ -767,6 +804,25 @@ describe('names and keys', () => {
     for (let i = 0; i < 500; i++) seedPerson({ householdId: HH, name: `Pessoa ${i}` });
     await expect(createPerson({ householdId: HH, name: 'A mais' })).rejects.toEqual(error(400, /at most 500/));
     await expect(createPerson({ householdId: OTHER, name: 'A mais' })).resolves.toMatchObject({ name: 'A mais' });
+  });
+
+  it('many renames keep at most 20 aliases, the most recent ones, without repeating, oldest dropped first', async () => {
+    const person = await createPerson({ householdId: HH, name: 'Nome 0' });
+    let last = person;
+    for (let i = 1; i <= 25; i += 1) last = await updatePerson(HH, person.id, { name: `Nome ${i}` });
+    expect(last.name).toBe('Nome 25');
+    expect(last.aliases).toEqual(Array.from({ length: 20 }, (_, i) => `Nome ${i + 5}`));
+    // what the list shows is what is stored, and an update that sends it back is within the body's limit
+    expect((await listPeople(HH))[0]!.aliases).toEqual(last.aliases);
+    expect(aliasList.safeParse(last.aliases).success).toBe(true);
+    await expect(updatePerson(HH, person.id, { aliases: last.aliases })).resolves.toMatchObject({ aliases: last.aliases });
+    // going back to a name it already answers to does not repeat it
+    const back = await updatePerson(HH, person.id, { name: 'Nome 10' });
+    expect(back.aliases.filter((a) => a === 'Nome 10')).toEqual([]);
+    expect(back.aliases).toHaveLength(20);
+    expect(new Set(back.aliases).size).toBe(20);
+    // a dropped name is free again
+    await expect(createPerson({ householdId: HH, name: 'Nome 0' })).resolves.toMatchObject({ name: 'Nome 0' });
   });
 
   it('a rename keeps the old name as an alias, unless only the case or accents change', async () => {
