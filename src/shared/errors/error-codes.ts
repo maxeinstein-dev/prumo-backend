@@ -102,6 +102,11 @@ export const ERROR_CODES = {
   TRANSACTION_REFUND_TARGET_NOT_FOUND: { status: 400 },
   TRANSACTION_REFUND_TARGET_NOT_PURCHASE: { status: 400 },
   TRANSACTION_REFUND_OVER_PURCHASE: { status: 400, params: ['remaining'] },
+  // The life of a purchase with linked refunds (P48 02): its amount cannot go below what was refunded (`minimum`, in
+  // reais), it cannot become something else, and deleting it says what to do with the refunds (`count` of them)
+  TRANSACTION_PURCHASE_BELOW_REFUNDED: { status: 400, params: ['minimum'] },
+  TRANSACTION_REFUNDED_PURCHASE_TYPE: { status: 400 },
+  TRANSACTION_PURCHASE_HAS_REFUNDS: { status: 409, params: ['count'] },
   TRANSACTION_COMPETENCE_TYPE: { status: 400 },
   TRANSACTION_COMPETENCE_OUT_OF_RANGE: { status: 400, params: ['months'] },
   TRANSACTION_TYPE_CHANGE_NOT_ALLOWED: { status: 400 },

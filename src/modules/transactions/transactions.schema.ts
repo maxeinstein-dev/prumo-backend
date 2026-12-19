@@ -282,6 +282,12 @@ export type CreateInstallmentPurchaseInput = z.infer<typeof createInstallmentPur
 /**
  * Delete a series of installments: all of them, or from installment number N on
  */
+/**
+ * DELETE /transactions/:transactionId?refunds=delete|keep (P48 02): what to do with the refunds linked to a purchase.
+ * `delete` deletes them too; `keep` leaves them as loose refunds. Without it, a purchase with linked refunds is refused.
+ */
+export const deleteTransactionQuerySchema = z.object({ refunds: z.enum(['delete', 'keep']).optional() });
+
 export const installmentSeriesParamSchema = z.object({ installmentId: z.string().min(1).max(100) });
 export const deleteInstallmentSeriesQuerySchema = z.object({
   householdId: z.string().uuid().optional(), // Optional - the personal household when not provided

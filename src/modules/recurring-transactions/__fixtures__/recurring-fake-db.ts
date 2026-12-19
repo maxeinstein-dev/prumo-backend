@@ -213,6 +213,11 @@ function table(name: string) {
         return out;
       });
     }),
+    // P48 02: the sum and count of the refunds of a purchase (refund-link.ts); amounts are plain numbers here
+    aggregate: vi.fn(async (args: { where?: Where }) => {
+      const found = rows().filter((r) => matches(r, args.where));
+      return { _sum: { amount: found.length ? found.reduce((sum, r) => sum + Number(r.amount ?? 0), 0) : null }, _count: { _all: found.length } };
+    }),
     createMany: vi.fn(async (args: { data: Record<string, unknown>[] }) => {
       for (const data of args.data) {
         const row = build(name, data);

@@ -2017,6 +2017,25 @@
     "params": []
   },
   {
+    "code": "TRANSACTION_PURCHASE_BELOW_REFUNDED",
+    "status": 400,
+    "params": [
+      "minimum"
+    ]
+  },
+  {
+    "code": "TRANSACTION_PURCHASE_HAS_REFUNDS",
+    "status": 409,
+    "params": [
+      "count"
+    ]
+  },
+  {
+    "code": "TRANSACTION_REFUNDED_PURCHASE_TYPE",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "TRANSACTION_REFUND_LINK_NOT_REFUND",
     "status": 400,
     "params": []
