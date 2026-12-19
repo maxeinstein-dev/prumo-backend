@@ -929,9 +929,31 @@
     "params": []
   },
   {
+    "code": "OPEN_FINANCE_ITEM_NOT_FOUND",
+    "status": 404,
+    "params": []
+  },
+  {
+    "code": "OPEN_FINANCE_LINK_REPEATED",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "OPEN_FINANCE_LINK_TAKEN",
+    "status": 409,
+    "params": []
+  },
+  {
     "code": "OPEN_FINANCE_NOT_CONFIGURED",
     "status": 503,
     "params": []
+  },
+  {
+    "code": "OPEN_FINANCE_SAVINGS_NAME_REPEATED",
+    "status": 400,
+    "params": [
+      "name"
+    ]
   },
   {
     "code": "OPEN_FINANCE_UNAVAILABLE",

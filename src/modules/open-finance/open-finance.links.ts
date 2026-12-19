@@ -10,7 +10,7 @@
  * - addItem / replaceItem / removeItem manage the items; replaceItem keeps the account links (Pluggy may change the item
  *   id when the user renews the authorization).
  */
-import { BadRequestError, ConflictError, NotFoundError } from '../../shared/errors/app-error.js';
+import { CodedError, NotFoundError } from '../../shared/errors/app-error.js';
 import { PluggyError, type PluggyAccount, type PluggyClient } from './pluggy.client.js';
 
 interface LinkRow {
@@ -112,10 +112,10 @@ export async function replaceAccountLinks(input: { householdId: string; db: Link
   const { householdId, db, links } = input;
 
   const pluggyIds = links.map((link) => link.pluggyAccountId);
-  if (new Set(pluggyIds).size !== pluggyIds.length) throw new BadRequestError('The same Pluggy account appears twice');
+  if (new Set(pluggyIds).size !== pluggyIds.length) throw new CodedError('OPEN_FINANCE_LINK_REPEATED', 'The same Pluggy account appears twice');
   const accountIds = links.map((link) => link.accountId);
   if (new Set(accountIds).size !== accountIds.length) {
-    throw new BadRequestError('Two Pluggy accounts cannot feed the same Prumo account');
+    throw new CodedError('OPEN_FINANCE_LINK_REPEATED', 'Two Pluggy accounts cannot feed the same Prumo account');
   }
 
   await db.$transaction(async (tx) => {
@@ -137,7 +137,7 @@ export async function replaceAccountLinks(input: { householdId: string; db: Link
 export async function addItem(input: { householdId: string; db: LinksDb; itemId: string }): Promise<void> {
   const { householdId, db, itemId } = input;
   const existing = await db.openFinanceLink.findMany({ where: { householdId, pluggyItemId: itemId } });
-  if (existing.length > 0) throw new ConflictError('This Open Finance item is already registered');
+  if (existing.length > 0) throw new CodedError('OPEN_FINANCE_LINK_TAKEN', 'This Open Finance item is already registered');
   await db.openFinanceLink.create({ data: { householdId, pluggyItemId: itemId } });
 }
 
@@ -147,7 +147,7 @@ export async function replaceItem(input: { householdId: string; db: LinksDb; ite
     const current = await tx.openFinanceLink.findMany({ where: { householdId, pluggyItemId: itemId } });
     if (current.length === 0) throw new NotFoundError('Open Finance item');
     const taken = await tx.openFinanceLink.findMany({ where: { householdId, pluggyItemId: newItemId } });
-    if (taken.length > 0) throw new ConflictError('The new item id is already registered');
+    if (taken.length > 0) throw new CodedError('OPEN_FINANCE_LINK_TAKEN', 'The new item id is already registered');
     await tx.openFinanceLink.updateMany({ where: { householdId, pluggyItemId: itemId }, data: { pluggyItemId: newItemId } });
   });
 }
