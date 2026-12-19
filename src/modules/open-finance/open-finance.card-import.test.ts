@@ -232,10 +232,9 @@ describe('importOpenFinance: card purchases only the bank saw (P50 02)', () => {
     expect(cardCaptures(state)).toHaveLength(1);
   });
 
-  it('a PENDING line, a credit (refund, payment received) and an installment 2 of N do not become captures here', async () => {
+  it('a PENDING line, a payment received and an installment 2 of N do not become captures here (refunds: P50 07)', async () => {
     const lines = [
       buy('2026-12-08', 18.37, 'Cafe Exemplo', { status: 'PENDING' }),
-      buy('2026-12-08', 25.41, 'Estorno de Loja Exemplo', { type: 'CREDIT' }),
       buy('2026-12-08', 900.43, 'Pagamento recebido', { type: 'CREDIT' }),
       buy('2026-12-08', 100.47, 'Loja Parcelada', { installment: { number: 2, total: 3, billMonth: '2027-02' } }),
     ];
@@ -559,5 +558,144 @@ describe('importOpenFinance: the notification and the bank line of the same purc
 
     expect(state.captures.map((c) => c.dedupKey)).toEqual(['notif-1']);
     expect(result).toMatchObject({ cardDrafts: 0, cardMerged: 0 });
+  });
+});
+
+describe('importOpenFinance: a refund the bank lists on the card comes linked to its purchase (P50 07)', () => {
+  const credit = (date: string, amount: number, description: string, extra: Partial<PluggyTransaction> = {}) => buy(date, amount, description, { type: 'CREDIT', ...extra });
+  const refundCaptures = (state: { captures: Row[] }) => state.captures.filter((c) => c.package === 'open-finance' && c.parsed?.kind === 'REFUND');
+  const streaming = (id: string, date: string, over: Row = {}) =>
+    prumoExpense(id, date, '39.90', { description: 'Streaming Exemplo', categoryName: 'SUBSCRIPTIONS', isRefund: false, paidByPersonId: null, ...over });
+
+  it('the credit becomes a REFUND capture with the one probable purchase (same store and value)', async () => {
+    const line = credit('2026-12-08', 39.9, 'Estorno de Streaming Exemplo');
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [streaming('p-s', '2026-11-28')] });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line] }), now: NOW });
+
+    const origin = { transactionId: 'p-s', description: 'Streaming Exemplo', date: '2026-11-28', amountCents: 3990, categoryName: 'SUBSCRIPTIONS' };
+    expect(refundCaptures(state)).toHaveLength(1);
+    expect(refundCaptures(state)[0]).toMatchObject({
+      package: 'open-finance',
+      status: 'PENDING',
+      dedupKey: `of:${line.id}`,
+      text: 'Estorno de Streaming Exemplo',
+      parsed: {
+        kind: 'REFUND',
+        type: 'INCOME',
+        method: 'CREDIT',
+        amountCents: 3990,
+        amount: 39.9,
+        description: 'Estorno de Streaming Exemplo',
+        accountId: CARD,
+        source: 'open-finance',
+        pluggyTransactionId: line.id,
+        refundOf: origin,
+        refundCandidates: [origin],
+      },
+    });
+    expect(result).toMatchObject({ cardDrafts: 1, cardRefs: 0 });
+  });
+
+  it('two equal purchases of the store: the capture comes without origin, with both to pick', async () => {
+    const line = credit('2026-12-08', 39.9, 'Estorno de Streaming Exemplo');
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [streaming('p-1', '2026-11-28'), streaming('p-2', '2026-10-28')] });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line] }), now: NOW });
+
+    expect(refundCaptures(state)[0]!.parsed.refundOf).toBeNull();
+    expect(refundCaptures(state)[0]!.parsed.refundCandidates.map((c: Row) => c.transactionId)).toEqual(['p-1', 'p-2']);
+  });
+
+  it('a purchase already refunded in full, paid by another person or of another card is not the origin', async () => {
+    const line = credit('2026-12-08', 39.9, 'Estorno de Streaming Exemplo');
+    const prumo = [
+      streaming('p-full', '2026-11-28'),
+      prumoExpense('r-old', '2026-11-30', '39.90', { type: 'INCOME', isRefund: true, refundOfTransactionId: 'p-full', description: 'Estorno' }),
+      streaming('p-other', '2026-11-27', { paidByPersonId: 'person-1' }),
+      streaming('p-card', '2026-11-26', { accountId: 'cccccccc-0000-4000-8000-0000000000c9' }),
+    ];
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line] }), now: NOW });
+
+    expect(refundCaptures(state)[0]!.parsed).toMatchObject({ refundOf: null, refundCandidates: [] });
+  });
+
+  it('a refund of a purchase in installments points to installment 1, with the total of the series', async () => {
+    const line = credit('2026-12-08', 300, 'Estorno de Loja Parcelada');
+    const part = (id: string, date: string, number: number) =>
+      prumoExpense(id, date, '100.00', { description: 'Loja Parcelada', installmentId: 'series-1', installmentNumber: number, totalInstallments: 3, isRefund: false, paidByPersonId: null, categoryName: 'SHOPPING' });
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [part('i-1', '2026-11-20', 1), part('i-2', '2026-12-20', 2), part('i-3', '2027-01-20', 3)] });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line] }), now: NOW });
+
+    expect(refundCaptures(state)[0]!.parsed.refundOf).toEqual({ transactionId: 'i-1', description: 'Loja Parcelada', date: '2026-11-20', amountCents: 30000, categoryName: 'SHOPPING' });
+  });
+
+  it('a refund Prumo already has (same value, isRefund, up to 3 days away) only gets the bank reference', async () => {
+    const line = credit('2026-12-08', 39.9, 'Estorno de Streaming Exemplo');
+    const typed = prumoExpense('r-1', '2026-12-06', '39.90', { type: 'INCOME', isRefund: true, description: 'Estorno' });
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [streaming('p-s', '2026-11-28'), typed] });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line] }), now: NOW });
+
+    expect(refundCaptures(state)).toEqual([]);
+    expect(state.refs).toEqual([{ householdId: HH, transactionId: 'r-1', ref: `pluggy:${line.id}` }]);
+    expect(result).toMatchObject({ cardDrafts: 0, cardRefs: 1 });
+  });
+
+  it('"Pagamento recebido", the discount of an early payment and a PENDING credit never become refund captures', async () => {
+    const lines = [
+      credit('2026-12-08', 900.43, 'Pagamento recebido'),
+      credit('2026-12-08', 4.12, 'Desconto Antecipação Loja Exemplo'),
+      credit('2026-12-08', 39.9, 'Estorno de Streaming Exemplo', { status: 'PENDING' }),
+    ];
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [streaming('p-s', '2026-11-28')] });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: lines }), now: NOW });
+
+    expect(refundCaptures(state)).toEqual([]);
+    expect(result).toMatchObject({ cardDrafts: 0, cardRefs: 0 });
+  });
+
+  it('a refund before the start of the card import never becomes a capture', async () => {
+    const { db, state } = fakeDb({ importFrom: '2026-12-09', prumo: [streaming('p-s', '2026-11-28')] });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [credit('2026-12-08', 39.9, 'Estorno de Streaming Exemplo')] }), now: NOW });
+
+    expect(refundCaptures(state)).toEqual([]);
+  });
+
+  it('the refund notification waiting in the box takes the bank data and the origin; no second capture', async () => {
+    const NUBANK = 'com.nu.production';
+    const notification = {
+      id: 'n-r',
+      householdId: HH,
+      package: NUBANK,
+      dedupKey: 'notif-r',
+      status: 'PENDING',
+      postedAt: new Date('2026-12-08T18:05:00.000Z'),
+      parsed: { kind: 'REFUND', type: 'INCOME', amountCents: 3990, amount: 39.9, description: 'Streaming Exemplo', merchant: 'Streaming Exemplo', cardLast4: '1234' },
+    };
+    const line = credit('2026-12-08', 39.9, 'Estorno de Streaming Exemplo');
+    const { db, state } = fakeDb({
+      importFrom: '2026-12-01',
+      prumo: [streaming('p-s', '2026-11-28')],
+      captures: [notification],
+      rules: [{ package: NUBANK, kind: 'REFUND', accountId: CARD }],
+      cardRules: [{ package: NUBANK, cardLast4: '1234', accountId: CARD }],
+    });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line] }), now: NOW });
+
+    expect(state.captures.filter((c) => c.status === 'PENDING').map((c) => c.dedupKey)).toEqual(['notif-r']);
+    expect(state.captures[0]!.parsed).toMatchObject({
+      kind: 'REFUND',
+      bank: { pluggyTransactionId: line.id, amountCents: 3990, date: '2026-12-08' },
+      refundOf: { transactionId: 'p-s' },
+    });
+    expect(state.captures.find((c) => c.dedupKey === `of:${line.id}`)).toMatchObject({ status: 'DISMISSED', parsed: { mergedInto: 'n-r' } });
+    expect(result).toMatchObject({ cardDrafts: 0, cardMerged: 1 });
   });
 });
