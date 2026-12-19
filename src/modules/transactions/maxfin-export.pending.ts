@@ -9,6 +9,7 @@ import { prisma } from '../../shared/db/prisma.js';
 import { addMonths } from '../../shared/utils/competence.js';
 import type { CashFlowEventInput } from '../dashboard/cash-flow.js';
 import { payrollEvents, recurrenceEvents } from '../dashboard/cash-flow.loader.js';
+import { loadCoveredEntries } from '../payroll/payroll-received.js';
 import { loadPayrollLinks } from '../payroll/payroll.links.js';
 import { CategoryName } from '../../shared/enums/index.js';
 import { localTodayString } from '../recurring-transactions/recurring-forecast.js';
@@ -104,9 +105,13 @@ async function loadPendingOccurrences({ householdId, month }: { householdId: str
   const end = endOfNextMonth(month);
   // The employments set the value of the salary occurrences and add the 13th, vacation and FGTS, like the cash flow
   const payroll = await loadPayrollLinks(householdId);
+  // P48 09: an event of a job covered by an entry is that entry in the sheet, never a pending forecast too
+  const covered = await loadCoveredEntries(householdId, payroll.map((link) => link.data.employmentId));
+  const isCovered = (e: CashFlowEventInput): boolean =>
+    e.launch?.kind === 'payroll' && (covered.get(e.launch.employmentId) ?? []).some((c) => c.key === (e.launch as { eventKey: string }).eventKey);
   const events = [
     ...(await recurrenceEvents(householdId, accountIds, today, end, payroll, { monthCoverage: true })),
-    ...payrollEvents(payroll, new Set(accountIds), today, end),
+    ...payrollEvents(payroll, new Set(accountIds), today, end).filter((e) => !isCovered(e)),
   ];
   const ids = [...new Set(events.filter((e) => e.source === 'recurrence').map((e) => e.sourceId))];
   const recurrences = ids.length === 0 ? [] : await prisma.recurringTransaction.findMany({

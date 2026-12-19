@@ -3,6 +3,7 @@ import { dayString } from '../recurring-transactions/recurring-dates.js';
 import { forecastBatch } from '../recurring-transactions/recurring-forecast.js';
 import { formatDay } from '../payroll/payroll-dates.js';
 import { monthIncomeLines } from '../payroll/payroll-month-income.js';
+import { linesWithReceived, loadCoveredEntries } from '../payroll/payroll-received.js';
 import { requirePerson } from '../payroll/payroll.service.js';
 import { loadPayrollLinks } from '../payroll/payroll.links.js';
 import { fromCents, toCents, type InvoiceState } from './credit-card-invoice-forecast.js';
@@ -230,6 +231,8 @@ export function firstIncomeMonth(nextRunAt: Date, startDate: Date | null | undef
  * Benefits paid per business day: a benefit linked to a recurrence follows the months of that recurrence; one without a
  * recurrence adds its value in its payment month. A benefit that is not available money (`isAvailableCash` false) is
  * never income here.
+ * P48 09: a 13th installment, vacation or birthday withdrawal covered by an entry counts the received amount instead of
+ * the forecast, in the reference month of the entry (or the month of its date); see payroll-received.ts.
  * With `personId` only the income of that person's employments counts (their salary, extras and benefits): recurrences
  * no employment feeds cannot be attributed to a person and are left out.
  */
@@ -264,9 +267,12 @@ export async function expectedIncomeByMonth(householdId: string, months: readonl
     const w = windows.get(recurrenceId);
     return !!w && month >= w.first && (!w.last || month <= w.last);
   };
+  // P48 09: an event covered by an entry counts the received amount, in the reference month of the entry
+  const covered = await loadCoveredEntries(householdId, payroll.map((link) => link.data.employmentId));
   for (const link of payroll) {
+    const coveredOfLink = covered.get(link.data.employmentId) ?? [];
     for (const month of months) {
-      for (const line of monthIncomeLines(link.data, month, { today })) {
+      for (const line of linesWithReceived(monthIncomeLines(link.data, month, { today }), month, coveredOfLink)) {
         if (!line.availableCash) continue;
         let counted: boolean;
         if (line.kind === 'salary' || (line.kind === 'benefit' && line.itemId === null)) {

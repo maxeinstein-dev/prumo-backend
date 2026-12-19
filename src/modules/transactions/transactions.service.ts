@@ -1,6 +1,6 @@
 import { linkEntryToRecurrence, type LinkedRecurring } from '../recurring-transactions/recurring-link-entry.js';
 import { linkLaunchedInTx, lockOccurrenceLaunchInTx, prepareOccurrenceLaunch } from '../recurring-transactions/recurring-occurrence.js';
-import { asPayrollEventConflict, lockPayrollEventInTx, markPayrollEventInTx, payrollEventCleared, preparePayrollEventLaunch, type PayrollEventRefInput } from './payroll-event-link.js';
+import { asPayrollEventConflict, assertPlainIncomeForPayrollEvent, lockPayrollEventInTx, markPayrollEventInTx, payrollEventCleared, preparePayrollEventLaunch, type PayrollEventLaunch, type PayrollEventRefInput } from './payroll-event-link.js';
 import { randomUUID } from 'node:crypto';
 import { lockAccountsInOrder } from '../../shared/db/lock-accounts.js';
 import { Prisma } from '../../generated/prisma/client.js';
@@ -1064,7 +1064,8 @@ export async function updateTransaction(
     try {
       return await updateTransactionOnce(transactionId, householdId, input, options);
     } catch (error) {
-      if (!(error instanceof StaleRowError) && !isDeadlock(error)) throw error;
+      // P48 09: two "Já recebi" at once on the same event (unique index) is the same 409
+      if (!(error instanceof StaleRowError) && !isDeadlock(error)) throw asPayrollEventConflict(error);
       if (attempt >= MAX_UPDATE_ATTEMPTS) {
         throw new CodedError('TRANSACTION_BUSY', 'A transação está sendo alterada por outra pessoa; tente de novo.');
       }
@@ -1145,6 +1146,18 @@ async function updateTransactionOnce(
       : existingTransaction.refundOfTransactionId;
   const refundLinkChanged = finalRefundOf !== existingTransaction.refundOfTransactionId;
 
+  // P48 09, "Já recebi": the row (as it will be) covers an event of an employment. Checked before the database transaction;
+  // the event is locked and checked free inside it (payroll-event-link.ts)
+  let payrollLaunch: PayrollEventLaunch | null = null;
+  if (input.payrollEvent) {
+    assertPlainIncomeForPayrollEvent({
+      type: input.type ?? existingTransaction.type,
+      isRefund: isStillRefund,
+      recurringTransactionId: input.recurringTransactionId !== undefined ? input.recurringTransactionId : existingTransaction.recurringTransactionId,
+    });
+    payrollLaunch = await preparePayrollEventLaunch(householdId, input.payrollEvent);
+  }
+
   // Calculate balance adjustments
   const oldAmount = existingTransaction.amount.toNumber();
   const newAmount = input.amount ?? oldAmount;
@@ -1205,6 +1218,7 @@ async function updateTransactionOnce(
       await lockAccountsInOrder(tx, [oldAccountId, newAccountId]);
     }
     await options.beforeWrite?.(tx);
+    if (payrollLaunch) await lockPayrollEventInTx(tx, householdId, payrollLaunch, transactionId);
     if (finalRefundOf && (refundLinkChanged || amountChanged)) {
       await assertRefundFitsInTx(tx, { householdId, purchaseId: finalRefundOf, amount: newAmount, refundId: transactionId });
     }
@@ -1297,6 +1311,7 @@ async function updateTransactionOnce(
         ...(finalRefund !== existingTransaction.isRefund && { isRefund: finalRefund }),
         ...(refundLinkChanged && { refundOfTransactionId: finalRefundOf }),
         ...(input.payrollEvent === null && payrollEventCleared(existingTransaction)),
+        ...(payrollLaunch && { payrollEmploymentId: payrollLaunch.employmentId, payrollEventKey: payrollLaunch.key, plannedAmount: new Prisma.Decimal(payrollLaunch.plannedCents).div(100) }),
       },
       include: {
         account: {

@@ -8,6 +8,8 @@
  *  3. `markPayrollEventInTx`, after the row is written: the two columns and the forecast in `plannedAmount`.
  * Any refusal rolls the whole transaction back: nothing is created. The calculation of the employment never changes.
  * Undo is PATCH /transactions/:id with `payrollEvent: null` (`payrollEventCleared`) or deleting the entry.
+ * P48 09, "Já recebi": PATCH /transactions/:id with `payrollEvent: { employmentId, key }` links an income that already
+ * exists by the same three steps (`assertPlainIncomeForPayrollEvent` first: 400 PAYROLL_EVENT_NOT_PLAIN_INCOME).
  */
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
@@ -37,10 +39,14 @@ export async function preparePayrollEventLaunch(householdId: string, ref: Payrol
   return { employmentId: ref.employmentId, key: ref.key, plannedCents: event.netCents };
 }
 
-export async function lockPayrollEventInTx(tx: Prisma.TransactionClient, householdId: string, launch: PayrollEventLaunch): Promise<void> {
+/** `exceptTransactionId` (P48 09, "Já recebi"): the entry being linked does not count as taking the event. */
+export async function lockPayrollEventInTx(tx: Prisma.TransactionClient, householdId: string, launch: PayrollEventLaunch, exceptTransactionId?: string): Promise<void> {
   const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT id FROM employments WHERE id = ${launch.employmentId}::uuid AND household_id = ${householdId}::uuid FOR UPDATE`;
   if (locked.length === 0) throw new NotFoundError('Employment');
-  const taken = await tx.transaction.findFirst({ where: { payrollEmploymentId: launch.employmentId, payrollEventKey: launch.key }, select: { id: true } });
+  const taken = await tx.transaction.findFirst({
+    where: { payrollEmploymentId: launch.employmentId, payrollEventKey: launch.key, ...(exceptTransactionId ? { id: { not: exceptTransactionId } } : {}) },
+    select: { id: true },
+  });
   if (taken) throw covered();
 }
 
@@ -69,4 +75,14 @@ export function payrollEventCleared(existing: { recurringTransactionId: string |
     payrollEventKey: null,
     ...(existing.recurringTransactionId ? {} : { plannedAmount: null }),
   };
+}
+
+/**
+ * P48 09: only a plain income covers an event: an income that is not a refund and is not the occurrence of a recurrence
+ * (whose forecast `plannedAmount` already keeps).
+ */
+export function assertPlainIncomeForPayrollEvent(row: { type: string; isRefund: boolean; recurringTransactionId: string | null }): void {
+  if (row.type !== 'INCOME' || row.isRefund || row.recurringTransactionId) {
+    throw new CodedError('PAYROLL_EVENT_NOT_PLAIN_INCOME', 'Only an income that is not a refund nor linked to a recurrence covers an event of the employment');
+  }
 }

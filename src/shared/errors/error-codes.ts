@@ -71,6 +71,8 @@ export const ERROR_CODES = {
   // The event of an employment a launch from the cash flow covers (P48 08, POST /transactions with payrollEvent)
   PAYROLL_EVENT_COVERED: { status: 409 },
   PAYROLL_EVENT_UNKNOWN: { status: 400 },
+  // "Já recebi" (P48 09, PATCH /transactions/:id with payrollEvent): only a plain income (no refund, no recurrence) covers an event
+  PAYROLL_EVENT_NOT_PLAIN_INCOME: { status: 400 },
 
   // Who paid an expense (P44): choosing the person, going back to "I paid", the baixa, the payer of a recurrence (P49 03)
   PAYER_FROM_BANK: { status: 409 },
