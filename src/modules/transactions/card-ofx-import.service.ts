@@ -53,6 +53,7 @@ import {
 } from './maxfin-import.service.js';
 import type { MaxFinCategoryMapEntry, MaxFinCategoryMapInput } from './maxfin-import.types.js';
 import { computeClosing } from './card-ofx-closing.js';
+import { buildCardOfxCheck, isExactPair, uncheckCorrections } from './card-ofx-check.js';
 import { isCaptureFutureRef } from '../captures/capture-installments.js';
 import { installmentDates } from './installment-rule.js';
 import { withoutPaymentMarkerWhere } from './invoice-payment-link.js';
@@ -997,7 +998,7 @@ function toTransactionRef(row: StoredCardRow): CardOfxTransactionRef {
   };
 }
 
-function toProposalDto(p: ReconcileProposal): CardOfxProposal {
+function toProposalDto(p: ReconcileProposal): Omit<CardOfxProposal, 'suggested'> {
   return {
     group: p.group,
     kind: p.kind,
@@ -1164,6 +1165,9 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
   // A month chosen by hand sets the window and the previous invoice by that month; only a month derived from the file follows its closing date.
   const context = await loadCardContext(account, month, statement.lines, period, statement.balance === null ? null : -statement.balance, monthSource === 'statement' ? period.end : undefined);
   const result = reconcileCardOfx(context.input);
+  // P50 09: the statement only checks. The warnings read the reconciliation as it was; the proposals answered and the
+  // closing come with nothing ticked but the exact pairs.
+  const checked = uncheckCorrections(result, statement.lines);
   const lineByRef = new Map(statement.lines.map((l) => [l.ref, l]));
 
   const lines: CardOfxLine[] = statement.lines.map((l, i) => ({
@@ -1171,7 +1175,7 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
     status: result.lines[i]!.status,
     group: result.lines[i]!.group,
   }));
-  const proposals = result.proposals.map(toProposalDto);
+  const proposals = checked.proposals.map((p, i) => ({ ...toProposalDto(p), suggested: result.proposals[i]!.defaultSelected }));
   const creates = result.proposals.filter((p) => p.kind === 'create');
   // The line of a possible pair can be created apart ("create another"): its merchant gets a category choice too.
   const apartCandidates = result.proposals.filter((p) => p.reason === 'value-differs');
@@ -1408,8 +1412,17 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
     endInclusive: closingEndInclusive,
     ofxTotalCents,
     lines: statement.lines,
-    result,
+    result: checked,
     stored: storedInPeriod,
+  });
+  const check = buildCardOfxCheck({
+    lines: statement.lines,
+    result: checked,
+    stored: storedInPeriod,
+    period: closingPeriod,
+    endInclusive: closingEndInclusive,
+    statementTotal: ofxTotalCents / 100,
+    prumoTotal: closing.recordedTotal,
   });
 
   // Lines inside the statement's own period that the card's window leaves out: the bank and the card disagree on the closing day.
@@ -1446,6 +1459,7 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
       sheetOnly: result.sheetOnly.length,
     },
     warnings,
+    check,
   };
 }
 
@@ -2258,12 +2272,17 @@ export async function confirmCardOfxImport(params: ConfirmCardOfxParams): Promis
   const lines = validateConfirmLines(request.lines);
   const lineByRef = new Map(lines.map((l) => [l.ref, l]));
   const selected = new Set(parseSelectedGroups(request.selectedGroups, new Set(lineByRef.keys())));
+  // P50 09: closing the check records refs only; a correction is a call of its own.
+  if (request.refsOnly && (selected.size > 0 || (request.createInstead ?? []).length > 0 || (request.otherPeople ?? []).length > 0)) {
+    throw new CodedError('CARD_OFX_SELECTION_INVALID', 'refsOnly records the refs of what matches only: selectedGroups, createInstead and otherPeople must be empty');
+  }
 
   // Recompute on what is stored now; apply only the selected groups that still exist.
   const closingDate = confirmClosingDate(request, month, account, lines);
   const context = await loadCardContext(account, month, lines, confirmPeriod(request, closingDate, lines), request.ledgerBalance ?? null, closingDate);
   const invoiceMonth = context.previousKey;
   const result = reconcileCardOfx(context.input);
+  if (request.refsOnly) return recordMatchedRefs(householdId, account.id, lines, result);
   const ticked = result.proposals.filter((p) => selected.has(p.group));
   // Possible pairs the user keeps apart: the line becomes a new purchase and the card's row is left as it is.
   const createInstead = parseSelectedGroups(request.createInstead ?? [], new Set(lineByRef.keys()));
@@ -2467,5 +2486,73 @@ export async function confirmCardOfxImport(params: ConfirmCardOfxParams): Promis
     skipped,
     createdCategories: categories.created,
     warnings,
+    refsRecorded: 0,
   };
+}
+
+/**
+ * P50 09, closing the check: the lines that match (exact pairs recomputed now, and lines the generic importer stored) get
+ * their refs on the row that holds them. Nothing else is written: the row keeps its date, description, notes and amount,
+ * no row is created, merged or deleted and the payment is left as it is. A row that meanwhile got the ref of another
+ * statement line (or changed) is left alone and counted as skipped.
+ */
+async function recordMatchedRefs(householdId: string, cardId: string, lines: CardOfxStatementLine[], result: ReconcileResult): Promise<CardOfxConfirmResponse> {
+  const lineByRef = new Map(lines.map((l) => [l.ref, l]));
+  let refsRecorded = 0;
+  let skipped = 0;
+  for (const proposal of result.proposals) {
+    if (!isExactPair(proposal, lineByRef)) continue;
+    if (await claimRefsOnly(householdId, cardId, proposal)) refsRecorded += proposal.refs.length;
+    else skipped += 1;
+  }
+  const legacy = result.lines
+    .map((state, i) => ({ state, line: lines[i]! }))
+    .filter(({ state }) => state.reconciledBy === 'legacy' && state.transactionId);
+  await recordLegacyRefs(
+    householdId,
+    legacy.map(({ state, line }) => ({ transactionId: state.transactionId!, ref: line.ref })),
+  );
+  refsRecorded += legacy.length;
+  return {
+    enriched: 0,
+    absorbedRows: 0,
+    consumedFutures: 0,
+    created: 0,
+    futureInstallments: 0,
+    reversalsImported: 0,
+    advancePayments: 0,
+    payment: null,
+    sharedWithPeople: 0,
+    settlementsRecorded: 0,
+    skipped,
+    createdCategories: [],
+    warnings: [],
+    refsRecorded,
+  };
+}
+
+/**
+ * The refs of an exact pair, recorded on its row under a row lock (FOR UPDATE) when the row still has no statement ref and
+ * is still the row the recompute saw (type, paid flag, sourceRef, amount in cents). The row itself is not written.
+ */
+async function claimRefsOnly(householdId: string, cardId: string, proposal: ReconcileProposal): Promise<boolean> {
+  const target = proposal.target!;
+  try {
+    await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM transactions WHERE id = ${target.id}::uuid FOR UPDATE`;
+      if ((await tx.transactionExternalRef.count({ where: statementRefsOf(target.id) })) > 0) throw new MergeConflict();
+      const [row] = await tx.transaction.findMany({
+        where: { id: target.id, householdId, accountId: cardId, type: target.type, paid: target.paid, sourceRef: target.sourceRef },
+        select: { amount: true },
+      });
+      if (!row || toCents(row.amount.toNumber()) !== toCents(target.amount)) throw new MergeConflict();
+      await tx.transactionExternalRef.createMany({
+        data: proposal.refs.map((ref) => ({ householdId, transactionId: target.id, ref })),
+      });
+    });
+    return true;
+  } catch (error) {
+    if (error instanceof MergeConflict || isAlreadyTakenOrGone(error)) return false;
+    throw error;
+  }
 }

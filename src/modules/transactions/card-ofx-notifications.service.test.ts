@@ -86,7 +86,7 @@ function confirmRequest(preview: CardOfxPreviewResponse, overrides: Partial<Card
     lines: preview.lines.map(({ status: _status, group: _group, ...line }) => line),
     ledgerBalance: preview.ledgerBalance,
     paymentLineRef: preview.payment?.ref ?? null,
-    selectedGroups: preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group),
+    selectedGroups: preview.proposals.filter((p) => p.suggested).map((p) => p.group),
     categoryMap: preview.categoryMap.map((entry) => ({ key: entry.key, type: entry.type, target: { kind: 'default' as const } })),
     payment: { apply: true },
     ...overrides,
@@ -110,7 +110,7 @@ describe('card OFX import: transactions confirmed from notifications', () => {
     const preview = await buildCardOfxPreview({ account: card, buffer: ofx(STATEMENT) });
 
     const match = preview.proposals.find((p) => p.kind === 'enrich-exact')!;
-    expect(match).toMatchObject({ defaultSelected: true, ambiguous: false, target: { transactionId: notified.id, sourceRef: NOTIF_REF, amount: 64.9 } });
+    expect(match).toMatchObject({ suggested: true, ambiguous: false, target: { transactionId: notified.id, sourceRef: NOTIF_REF, amount: 64.9 } });
     expect(match.result).toMatchObject({ date: '2026-09-15', description: 'Padaria Aurora' });
     expect(preview.proposals.filter((p) => p.kind === 'create')).toHaveLength(1);
     expect(preview.proposals.find((p) => p.kind === 'create')!.refs).toHaveLength(1);

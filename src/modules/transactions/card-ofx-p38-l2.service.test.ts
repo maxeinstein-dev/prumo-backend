@@ -88,7 +88,7 @@ function confirmRequest(preview: CardOfxPreviewResponse, overrides: Partial<Card
     lines: preview.lines.map(({ status: _status, group: _group, ...line }) => line),
     ledgerBalance: preview.ledgerBalance,
     paymentLineRef: preview.payment?.ref ?? null,
-    selectedGroups: preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group),
+    selectedGroups: preview.proposals.filter((p) => p.suggested).map((p) => p.group),
     categoryMap: acceptedMap(preview),
     payment: null,
     ...overrides,
@@ -119,7 +119,7 @@ describe('card OFX import (P38 L2): same day, similar name, another amount', () 
     expect(preview.proposals[0]).toMatchObject({
       kind: 'enrich-near',
       reason: 'value-differs',
-      defaultSelected: false,
+      suggested: false,
       difference: -35,
       target: { amount: 420, description: 'Mercado Beta', date: '2026-09-12' },
     });
@@ -260,9 +260,9 @@ describe('card OFX import (P38 L2): a purchase paid in advance by someone else',
     const preview = await buildCardOfxPreview({ account: card, buffer: ofx(THIRD) });
 
     const byMemo = (memo: string) => preview.proposals.find((p) => preview.lines.find((l) => l.ref === p.refs[0])!.memo === memo && (memo !== 'Pagamento recebido' || p.kind === 'advance-payment'))!;
-    expect(byMemo('Loja Gama')).toMatchObject({ kind: 'create', defaultSelected: false, reason: 'third-party-paid' });
-    expect(byMemo('Pagamento recebido')).toMatchObject({ kind: 'advance-payment', defaultSelected: false, reason: 'third-party-paid' });
-    expect(byMemo('Padaria Delta')).toMatchObject({ kind: 'create', defaultSelected: true, reason: null });
+    expect(byMemo('Loja Gama')).toMatchObject({ kind: 'create', suggested: false, reason: 'third-party-paid' });
+    expect(byMemo('Pagamento recebido')).toMatchObject({ kind: 'advance-payment', suggested: false, reason: 'third-party-paid' });
+    expect(byMemo('Padaria Delta')).toMatchObject({ kind: 'create', suggested: true, reason: null });
 
     const text = preview.warnings.join(' ');
     expect(text).toMatch(/terceiro/);
@@ -274,8 +274,9 @@ describe('card OFX import (P38 L2): a purchase paid in advance by someone else',
   it('does not call the difference "not explained": it is exactly what was left out on purpose', async () => {
     const preview = await buildCardOfxPreview({ account: card, buffer: ofx(THIRD) });
 
-    expect(preview.closing).toMatchObject({ ofxTotal: 120, recordedTotal: 30, delta: 90, explained: true, leftOutOnPurpose: 90 });
-    expect(preview.closing.components).toMatchObject({ uncreated: 90, residual: 0 });
+    // P50 09: the holder's own purchase is not ticked either, so it is missing too (uncreated), but only the third person's is "on purpose".
+    expect(preview.closing).toMatchObject({ ofxTotal: 120, recordedTotal: 0, delta: 120, explained: true, leftOutOnPurpose: 90 });
+    expect(preview.closing.components).toMatchObject({ uncreated: 120, residual: 0 });
   });
 
   it('applies the default without writing the third person\'s purchase or payment', async () => {
@@ -294,7 +295,7 @@ describe('card OFX import (P38 L2): a purchase paid in advance by someone else',
     });
 
     const gama = preview.proposals.find((p) => preview.lines.find((l) => l.ref === p.refs[0])!.memo === 'Loja Gama')!;
-    expect(gama).toMatchObject({ defaultSelected: true, reason: null });
+    expect(gama).toMatchObject({ suggested: true, reason: null });
   });
 });
 
@@ -419,10 +420,12 @@ describe('card OFX import (P38 L2): the preview compares with the real window of
       .reduce((total, t) => total + (t.type === 'EXPENSE' ? t.amount : -t.amount), 0);
 
     expect(windowTotal).toBe(100);
-    expect(preview.closing.recordedTotal).toBe(windowTotal);
+    // P50 09: the preview ticks no new purchase, so what it is missing inside the window is what Cartões shows once it is recorded.
+    expect(preview.closing.recordedTotal).toBe(0);
+    expect(preview.closing.components.uncreated).toBe(windowTotal);
     expect(preview.closing).toMatchObject({ periodStart: '2026-09-02', periodEnd: '2026-10-02', endInclusive: false });
     expect(preview.closing.components).toMatchObject({ outsideWindow: 210, residual: 0 });
-    expect(preview.closing.delta).toBe(210);
+    expect(preview.closing.delta).toBe(310);
     expect(preview.warnings.join(' ')).toMatch(/210,00.*fora da janela/);
   });
 

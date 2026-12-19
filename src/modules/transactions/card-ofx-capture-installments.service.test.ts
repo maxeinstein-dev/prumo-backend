@@ -91,7 +91,7 @@ function confirmRequest(preview: CardOfxPreviewResponse): CardOfxConfirmRequest 
     lines: preview.lines.map(({ status: _status, group: _group, ...line }) => line),
     ledgerBalance: preview.ledgerBalance,
     paymentLineRef: preview.payment?.ref ?? null,
-    selectedGroups: preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group),
+    selectedGroups: preview.proposals.filter((p) => p.suggested).map((p) => p.group),
     categoryMap: preview.categoryMap.map((entry) => ({ key: entry.key, type: entry.type, target: { kind: 'default' as const } })),
     payment: { apply: true },
   };
@@ -168,7 +168,7 @@ describe('card OFX import: purchases confirmed from a capture in installments (P
     const preview = await buildCardOfxPreview({ account: card, buffer });
 
     expect(preview.proposals.map((p) => p.kind)).toEqual(['enrich-near']);
-    expect(preview.proposals[0]).toMatchObject({ defaultSelected: true });
+    expect(preview.proposals[0]).toMatchObject({ suggested: true });
     expect(preview.proposals[0]!.target).toMatchObject({ transactionId: first!.id, sourceRef: PLAN });
 
     const result = await confirmCardOfxImport({ request: confirmRequest(preview), account: card, userId: 'user-1' });

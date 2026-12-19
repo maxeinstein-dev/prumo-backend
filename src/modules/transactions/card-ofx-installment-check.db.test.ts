@@ -168,7 +168,7 @@ describe.skipIf(!adminUrl)('card OFX installment check on a real database', () =
     const preview = await ofxService.buildCardOfxPreview({ account: card, buffer });
     expect(preview.proposals.map((p) => p.reason)).not.toContain('installment-invoice-differs');
     await ofxService.confirmCardOfxImport({
-      request: requestFor(preview, { selectedGroups: preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group), periodEnd: preview.period.end }) as never,
+      request: requestFor(preview, { selectedGroups: preview.proposals.filter((p) => p.suggested).map((p) => p.group), periodEnd: preview.period.end }) as never,
       account: card as never,
     });
 
@@ -198,7 +198,7 @@ describe.skipIf(!adminUrl)('card OFX installment check on a real database', () =
     const buffer = ofx([{ fitid: `o${tag}`, date: '20260815', amount: '-100.00', memo: 'Curso Alfa - Parcela 3/6' }], '20261002', '20261102');
     const preview = await ofxService.buildCardOfxPreview({ account: card, buffer });
     await ofxService.confirmCardOfxImport({
-      request: requestFor(preview, { selectedGroups: preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group), periodEnd: preview.period.end }) as never,
+      request: requestFor(preview, { selectedGroups: preview.proposals.filter((p) => p.suggested).map((p) => p.group), periodEnd: preview.period.end }) as never,
       account: card as never,
     });
     const rows = await prisma.transaction.findMany({ where: { accountId: card.id, installmentNumber: { not: null } }, orderBy: { installmentNumber: 'asc' } });
@@ -212,7 +212,7 @@ describe.skipIf(!adminUrl)('card OFX installment check on a real database', () =
     const buffer = ofx([{ fitid: `w${tag}`, date: '20260815', amount: '-100.00', memo: 'Curso Alfa - Parcela 3/10' }], '20261202', '20270102');
     const preview = await ofxService.buildCardOfxPreview({ account: card, buffer });
 
-    expect(preview.proposals[0]).toMatchObject({ kind: 'create', defaultSelected: false, reason: 'installment-invoice-differs', expectedInvoice: '2026-11' });
+    expect(preview.proposals[0]).toMatchObject({ kind: 'create', suggested: false, reason: 'installment-invoice-differs', expectedInvoice: '2026-11' });
     const text = preview.warnings.join(' ');
     expect(text).toMatch(/parcela 3\/10/);
     expect(text).toContain('15/08/2026');
@@ -254,7 +254,7 @@ describe.skipIf(!adminUrl)('card OFX installment check on a real database', () =
       buffer: ofx([{ fitid: `m${tag}`, date: '20261115', amount: '-100.00', memo: 'Loja Alfa - Parcela 1/3' }], '20261102', '20261202'),
     });
 
-    expect(preview.proposals.map((p) => [p.kind, p.defaultSelected])).toEqual([['enrich-exact', true]]);
+    expect(preview.proposals.map((p) => [p.kind, p.suggested])).toEqual([['enrich-exact', true]]);
   });
 
   it('the same with installment 3/6 dated by the bank before the window', async () => {
@@ -267,7 +267,7 @@ describe.skipIf(!adminUrl)('card OFX installment check on a real database', () =
       buffer: ofx([{ fitid: `n${tag}`, date: '20260815', amount: '-100.00', memo: 'Loja Beta - Parcela 3/6' }], '20261102', '20261202'),
     });
 
-    expect(preview.proposals.map((p) => [p.kind, p.defaultSelected])).toEqual([['enrich-exact', true]]);
+    expect(preview.proposals.map((p) => [p.kind, p.suggested])).toEqual([['enrich-exact', true]]);
   });
 
   it('two "Loja Zeta 3x" purchases of the sheet with the same slug and total: nothing becomes a second purchase', async () => {

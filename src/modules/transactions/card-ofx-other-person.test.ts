@@ -95,7 +95,7 @@ function confirmRequest(preview: CardOfxPreviewResponse, overrides: Partial<Card
     lines: preview.lines.map(({ status: _status, group: _group, ...line }) => line),
     ledgerBalance: preview.ledgerBalance,
     paymentLineRef: preview.payment?.ref ?? null,
-    selectedGroups: preview.proposals.filter((p) => p.defaultSelected).map((p) => p.group),
+    selectedGroups: preview.proposals.filter((p) => p.suggested).map((p) => p.group),
     categoryMap: acceptedMap(preview),
     payment: null,
     ...overrides,
@@ -132,7 +132,7 @@ describe('card OFX import: a line that belongs to another person', () => {
     const buffer = ofx(OCTOBER);
     const preview = await buildCardOfxPreview({ account: card, buffer });
     const gama = groupOf(preview, 'Loja Gama');
-    expect(gama).toMatchObject({ kind: 'create', defaultSelected: true });
+    expect(gama).toMatchObject({ kind: 'create', suggested: true });
 
     const result = await confirmCardOfxImport({
       request: confirmRequest(preview, { otherPeople: [{ group: gama.group, personId: bia.id }] }),
@@ -151,7 +151,7 @@ describe('card OFX import: a line that belongs to another person', () => {
 
     // Total in the system = the statement's; the next preview has nothing pending and the closing is explained.
     const again = await buildCardOfxPreview({ account: card, buffer });
-    expect(again.proposals.filter((p) => p.defaultSelected)).toEqual([]);
+    expect(again.proposals.filter((p) => p.suggested)).toEqual([]);
     expect(again.lines.every((l) => l.status === 'reconciled')).toBe(true);
     expect(again.closing.delta).toBe(0);
     expect(again.closing.explained).toBe(true);
