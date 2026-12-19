@@ -195,6 +195,29 @@ describe('createPluggyClient', () => {
     expect(t5.installment).toEqual({ number: 1, total: 2, billMonth: '2027-02' });
   });
 
+  it('P50 02: reads the instant of a card line when it has a time, and the total, purchase day and card ending of creditCardMetadata', async () => {
+    const { fn } = fakeFetch((call) => {
+      if (authOk(call)) return authOk(call)!;
+      return json(200, {
+        results: [
+          // 22:30 in Sao Paulo on 02/12 is already 03/12 in UTC.
+          transaction('t-1', { date: '2026-12-03T01:30:00.000Z', creditCardMetadata: { totalAmount: 84.9, purchaseDate: '2026-12-03T01:30:00.000Z', cardNumber: '5555 **** **** 4321' } }),
+          // Only the day (midnight UTC): no instant.
+          transaction('t-2', { date: '2026-12-02T00:00:00.000Z', creditCardMetadata: { cardNumber: 'abc' } }),
+          transaction('t-3', { date: '2026-12-02' }),
+        ],
+        next: null,
+      });
+    });
+    const client = createPluggyClient({ clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, fetch: fn });
+
+    const [t1, t2, t3] = await client.listTransactions(ACC, { from: '2026-12-01', to: '2026-12-03' });
+    expect(t1).toMatchObject({ date: '2026-12-03', at: '2026-12-03T01:30:00.000Z', card: { totalAmount: 84.9, purchaseDate: '2026-12-02', cardLast4: '4321' } });
+    expect(t2.at).toBeUndefined();
+    expect(t2.card).toBeUndefined();
+    expect(t3.at).toBeUndefined();
+  });
+
   it('stops following a cursor that never ends instead of looping forever', async () => {
     const { fn, calls } = fakeFetch((call) => {
       if (authOk(call)) return authOk(call)!;

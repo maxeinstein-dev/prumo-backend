@@ -2,12 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../shared/db/prisma.js', () => ({ prisma: {} }));
 
-import { fixedIncomeLine, OpenFinanceJobError, runOpenFinanceJob } from './importOpenFinance.js';
+import { fixedIncomeLine, importLine, OpenFinanceJobError, runOpenFinanceJob } from './importOpenFinance.js';
 
 // Invented ids only.
 const HH_A = '11111111-1111-4111-8111-111111111111';
 const HH_B = '22222222-2222-4222-8222-222222222222';
-const ok = { refs: 1, drafts: 2, transferDrafts: 0, yieldDrafts: 0, blocked: [] };
+const ok = { refs: 1, drafts: 2, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 1, cardRefs: 2, cardFailed: [] };
 const noFixedIncome = { accounts: 0, positions: 0, written: 0, unchanged: 0, warnings: {} };
 
 function fakeDb(households: string[]) {
@@ -25,13 +25,13 @@ describe('runOpenFinanceJob', () => {
       expect.objectContaining({ where: { pluggyAccountId: { not: null }, accountId: { not: null } }, distinct: ['householdId'] }),
     );
     expect(runImport.mock.calls.map((c) => (c as unknown as [{ householdId: string }])[0].householdId)).toEqual([HH_A, HH_B]);
-    expect(summary).toEqual({ households: 2, refs: 2, drafts: 4, transferDrafts: 0, yieldDrafts: 0, blocked: [], fixedIncome: noFixedIncome });
+    expect(summary).toEqual({ households: 2, refs: 2, drafts: 4, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 2, cardRefs: 4, fixedIncome: noFixedIncome });
   });
 
   it('with nothing linked it does nothing', async () => {
     const runImport = vi.fn();
     expect(await runOpenFinanceJob({ db: fakeDb([]) as never, runImport })).toEqual({
-      households: 0, refs: 0, drafts: 0, transferDrafts: 0, yieldDrafts: 0, blocked: [], fixedIncome: noFixedIncome,
+      households: 0, refs: 0, drafts: 0, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 0, cardRefs: 0, fixedIncome: noFixedIncome,
     });
     expect(runImport).not.toHaveBeenCalled();
   });
@@ -48,6 +48,19 @@ describe('runOpenFinanceJob', () => {
     expect(error).toBeInstanceOf(OpenFinanceJobError);
     expect((error as Error).message).toContain('aaaaaaaa');
     expect((error as Error).message).toContain('reconecte no Meu Pluggy');
+  });
+
+  it('P50 02: a card that could not be read fails the run at the end, after every household was imported, naming the connection', async () => {
+    const runImport = vi
+      .fn()
+      .mockResolvedValueOnce({ ...ok, cardFailed: [{ itemId: 'aaaaaaaa-0000-4000-8000-00000000000a', reason: 'Pluggy answered with an error (HTTP 500)' }] })
+      .mockResolvedValueOnce(ok);
+
+    const error = await runOpenFinanceJob({ db: fakeDb([HH_A, HH_B]) as never, runImport }).catch((e: unknown) => e);
+
+    expect(runImport).toHaveBeenCalledTimes(2);
+    expect(error).toBeInstanceOf(OpenFinanceJobError);
+    expect((error as Error).message).toContain('card of connection aaaaaaaa: Pluggy answered with an error (HTTP 500)');
   });
 
   it('a household that fails does not stop the others, and the run fails at the end', async () => {
@@ -94,6 +107,14 @@ describe('runOpenFinanceJob', () => {
 
     expect(runFixedIncome).toHaveBeenCalledTimes(2);
     expect(summary.fixedIncome).toEqual({ accounts: 1, positions: 0, written: 1, unchanged: 0, warnings: { error: 1 } });
+  });
+});
+
+describe('importLine', () => {
+  it('reports counts only, the card ones included (P50 02)', () => {
+    expect(importLine({ households: 1, refs: 3, drafts: 2, transferDrafts: 1, yieldDrafts: 4, blocked: [], cardDrafts: 5, cardRefs: 6, fixedIncome: noFixedIncome })).toBe(
+      '[OpenFinanceJob] households: 1, references: 3, drafts: 2, transfer drafts: 1, yield drafts: 4, card drafts: 5, card references: 6',
+    );
   });
 });
 

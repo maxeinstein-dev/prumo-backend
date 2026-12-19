@@ -1,0 +1,303 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { importOpenFinance, type ImportDb } from './open-finance.import.js';
+import { PluggyError, type PluggyAccount, type PluggyClient, type PluggyTransaction } from './pluggy.client.js';
+
+/**
+ * P50 02: a card purchase only the bank saw becomes a capture in the box. Invented ids, names and values only.
+ * One Pluggy item with a checking account (PW -> ACC_W) and a card (PC -> CARD).
+ */
+const HH = 'abababab-abab-4bab-8bab-abababababab';
+const OWNER = '99999999-9999-4999-8999-999999999999';
+const ITEM = 'aaaaaaaa-0000-4000-8000-00000000000a';
+const PW = 'bbbbbbbb-0000-4000-8000-0000000000a1';
+const PC = 'bbbbbbbb-0000-4000-8000-0000000000c1';
+const ACC_W = 'cccccccc-0000-4000-8000-000000000001';
+const CARD = 'cccccccc-0000-4000-8000-0000000000c1';
+
+let seq = 0;
+const tid = () => `eeeeeeee-0000-4000-8000-${String(++seq).padStart(12, '0')}`;
+/** A card line: a purchase is a DEBIT with a positive amount (Pluggy's card accounts). */
+const buy = (date: string, amount: number, description: string, extra: Partial<PluggyTransaction> = {}): PluggyTransaction => ({
+  id: tid(),
+  accountId: PC,
+  date,
+  amount,
+  description,
+  type: 'DEBIT',
+  status: 'POSTED',
+  ...extra,
+});
+const account = (id: string, type: 'BANK' | 'CREDIT'): PluggyAccount => ({
+  id,
+  itemId: ITEM,
+  type,
+  subtype: type === 'BANK' ? 'CHECKING_ACCOUNT' : 'CREDIT_CARD',
+  name: 'Conta',
+  marketingName: null,
+  number: '0000',
+  balance: 0,
+  currencyCode: 'BRL',
+});
+
+function fakeClient(tx: Record<string, PluggyTransaction[]>, options: { cardFails?: boolean } = {}): PluggyClient {
+  return {
+    checkCredentials: vi.fn(async () => 'ok' as const),
+    getItem: vi.fn(async (id: string) => ({ id, status: 'UPDATED', executionStatus: 'SUCCESS', consentExpiresAt: null, connectorName: null })),
+    listAccounts: vi.fn(async () => [account(PW, 'BANK'), account(PC, 'CREDIT')]),
+    listInvestments: vi.fn(async () => []),
+    listBills: vi.fn(async () => []),
+    listCards: vi.fn(async () => []),
+    listTransactions: vi.fn(async (accountId: string) => {
+      if (accountId === PC && options.cardFails) throw new PluggyError('http', 500);
+      return tx[accountId] ?? [];
+    }),
+  };
+}
+
+type Row = Record<string, any>;
+
+function fakeDb(options: { importFrom?: string | null; prumo?: Row[]; refs?: Row[]; captures?: Row[]; cardType?: string } = {}) {
+  const importFrom = options.importFrom === undefined ? null : options.importFrom;
+  const at = importFrom ? new Date(`${importFrom}T00:00:00Z`) : null;
+  const state = {
+    links: [
+      { id: 'link-w', pluggyItemId: ITEM, pluggyAccountId: PW, accountId: ACC_W, importFrom: at, lastSyncAt: null, lastError: null },
+      { id: 'link-c', pluggyItemId: ITEM, pluggyAccountId: PC, accountId: CARD, importFrom: at, lastSyncAt: null, lastError: null },
+    ] as Row[],
+    refs: [...(options.refs ?? [])] as Row[],
+    captures: [...(options.captures ?? [])] as Row[],
+  };
+  const db = {
+    openFinanceLink: {
+      findMany: vi.fn(async () => state.links),
+      update: vi.fn(async ({ where, data }: Row) => Object.assign(state.links.find((l) => l.id === where.id)!, data)),
+    },
+    account: { findMany: vi.fn(async () => [{ id: ACC_W, type: 'CHECKING' }, { id: CARD, type: options.cardType ?? 'CREDIT' }]) },
+    openFinanceSavings: { findMany: vi.fn(async () => []) },
+    transaction: { findMany: vi.fn(async () => options.prumo ?? []) },
+    transactionExternalRef: {
+      findMany: vi.fn(async () => state.refs),
+      createMany: vi.fn(async ({ data }: Row) => {
+        for (const r of data) if (!state.refs.some((x) => x.ref === r.ref)) state.refs.push(r);
+        return { count: data.length };
+      }),
+    },
+    capturedNotification: {
+      findMany: vi.fn(async () => state.captures),
+      createMany: vi.fn(async ({ data }: Row) => {
+        for (const c of data) if (!state.captures.some((x) => x.dedupKey === c.dedupKey)) state.captures.push(c);
+        return { count: data.length };
+      }),
+    },
+    householdMember: { findFirst: vi.fn(async () => ({ userId: OWNER })) },
+  };
+  return { db: db as unknown as ImportDb, raw: db, state };
+}
+
+const NOW = new Date('2026-12-10T15:00:00.000Z');
+const cardCaptures = (state: { captures: Row[] }) => state.captures.filter((c) => c.package === 'open-finance' && c.parsed?.kind === 'CARD_PURCHASE');
+const prumoExpense = (id: string, date: string, amount: string, over: Row = {}) => ({
+  id,
+  type: 'EXPENSE',
+  accountId: CARD,
+  fromAccountId: null,
+  toAccountId: null,
+  amount,
+  date: new Date(`${date}T00:00:00Z`),
+  description: 'Lançada antes',
+  paid: true,
+  totalInstallments: null,
+  ...over,
+});
+
+describe('importOpenFinance: card purchases only the bank saw (P50 02)', () => {
+  it('a POSTED purchase Prumo does not have becomes a capture in the box, with the card, the value, the day and the place', async () => {
+    const line = buy('2026-12-08', 84.9, 'Padaria Exemplo');
+    const { db, state } = fakeDb({ importFrom: '2026-12-01' });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line] }), now: NOW });
+
+    expect(cardCaptures(state)).toHaveLength(1);
+    expect(cardCaptures(state)[0]).toMatchObject({
+      householdId: HH,
+      userId: OWNER,
+      package: 'open-finance',
+      title: 'Open Finance',
+      status: 'PENDING',
+      dedupKey: `of:${line.id}`,
+      text: 'Padaria Exemplo',
+      postedAt: new Date('2026-12-08T15:00:00.000Z'),
+      parsed: {
+        kind: 'CARD_PURCHASE',
+        type: 'EXPENSE',
+        method: 'CREDIT',
+        amountCents: 8490,
+        amount: 84.9,
+        description: 'Padaria Exemplo',
+        merchant: 'Padaria Exemplo',
+        accountId: CARD,
+        source: 'open-finance',
+        pluggyTransactionId: line.id,
+      },
+    });
+    expect(result).toMatchObject({ cardDrafts: 1, cardRefs: 0, drafts: 0 });
+  });
+
+  it('running again creates no second capture', async () => {
+    const { db, state, raw } = fakeDb({ importFrom: '2026-12-01' });
+    const client = fakeClient({ [PC]: [buy('2026-12-08', 84.9, 'Padaria Exemplo')] });
+
+    await importOpenFinance({ householdId: HH, db, client, now: NOW });
+    raw.capturedNotification.createMany.mockClear();
+    const again = await importOpenFinance({ householdId: HH, db, client, now: NOW });
+
+    expect(again).toMatchObject({ cardDrafts: 0, cardRefs: 0 });
+    expect(raw.capturedNotification.createMany).not.toHaveBeenCalled();
+    expect(cardCaptures(state)).toHaveLength(1);
+  });
+
+  it('first run: the card starts today (import_from is written), so the purchases of the past month never become captures', async () => {
+    const old = buy('2026-12-03', 31.17, 'Mercado Exemplo');
+    const fresh = buy('2026-12-10', 12.13, 'Banca Exemplo');
+    const { db, state } = fakeDb({ importFrom: null });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [old, fresh] }), now: NOW });
+
+    expect(state.links.find((l) => l.id === 'link-c')!.importFrom).toEqual(new Date('2026-12-10T00:00:00Z'));
+    expect(cardCaptures(state).map((c) => c.parsed.pluggyTransactionId)).toEqual([fresh.id]);
+    expect(result.cardDrafts).toBe(1);
+  });
+
+  it('a purchase before the start of the card import never becomes a capture, even on a later run', async () => {
+    const before = buy('2026-11-30', 45.19, 'Livraria Exemplo');
+    const { db, state } = fakeDb({ importFrom: '2026-12-01' });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [before] }), now: NOW });
+
+    expect(cardCaptures(state)).toEqual([]);
+    expect(result.cardDrafts).toBe(0);
+  });
+
+  it('a purchase Prumo already has on the card (same value, up to 3 days away) only gets the bank reference', async () => {
+    const line = buy('2026-12-08', 84.9, 'Padaria Exemplo');
+    // Typed by hand, by a notification or by the invoice OFX: two days before the bank's day.
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [prumoExpense('p-1', '2026-12-06', '84.90')] });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line] }), now: NOW });
+
+    expect(cardCaptures(state)).toEqual([]);
+    expect(state.refs).toEqual([{ householdId: HH, transactionId: 'p-1', ref: `pluggy:${line.id}` }]);
+    expect(result).toMatchObject({ cardRefs: 1, cardDrafts: 0 });
+  });
+
+  it('the reference also reaches purchases before the start (the past is only referenced), and never one 4 days away nor another card', async () => {
+    const old = buy('2026-11-20', 20.23, 'Mercado Exemplo');
+    const far = buy('2026-12-08', 33.29, 'Loja Longe');
+    const { db, state } = fakeDb({
+      importFrom: '2026-12-01',
+      prumo: [
+        prumoExpense('p-old', '2026-11-20', '20.23'),
+        prumoExpense('p-far', '2026-12-04', '33.29'),
+        prumoExpense('p-other', '2026-12-08', '33.29', { accountId: ACC_W }),
+      ],
+    });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [old, far] }), now: NOW });
+
+    expect(state.refs.map((r) => r.transactionId)).toEqual(['p-old']);
+    expect(cardCaptures(state).map((c) => c.parsed.pluggyTransactionId)).toEqual([far.id]);
+  });
+
+  it('a Prumo purchase already referenced to another bank line, or in installments, is not taken', async () => {
+    const line = buy('2026-12-08', 50.31, 'Loja Exemplo');
+    const { db, state } = fakeDb({
+      importFrom: '2026-12-01',
+      refs: [{ householdId: HH, transactionId: 'p-taken', ref: 'pluggy:outra-linha' }],
+      prumo: [prumoExpense('p-taken', '2026-12-08', '50.31'), prumoExpense('p-inst', '2026-12-08', '50.31', { totalInstallments: 3 })],
+    });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line] }), now: NOW });
+
+    expect(state.refs).toHaveLength(1);
+    expect(cardCaptures(state)).toHaveLength(1);
+  });
+
+  it('a PENDING line, a credit (refund, payment received) and an installment do not become captures here', async () => {
+    const lines = [
+      buy('2026-12-08', 18.37, 'Cafe Exemplo', { status: 'PENDING' }),
+      buy('2026-12-08', 25.41, 'Estorno de Loja Exemplo', { type: 'CREDIT' }),
+      buy('2026-12-08', 900.43, 'Pagamento recebido', { type: 'CREDIT' }),
+      buy('2026-12-08', 100.47, 'Loja Parcelada', { installment: { number: 1, total: 3, billMonth: '2027-01' } }),
+      buy('2026-12-08', 100.47, 'Loja Parcelada', { installment: { number: 2, total: 3, billMonth: '2027-02' } }),
+    ];
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [prumoExpense('p-1', '2026-12-08', '18.37')] });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: lines }), now: NOW });
+
+    expect(cardCaptures(state)).toEqual([]);
+    // The PENDING line may change its id when the bank posts it: it does not take the transaction either.
+    expect(state.refs).toEqual([]);
+    expect(result).toMatchObject({ cardDrafts: 0, cardRefs: 0 });
+  });
+
+  it('a purchase whose notification is still waiting in the box is left for the next run (no second capture)', async () => {
+    const notification = {
+      householdId: HH,
+      package: 'com.nu.production',
+      dedupKey: 'notif-1',
+      status: 'PENDING',
+      postedAt: new Date('2026-12-08T18:05:00.000Z'),
+      parsed: { kind: 'CARD_PURCHASE', type: 'EXPENSE', amountCents: 8490 },
+    };
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', captures: [notification] });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [buy('2026-12-08', 84.9, 'Padaria Exemplo')] }), now: NOW });
+
+    expect(state.captures).toEqual([notification]);
+    expect(result.cardDrafts).toBe(0);
+  });
+
+  it('the day of the capture is the Sao Paulo day of the instant the bank sends', async () => {
+    // 22:30 on 08/12 in Sao Paulo is 01:30 on 09/12 in UTC.
+    const line = buy('2026-12-09', 84.9, 'Padaria Exemplo', { at: '2026-12-09T01:30:00.000Z' });
+    const { db, state } = fakeDb({ importFrom: '2026-12-01' });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line] }), now: NOW });
+
+    expect(cardCaptures(state)[0].postedAt).toEqual(new Date('2026-12-08T15:00:00.000Z'));
+  });
+
+  it('the card ending the bank sends goes into the reading', async () => {
+    const line = buy('2026-12-08', 84.9, 'Padaria Exemplo', { card: { cardLast4: '4321' } });
+    const { db, state } = fakeDb({ importFrom: '2026-12-01' });
+
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line] }), now: NOW });
+
+    expect(cardCaptures(state)[0].parsed.cardLast4).toBe('4321');
+  });
+
+  it('a card linked to a Prumo account that is not a card is not read', async () => {
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', cardType: 'CHECKING' });
+    const client = fakeClient({ [PC]: [buy('2026-12-08', 84.9, 'Padaria Exemplo')] });
+
+    await importOpenFinance({ householdId: HH, db, client, now: NOW });
+
+    expect(state.captures).toEqual([]);
+    expect(client.listTransactions).not.toHaveBeenCalledWith(PC, expect.anything());
+  });
+
+  it('the bank account keeps its drafts when the card cannot be read; the card link keeps the error', async () => {
+    const pix: PluggyTransaction = { id: tid(), accountId: PW, date: '2026-12-08', amount: -7.53, description: 'Pagamento com Pix Feira', type: 'DEBIT', status: 'POSTED' };
+    const { db, state } = fakeDb({ importFrom: '2026-12-01' });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PW]: [pix] }, { cardFails: true }), now: NOW });
+
+    expect(result.drafts).toBe(1);
+    expect(state.captures.map((c) => c.parsed.kind)).toEqual(['PIX_OUT']);
+    expect(result.cardFailed).toEqual([{ itemId: ITEM, reason: 'Pluggy answered with an error (HTTP 500)' }]);
+    expect(state.links.find((l) => l.id === 'link-c')!.lastError).toBe('Pluggy answered with an error (HTTP 500)');
+    expect(state.links.find((l) => l.id === 'link-w')!.lastError).toBeNull();
+    expect(result.blocked).toEqual([]);
+  });
+});

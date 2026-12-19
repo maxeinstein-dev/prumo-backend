@@ -25,6 +25,7 @@ import { captureBacklog, type CaptureBacklog } from './capture-backlog.js';
 import { captureFacts, sameEntryWhere } from './capture-existing-match.js';
 import { capturesThatMayPayBills } from './capture-payment.query.js';
 import { autoConfirmYields } from './capture-yield.js';
+import { OPEN_FINANCE_PACKAGE } from './open-finance-package.js';
 
 /**
  * A notice is dismissed (decided 13/11/2026; "restore" brings it back); anything else waits for the user. XP (P21 L6): a
@@ -400,6 +401,23 @@ export function captureSourceRef(dedupKey: string): string {
   return `notif:${dedupKey}`;
 }
 
+/**
+ * P50 02: the bank line an Open Finance capture came from (`parsed.pluggyTransactionId`), or null. Its transaction gets the
+ * reference `pluggy:<id>` on confirm, so the next import neither offers the line again nor gives the transaction to another.
+ */
+export function bankLineOf(capture: { package: string; parsed: unknown }): string | null {
+  if (capture.package !== OPEN_FINANCE_PACKAGE) return null;
+  const id = (capture.parsed as { pluggyTransactionId?: unknown } | null)?.pluggyTransactionId;
+  return typeof id === 'string' && id.length > 0 && id.length <= 112 ? id : null;
+}
+
+/** Writes the bank reference of an Open Finance capture in the confirm's database transaction (nothing for others). */
+async function writeBankRefInTx(tx: Prisma.TransactionClient, householdId: string, capture: { package: string; parsed: unknown }, transactionId: string) {
+  const line = bankLineOf(capture);
+  if (!line) return;
+  await tx.transactionExternalRef.createMany({ data: [{ householdId, transactionId, ref: `pluggy:${line}` }], skipDuplicates: true });
+}
+
 export const isUniqueViolation = (error: unknown): boolean => (error as { code?: unknown })?.code === 'P2002';
 
 /**
@@ -489,6 +507,7 @@ export async function confirmCapture(
             data: { status: 'CONFIRMED', transactionId: created.id },
           });
           if (claimed.count !== 1) throw new CodedError('CAPTURE_CHANGED_ELSEWHERE', 'The capture is no longer pending');
+          await writeBankRefInTx(tx, householdId, capture, created.id);
           if (split) await writeNewTransactionSharesInTx(tx, householdId, created.id, splitFacts, split, userId);
           if (settlement) {
             await tx.settlement.create({
@@ -598,6 +617,7 @@ async function confirmInInstallments(
           if ((created as { type?: string }).type && (created as { type?: string }).type !== 'EXPENSE') {
             throw new CodedError('CAPTURE_INSTALLMENTS_ONLY_EXPENSE', 'Installments are only for an expense');
           }
+          await writeBankRefInTx(tx, householdId, capture, created.id);
           const ids = await createInstallmentRowsInTx(tx, {
             householdId,
             account,
