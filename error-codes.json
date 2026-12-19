@@ -1960,6 +1960,11 @@
     "params": []
   },
   {
+    "code": "TEXT_HAS_NUL",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "TOO_MANY_REQUESTS",
     "status": 429,
     "params": []

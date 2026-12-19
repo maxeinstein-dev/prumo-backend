@@ -15,6 +15,7 @@ import { originNote, parseOriginNote } from './installment-invoice-check.js';
 import { CodedError, NotFoundError } from '../../shared/errors/app-error.js';
 import { AccountType, CategoryName, CategoryType, TransactionType, getCategoriesByType } from '../../shared/enums/index.js';
 import { isCustomCategoryName, toCustomCategoryId } from '../../shared/utils/categoryHelpers.js';
+import { assertNoNul } from '../../shared/utils/no-nul.js';
 import { decimalFromCents } from '../people/people.common.js';
 import { clampText } from './parsers/maxfin.parser.js';
 import type { MaxFinMonth } from './parsers/maxfin.types.js';
@@ -1466,6 +1467,7 @@ export function parseMonthKey(key: string): MaxFinMonth {
 export function validateConfirmLines(lines: CardOfxConfirmLine[]): CardOfxStatementLine[] {
   const byContent = new Map<string, { refs: string[]; line: CardOfxConfirmLine }>();
   const seen = new Set<string>();
+  assertNoNul(lines);
   for (const l of lines) {
     if (seen.has(l.ref)) throw new CodedError('CARD_OFX_PREVIEW_STALE', `Duplicate ref in lines: ${l.ref}`);
     seen.add(l.ref);
@@ -2239,6 +2241,7 @@ export async function confirmCardOfxImport(params: ConfirmCardOfxParams): Promis
   const { householdId } = account;
 
   // Everything the client sends is checked before the first write.
+  assertNoNul(request);
   const month = parseMonthKey(request.monthKey);
   const lines = validateConfirmLines(request.lines);
   const lineByRef = new Map(lines.map((l) => [l.ref, l]));

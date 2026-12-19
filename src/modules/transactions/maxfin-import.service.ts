@@ -2,6 +2,7 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { effectiveClosingDay } from '../accounts/closing-day.js';
 import { CodedError } from '../../shared/errors/app-error.js';
+import { assertNoNul } from '../../shared/utils/no-nul.js';
 import {
   AccountType,
   CATEGORY_NAME_DISPLAY,
@@ -1160,6 +1161,7 @@ export async function confirmMaxFinImport(params: ConfirmParams): Promise<MaxFin
   const options = request.options;
 
   // Everything the client sends is checked before the first write.
+  assertNoNul(request);
   // A confirm that only realigns has no rows to import.
   const rows = request.rows.length === 0 && (request.realignments?.length ?? 0) > 0 ? [] : validateConfirmRows(request.rows, month);
   const resolved = params.resolved ?? (await resolveMaxFinAccounts(request.accounts));

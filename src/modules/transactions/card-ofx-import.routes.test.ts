@@ -246,6 +246,21 @@ describe('POST /transactions/import/card-ofx/confirm', () => {
   });
 
   it.each<[string, Record<string, unknown>]>([
+    ['a line memo', { lines: [{ ...LINE, memo: 'Loja\u0000Alfa' }] }],
+    ['a line ref', { lines: [{ ...LINE, ref: `${LINE.ref}\u0000` }] }],
+    ['a category map key', { categoryMap: [{ key: 'Loja\u0000', type: 'EXPENSE', target: { kind: 'default' } }] }],
+    ['a new category name', { categoryMap: [{ key: 'Loja', type: 'EXPENSE', target: { kind: 'create', name: 'Nova\u0000x' } }] }],
+    ['a selected group', { selectedGroups: [`create|${LINE.ref}\u0000|`] }],
+  ])('refuses a NUL character in %s with TEXT_HAS_NUL before the service runs (it used to be a 500)', async (_label, overrides) => {
+    const res = await confirm(confirmBody(overrides));
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('TEXT_HAS_NUL');
+    expect(mockedResolve).not.toHaveBeenCalled();
+    expect(mockedConfirm).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Record<string, unknown>]>([
     ['no lines', { lines: [] }],
     ['more than 1000 lines', { lines: Array.from({ length: 1001 }, (_, i) => ({ ...LINE, ref: `ofx:f${i}:0a1b2c3d` })) }],
     ['more than 1000 selected groups', { selectedGroups: Array.from({ length: 1001 }, (_, i) => `create|ofx:f${i}:0a1b2c3d|`) }],

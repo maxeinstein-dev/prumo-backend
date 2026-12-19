@@ -381,6 +381,22 @@ describe('POST /transactions/import/maxfin/confirm', () => {
     expect(mockedConfirm).not.toHaveBeenCalled();
   });
 
+  it('refuses a NUL character anywhere in the body with TEXT_HAS_NUL (PostgreSQL text cannot hold it; it used to be a 500)', async () => {
+    const withNulRow = confirmBody();
+    (withNulRow.rows[0] as Record<string, unknown>).description = 'Pix\u0000Padaria';
+    const bodies = [
+      confirmBody({ categoryMap: [{ key: 'Casa', type: 'EXPENSE', target: { kind: 'create', name: 'Nova\u0000x' } }] }),
+      confirmBody({ categoryMap: [{ key: 'Ca\u0000sa', type: 'EXPENSE', target: { kind: 'default' } }] }),
+      withNulRow,
+    ];
+    for (const body of bodies) {
+      const res = await confirm(body);
+      expect(res.statusCode).toBe(400);
+      expect(res.json().error.code).toBe('TEXT_HAS_NUL');
+    }
+    expect(mockedConfirm).not.toHaveBeenCalled();
+  });
+
   it('rejects unknown category-map target kinds', async () => {
     const res = await confirm(
       confirmBody({ categoryMap: [{ key: 'Casa', type: 'EXPENSE', target: { kind: 'steal' } }] }),

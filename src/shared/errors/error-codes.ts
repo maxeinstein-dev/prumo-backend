@@ -24,6 +24,8 @@ export const ERROR_CODES = {
   RATE_LIMIT_EXCEEDED: { status: 429 },
   TOO_MANY_REQUESTS: { status: 429 },
   INTERNAL_ERROR: { status: 500 },
+  // A NUL character (U+0000) in a text of the body: PostgreSQL cannot store it (shared/utils/no-nul.ts)
+  TEXT_HAS_NUL: { status: 400 },
 
   // Not found, by resource (see NOT_FOUND_RESOURCES)
   ACCOUNT_NOT_FOUND: { status: 404 },
