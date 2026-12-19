@@ -357,7 +357,7 @@ export async function assertUpdateKeepsShares(
 const PROPORTIONAL_STRATEGIES: ReadonlySet<string | null> = new Set(['percent', 'equal', 'shares']);
 
 /** Every share of the list follows the amount. An empty list is not "proportional": there is nothing to follow. */
-function isProportional(rows: Array<{ strategy: string | null }>): boolean {
+export function isProportional(rows: Array<{ strategy: string | null }>): boolean {
   return rows.length > 0 && rows.every((row) => PROPORTIONAL_STRATEGIES.has(row.strategy));
 }
 
@@ -365,7 +365,7 @@ function isProportional(rows: Array<{ strategy: string | null }>): boolean {
  * Each part follows the amount: rounded down to the cent, at least one cent. `fits` is false when the parts then add up
  * to more than the new total (many tiny parts, total shrinking), which no split can honor.
  */
-function scaleParts(parts: number[], oldCents: number, newCents: number): { cents: number[]; fits: boolean } {
+export function scaleParts(parts: number[], oldCents: number, newCents: number): { cents: number[]; fits: boolean } {
   const cents = parts.map((part) => Math.max(1, Number((BigInt(part) * BigInt(newCents)) / BigInt(oldCents))));
   return { cents, fits: cents.reduce((sum, c) => sum + c, 0) <= newCents };
 }

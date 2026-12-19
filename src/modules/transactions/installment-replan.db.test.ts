@@ -1,0 +1,284 @@
+import { execSync } from 'node:child_process';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import pg from 'pg';
+
+/**
+ * P48 04: a purchase made in cash on the card becomes a purchase in installments (PUT /transactions/:id/installment-plan),
+ * against a real PostgreSQL, with invented data.
+ *
+ * The original row BECOMES installment 1 (same id, same date, everything linked to it stays), installments 2..N are
+ * born by the one rule of P31, the total does not change, so the card balance and limit end where they were. `preview`
+ * writes nothing. A paid invoice that would change is refused until ticket 06.
+ *
+ * Card closes on the 3rd and is due on the 10th: the invoice "2027-01" is 3 Dec..2 Jan, "2027-02" is 3 Jan..2 Feb,
+ * "2027-03" is 3 Feb..2 Mar. Opt-in like the other *.db.test.ts: TEST_DATABASE_ADMIN_URL must point at a throwaway server.
+ */
+const adminUrl = process.env.TEST_DATABASE_ADMIN_URL;
+if (process.env.CI && !adminUrl) throw new Error('TEST_DATABASE_ADMIN_URL is required in CI (see .github/workflows/ci.yml)');
+
+vi.mock('../../shared/db/prisma.js', async () => {
+  const { PrismaClient } = await import('../../generated/prisma/client.js');
+  const { PrismaPg } = await import('@prisma/adapter-pg');
+  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+  return { prisma: new PrismaClient({ adapter: new PrismaPg(pool) }), testPool: pool };
+});
+
+describe.skipIf(!adminUrl)('a purchase in cash on the card becomes installments, on a real database', () => {
+  const scratch = `prumo_test_replan_${Date.now()}`;
+  const admin = new pg.Client({ connectionString: adminUrl });
+
+  let prisma: typeof import('../../shared/db/prisma.js').prisma;
+  let pool: pg.Pool;
+  let svc: typeof import('./transactions.service.js');
+  let replan: typeof import('./installment-replan.service.js');
+  let schema: typeof import('./transactions.schema.js');
+  let householdId: string;
+
+  const cents = (value: unknown) => Math.round(Number(value) * 100);
+  /** A purchase day as the API receives it: local midnight (localDateSchema). */
+  const day = (y: number, m: number, d: number) => new Date(y, m - 1, d, 0, 0, 0, 0);
+  const MONTHS = ['2026-10', '2026-11', '2026-12', '2027-01', '2027-02', '2027-03', '2027-04'];
+
+  async function newCard(name: string) {
+    return (
+      await prisma.account.create({
+        data: { householdId, name, type: 'CREDIT', closingDay: 3, dueDay: 10, creditLimit: 5000, totalLimit: 5000, availableLimit: 5000 },
+      })
+    ).id;
+  }
+
+  async function cardState(cardId: string) {
+    const card = await prisma.account.findUniqueOrThrow({ where: { id: cardId } });
+    return { balance: cents(card.balance), total: cents(card.totalBalance), available: cents(card.availableBalance), limit: cents(card.availableLimit) };
+  }
+
+  /** What POST /transactions does: parse the body, then create. */
+  async function post(body: Record<string, unknown>) {
+    const input = schema.createTransactionSchema.parse(body);
+    return svc.createTransactionLinkingRecurrence({ ...input, householdId } as never);
+  }
+
+  /** A purchase in cash of `amount` on 07/12/2026 (invoice of January). */
+  const buyInCash = (cardId: string, amount = 300, extra: Record<string, unknown> = {}) =>
+    post({ accountId: cardId, type: 'EXPENSE', categoryName: 'CLOTHING', amount, description: 'Loja Inventada', notes: 'nota inventada', date: '2026-12-07', ...extra });
+
+  /** What PUT /transactions/:id/installment-plan does: parse the body, then replan. */
+  async function put(transactionId: string, body: Record<string, unknown>) {
+    const input = schema.installmentPlanSchema.parse(body);
+    return replan.replanInstallments(transactionId, householdId, input);
+  }
+
+  async function invoiceOfEachRow(cardId: string) {
+    const invoice = await import('./credit-card-invoice.service.js');
+    const byId: Record<string, string[]> = {};
+    for (const month of MONTHS) {
+      const result = await invoice.calculateCreditCardInvoice(cardId, month, householdId, { limit: 100 });
+      for (const row of result.data.invoiceTransactions as Array<{ id: string }>) (byId[row.id] ??= []).push(month);
+    }
+    return byId;
+  }
+
+  async function statementTotal(cardId: string, month: string) {
+    const invoice = await import('./credit-card-invoice.service.js');
+    return cents((await invoice.calculateCreditCardInvoice(cardId, month, householdId, { limit: 1 })).data.statementTotal);
+  }
+
+  beforeAll(async () => {
+    await admin.connect();
+    await admin.query(`CREATE DATABASE "${scratch}"`);
+    const scratchUrl = new URL(adminUrl!);
+    scratchUrl.pathname = `/${scratch}`;
+    execSync('npx prisma migrate deploy', { stdio: 'pipe', env: { ...process.env, DATABASE_URL: scratchUrl.toString() } });
+    process.env.DATABASE_URL = scratchUrl.toString();
+    const db = (await import('../../shared/db/prisma.js')) as unknown as { prisma: typeof prisma; testPool: pg.Pool };
+    prisma = db.prisma;
+    pool = db.testPool;
+    svc = await import('./transactions.service.js');
+    replan = await import('./installment-replan.service.js');
+    schema = await import('./transactions.schema.js');
+    householdId = (await prisma.household.create({ data: { name: 'Casa Teste' } })).id;
+  }, 120_000);
+
+  afterAll(async () => {
+    await prisma?.$disconnect();
+    await pool?.end();
+    await admin.query(`DROP DATABASE IF EXISTS "${scratch}"`).catch(() => undefined);
+    await admin.end().catch(() => undefined);
+  });
+
+  it('300,00 in cash on 07/12 becomes 3x of 100,00: the original row is 1/3, one installment per invoice, balance and limit equal', async () => {
+    const card = await newCard('Cartao Tres');
+    const purchase = await buyInCash(card);
+    const before = await cardState(card);
+
+    const result = await put(purchase.id, { installments: 3 });
+    expect(result.preview).toBe(false);
+    expect(result.rows).toEqual([
+      { number: 1, amount: 100, date: '2026-12-07', invoiceMonth: '2027-01', invoiceState: expect.any(String) },
+      { number: 2, amount: 100, date: '2027-01-07', invoiceMonth: '2027-02', invoiceState: expect.any(String) },
+      { number: 3, amount: 100, date: '2027-02-07', invoiceMonth: '2027-03', invoiceState: expect.any(String) },
+    ]);
+    expect(result.paidInvoices).toEqual([]);
+
+    const original = await prisma.transaction.findUniqueOrThrow({ where: { id: purchase.id } });
+    expect(cents(original.amount)).toBe(10000);
+    expect(original.installmentNumber).toBe(1);
+    expect(original.totalInstallments).toBe(3);
+    expect(original.installmentId).toMatch(/^inst:[0-9a-f-]{36}$/);
+    expect(original.date.toISOString().slice(0, 10)).toBe('2026-12-07');
+
+    const series = await prisma.transaction.findMany({ where: { installmentId: original.installmentId }, orderBy: { installmentNumber: 'asc' } });
+    expect(series.map((r) => [r.installmentNumber, cents(r.amount), r.totalInstallments])).toEqual([[1, 10000, 3], [2, 10000, 3], [3, 10000, 3]]);
+    expect(series[0]!.id).toBe(purchase.id);
+    expect(result.transactionIds).toEqual(series.map((r) => r.id));
+    // installments 2..N inherit description, category and notes
+    for (const row of series) expect([row.description, row.categoryName, row.notes, row.type, row.accountId]).toEqual(['Loja Inventada', 'CLOTHING', 'nota inventada', 'EXPENSE', card]);
+
+    const byId = await invoiceOfEachRow(card);
+    expect(series.map((r) => byId[r.id])).toEqual([['2027-01'], ['2027-02'], ['2027-03']]);
+    for (const month of ['2027-01', '2027-02', '2027-03']) expect(await statementTotal(card, month)).toBe(10000);
+
+    expect(await cardState(card)).toEqual(before);
+  });
+
+  it('100,00 in 3x: 33,34 + 33,33 + 33,33 and the total is kept to the cent', async () => {
+    const card = await newCard('Cartao Centavos');
+    const purchase = await buyInCash(card, 100);
+    const before = await cardState(card);
+    const result = await put(purchase.id, { installments: 3 });
+    expect(result.rows.map((r: { amount: number }) => cents(r.amount))).toEqual([3334, 3333, 3333]);
+    const series = await prisma.transaction.findMany({ where: { installmentId: result.installmentId! } });
+    expect(series.reduce((sum, r) => sum + cents(r.amount), 0)).toBe(10000);
+    expect(await cardState(card)).toEqual(before);
+  });
+
+  it('preview answers the plan and writes nothing', async () => {
+    const card = await newCard('Cartao Previa');
+    const purchase = await buyInCash(card);
+    const count = await prisma.transaction.count({ where: { householdId } });
+    const before = await cardState(card);
+
+    const result = await put(purchase.id, { installments: 3, preview: true });
+    expect(result.preview).toBe(true);
+    expect(result.installmentId).toBeNull();
+    expect(result.rows.map((r: { amount: number }) => r.amount)).toEqual([100, 100, 100]);
+
+    expect(await prisma.transaction.count({ where: { householdId } })).toBe(count);
+    const row = await prisma.transaction.findUniqueOrThrow({ where: { id: purchase.id } });
+    expect([cents(row.amount), row.installmentId, row.installmentNumber]).toEqual([30000, null, null]);
+    expect(await cardState(card)).toEqual(before);
+  });
+
+  it('the bank line, the sourceRef and a linked refund stay on the original row; the new ones take the future references', async () => {
+    const card = await newCard('Cartao Vinculos');
+    const purchase = await buyInCash(card, 300, { sourceRef: 'notif:inventada01' });
+    await prisma.transactionExternalRef.create({ data: { householdId, transactionId: purchase.id, ref: 'ofx:inventada:0000aaaa' } });
+    const refund = await post({ accountId: card, type: 'INCOME', categoryName: 'CLOTHING', amount: 40, description: 'Estorno: Loja Inventada', date: '2026-12-15', isRefund: true, refundOfTransactionId: purchase.id });
+
+    const result = await put(purchase.id, { installments: 3 });
+
+    const original = await prisma.transaction.findUniqueOrThrow({ where: { id: purchase.id }, include: { externalRefs: true } });
+    expect(original.sourceRef).toBe('notif:inventada01');
+    expect(original.externalRefs.map((r) => r.ref)).toEqual(['ofx:inventada:0000aaaa']);
+    expect((await prisma.transaction.findUniqueOrThrow({ where: { id: refund.id } })).refundOfTransactionId).toBe(purchase.id);
+
+    const others = await prisma.transaction.findMany({ where: { installmentId: result.installmentId!, NOT: { id: purchase.id } }, orderBy: { installmentNumber: 'asc' } });
+    expect(others.map((r) => r.sourceRef)).toEqual(['notif:inventada01:f1', 'notif:inventada01:f2']);
+
+    // the ceiling of the refunds is still the whole purchase (P48 03: the series)
+    await expect(
+      post({ accountId: card, type: 'INCOME', categoryName: 'CLOTHING', amount: 260.01, description: 'Estorno: Loja Inventada', date: '2026-12-16', isRefund: true, refundOfTransactionId: others[0]!.id }),
+    ).rejects.toMatchObject({ code: 'TRANSACTION_REFUND_OVER_PURCHASE', params: { remaining: 260 } });
+  });
+
+  it('a purchase typed by hand gives installments without a reference', async () => {
+    const card = await newCard('Cartao Manual');
+    const purchase = await buyInCash(card);
+    const result = await put(purchase.id, { installments: 2 });
+    const rows = await prisma.transaction.findMany({ where: { installmentId: result.installmentId! } });
+    expect(rows.map((r) => r.sourceRef)).toEqual([null, null]);
+  });
+
+  it('a proportional split with a person is replicated on every installment; an exact split is refused', async () => {
+    const card = await newCard('Cartao Divisao');
+    const person = await prisma.person.create({ data: { householdId, name: 'Pessoa Inventada' } });
+    const purchase = await buyInCash(card);
+    await prisma.transactionShare.create({ data: { householdId, transactionId: purchase.id, personId: person.id, amount: 150, direction: 'THEY_OWE_ME', strategy: 'percent' } });
+
+    const result = await put(purchase.id, { installments: 3 });
+    const shares = await prisma.transactionShare.findMany({ where: { transaction: { installmentId: result.installmentId! } }, include: { transaction: true } });
+    expect(shares.map((s) => [s.transaction.installmentNumber, cents(s.amount), s.strategy, s.personId]).sort()).toEqual([
+      [1, 5000, 'percent', person.id],
+      [2, 5000, 'percent', person.id],
+      [3, 5000, 'percent', person.id],
+    ]);
+
+    const exact = await buyInCash(card, 200);
+    await prisma.transactionShare.create({ data: { householdId, transactionId: exact.id, personId: person.id, amount: 70, direction: 'THEY_OWE_ME', strategy: 'exact' } });
+    const count = await prisma.transaction.count({ where: { householdId } });
+    await expect(put(exact.id, { installments: 2 })).rejects.toMatchObject({ code: 'INSTALLMENT_PLAN_SPLIT_NOT_PROPORTIONAL', statusCode: 409 });
+    expect(await prisma.transaction.count({ where: { householdId } })).toBe(count);
+  });
+
+  it('refuses what is not a plain purchase in cash on a card, with its own code and nothing written', async () => {
+    const card = await newCard('Cartao Recusas');
+    const bank = await prisma.account.create({ data: { householdId, name: 'Conta Inventada', type: 'CHECKING', balance: 1000, totalBalance: 1000, availableBalance: 1000 } });
+    const onBank = await post({ accountId: bank.id, type: 'EXPENSE', categoryName: 'CLOTHING', amount: 90, description: 'Compra Conta', date: '2026-12-07' });
+    const income = await post({ accountId: card, type: 'INCOME', categoryName: 'SALARY', amount: 90, description: 'Receita Inventada', date: '2026-12-07' });
+    const refund = await post({ accountId: card, type: 'INCOME', categoryName: 'CLOTHING', amount: 10, description: 'Estorno solto', date: '2026-12-07', isRefund: true });
+    const tiny = await buyInCash(card, 0.02);
+    const already = await svc.createInstallmentPurchase({ householdId, accountId: card, categoryName: 'CLOTHING', amount: 90, installments: 3, date: day(2026, 12, 7), description: 'Ja Parcelada' } as never);
+    const count = await prisma.transaction.count({ where: { householdId } });
+    const state = await cardState(card);
+
+    await expect(put(onBank.id, { installments: 3 })).rejects.toMatchObject({ code: 'INSTALLMENT_ONLY_CARD' });
+    await expect(put(income.id, { installments: 3 })).rejects.toMatchObject({ code: 'INSTALLMENT_PLAN_NOT_PURCHASE', statusCode: 409 });
+    await expect(put(refund.id, { installments: 3 })).rejects.toMatchObject({ code: 'INSTALLMENT_PLAN_NOT_PURCHASE' });
+    await expect(put(tiny.id, { installments: 3 })).rejects.toMatchObject({ code: 'INSTALLMENT_AMOUNT_TOO_SMALL' });
+    await expect(put(already.transactionIds[1]!, { installments: 2 })).rejects.toMatchObject({ code: 'INSTALLMENT_PLAN_ALREADY_INSTALLMENTS', statusCode: 409 });
+    await expect(put(onBank.id, { installments: 1 })).rejects.toMatchObject({ name: 'ZodError' });
+    await expect(put(onBank.id, { installments: 121 })).rejects.toMatchObject({ name: 'ZodError' });
+
+    const other = (await prisma.household.create({ data: { name: 'Outra Casa' } })).id;
+    await expect(replan.replanInstallments(tiny.id, other, { installments: 2 })).rejects.toMatchObject({ statusCode: 404 });
+
+    expect(await prisma.transaction.count({ where: { householdId } })).toBe(count);
+    expect(await cardState(card)).toEqual(state);
+  });
+
+  it('a paid invoice that would change is refused (409) with nothing written; the preview lists it', async () => {
+    const card = await newCard('Cartao Paga');
+    const bank = await prisma.account.create({ data: { householdId, name: 'Conta Pagadora', type: 'CHECKING', balance: 5000, totalBalance: 5000, availableBalance: 5000 } });
+    // 10/10/2026, after the closing of the 3rd: invoice of November, closed on 03/11 and paid in full
+    const purchase = await post({ accountId: card, type: 'EXPENSE', categoryName: 'CLOTHING', amount: 300, description: 'Loja Paga', date: '2026-10-10' });
+    const invoice = await import('./credit-card-invoice.service.js');
+    await invoice.payCreditCardInvoice({ accountId: card, householdId, sourceAccountId: bank.id, month: '2026-11', amount: 300, paymentDate: day(2026, 11, 8) } as never);
+
+    const preview = await put(purchase.id, { installments: 3, preview: true });
+    expect(preview.rows[0]).toMatchObject({ invoiceMonth: '2026-11', invoiceState: 'paid' });
+    expect(preview.paidInvoices).toEqual([{ month: '2026-11', before: 300, after: 100, difference: -200 }]);
+
+    const count = await prisma.transaction.count({ where: { householdId } });
+    const state = await cardState(card);
+    await expect(put(purchase.id, { installments: 3 })).rejects.toMatchObject({ code: 'INSTALLMENT_PLAN_PAID_INVOICE', statusCode: 409, params: { month: '2026-11', count: 1 } });
+    expect(await prisma.transaction.count({ where: { householdId } })).toBe(count);
+    expect(cents((await prisma.transaction.findUniqueOrThrow({ where: { id: purchase.id } })).amount)).toBe(30000);
+    expect(await cardState(card)).toEqual(state);
+  });
+
+  it('the new series is deleted like any other ("all", or "this and the next ones")', async () => {
+    const card = await newCard('Cartao Excluir');
+    const empty = await cardState(card);
+    const purchase = await buyInCash(card);
+    const result = await put(purchase.id, { installments: 3 });
+
+    const fromSecond = await svc.deleteInstallmentSeries(result.installmentId!, householdId, { fromNumber: 2, refunds: 'ask' } as never);
+    expect(fromSecond.deletedIds).toHaveLength(2);
+    const left = await prisma.transaction.findMany({ where: { installmentId: result.installmentId! } });
+    expect(left.map((r) => r.id)).toEqual([purchase.id]);
+
+    await svc.deleteInstallmentSeries(result.installmentId!, householdId, { refunds: 'ask' } as never);
+    expect(await prisma.transaction.count({ where: { installmentId: result.installmentId! } })).toBe(0);
+    expect(await cardState(card)).toEqual(empty);
+  });
+});

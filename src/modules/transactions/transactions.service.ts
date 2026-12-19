@@ -632,7 +632,8 @@ export interface InstallmentRowInput {
   /** Integer cents: money is added up in cents, never as floats. */
   amountCents: number;
   date: Date;
-  sourceRef: string;
+  /** Null for the installments of a purchase typed by hand (P48 04): like the form's, they carry no reference. */
+  sourceRef: string | null;
 }
 
 /**
@@ -673,7 +674,7 @@ export async function createInstallmentRowsInTx(
         date: row.date,
         notes: input.notes,
         paid: true,
-        sourceRef: row.sourceRef,
+        ...(row.sourceRef && { sourceRef: row.sourceRef }),
         installmentId: input.installmentId,
         installmentNumber: row.installmentNumber,
         totalInstallments: input.totalInstallments,

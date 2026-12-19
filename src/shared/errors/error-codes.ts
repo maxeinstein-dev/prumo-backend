@@ -120,6 +120,14 @@ export const ERROR_CODES = {
   INVOICE_PAYMENT_BY_PAY_ROUTE: { status: 400 },
   INSTALLMENT_AMOUNT_TOO_SMALL: { status: 400 },
   INSTALLMENT_ONLY_CARD: { status: 400 },
+  // A card purchase in cash that becomes installments (P48 04, installment-replan.service.ts): only a plain purchase in
+  // cash (not yet in installments: ticket 05), a split that follows the amount, and no paid invoice that would change
+  // (`month` is the first of them, `count` how many: ticket 06 asks instead of refusing)
+  INSTALLMENT_PLAN_NOT_PURCHASE: { status: 409 },
+  INSTALLMENT_PLAN_ALREADY_INSTALLMENTS: { status: 409 },
+  INSTALLMENT_PLAN_SPLIT_NOT_PROPORTIONAL: { status: 409 },
+  INSTALLMENT_PLAN_PAID_INVOICE: { status: 409, params: ['month', 'count'] },
+  INSTALLMENT_PLAN_REF_TAKEN: { status: 409 },
   TRANSFER_SAME_ACCOUNT: { status: 400 },
   TRANSFER_CURRENCY_MISMATCH: { status: 400 },
   TRANSFER_INCOME_CATEGORY: { status: 400 },

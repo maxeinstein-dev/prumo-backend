@@ -53,6 +53,7 @@ const ALLOWED: Record<string, { counts: Partial<Counts>; why: string }> = {
   'src/modules/recurring-transactions/recurring-dates.ts': { counts: { localDate: 2 }, why: 'localDate() is the local-midnight value the services write; daysInMonth only counts days' },
   'src/modules/recurring-transactions/recurring-follow.ts': { counts: { localDate: 1 }, why: 'day arithmetic that is turned back into a YYYY-MM-DD string' },
   'src/modules/recurring-transactions/recurring-transactions.service.ts': { counts: { setHours: 7 }, why: 'local-midnight normalization of recurrence dates before comparing them with each other' },
+  'src/modules/transactions/installment-replan.ts': { counts: { localDate: 1 }, why: 'P48 04: the stored purchase day rebuilt as a local date only to feed installmentDates, read back as a YYYY-MM-DD string; never a bound' },
   'src/modules/transactions/installment-rule.ts': { counts: { localDate: 2 }, why: 'dates of the installments (the one rule of the form and the capture): local midnight through localDateSchema semantics, never a bound; one daysInMonth count' },
   'src/modules/transactions/transactions.service.ts': { counts: { setHours: 4, localDate: 1 }, why: 'recurrence generation normalizes dates to local midnight; one daysInMonth count' },
   'src/modules/transactions/maxfin-import.helpers.ts': { counts: { localDate: 4 }, why: 'parse sheet days to local midnight (writes) and count days of a month' },
