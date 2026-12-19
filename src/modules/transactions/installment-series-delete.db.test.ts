@@ -189,16 +189,16 @@ describe.skipIf(!adminUrl)('series of installments deleted in one transaction, o
 
   // P31 review: a single delete racing the series delete found its row gone at tx.transaction.delete() and Prisma's P2025
   // came out as a 500. The row is gone: that is a 404 ("Transaction not found"), and nothing else changes.
-  it('a single delete whose row vanished under it answers 404, not the Prisma P2025, and changes nothing', async () => {
+  it('two deletes of the same installment at once: one deletes it, the other answers 404 (never the Prisma P2025)', async () => {
     const cardId = await newCard('Cartao Sumiu');
     const result = await buy(cardId, 100, 3, utc(2026, 12, 7));
-    const before = await cardState(cardId);
     const victim = result.transactionIds[1]!;
-    // the guard runs inside the delete's transaction, before the delete: the row is removed by someone else right there
-    const run = tx.deleteTransaction(victim, householdId, { guard: async () => { await prisma.transaction.delete({ where: { id: victim } }); } });
-    await expect(run).rejects.toMatchObject({ statusCode: 404 });
-    await expect(run).rejects.not.toThrow(/Invalid `tx\.transaction\.delete\(\)`|P2025/);
-    expect(await cardState(cardId)).toEqual(before);
+    // The row is locked before it is read: the second delete waits for the first and then finds nothing
+    const out = await Promise.allSettled([tx.deleteTransaction(victim, householdId), tx.deleteTransaction(victim, householdId)]);
+    expect(out.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
+    const rejected = out.find((o): o is PromiseRejectedResult => o.status === 'rejected')!;
+    expect(rejected.reason).toMatchObject({ statusCode: 404 });
+    expect(String((rejected.reason as Error).message)).not.toMatch(/Invalid `tx\.transaction\.delete\(\)`|P2025/);
     expect(await prisma.transaction.count({ where: { installmentId: result.installmentId } })).toBe(2);
   });
 
