@@ -4,22 +4,33 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import { ERROR_CODES } from './error-codes.js';
-import { catalogJson, countGenericRefusals, productionFiles, stripComments } from './error-catalog.js';
+import { catalogJson, productionFiles, stripComments } from './error-catalog.js';
 
 /**
  * Structural guard (P49 ticket 02): every refusal the server sends carries a code the app can translate.
  *
  * 1. Every code of the catalog has the shape `^[A-Z][A-Z0-9_]+$`, at most 60 characters, and a 4xx or 5xx status.
  * 2. `error-codes.json` (the copy the frontend reads) is exactly what the catalog generates (`npm run errors:catalog`).
- * 3. The generic refusals (`new BadRequestError(` / `new ConflictError(`) per file are exactly the numbers of
- *    `generic-code-pending.json`: a new one breaks (more than listed), converting one without lowering the number breaks
- *    (the list cannot lie), a file outside the list has zero. Raising a number is a review blocker; the list only shrinks.
+ * 3. No generic refusal is left (P49 ticket 21): zero `new BadRequestError(` / `new ConflictError(` in `src`, the two
+ *    classes are not declared, exported nor imported by any production file (a refusal only compiles as
+ *    `new CodedError('<CODE>', …)`), and the list of pending files (`generic-code-pending.json`) is gone.
  * 4. No file outside `shared/errors/` writes an error code as a loose string (`new AppError(…, 'X')`, `super(…, 'X')`,
  *    `code: 'X'`) that is not in the catalog.
  */
 const src = fileURLToPath(new URL('../../', import.meta.url));
 const repo = join(src, '..');
 const rel = (file: string) => relative(src, file).split(sep).join('/');
+
+/** `new BadRequestError(` + `new ConflictError(` per file of `src`, files with none left out (kept here, in a test file,
+ * so the names never appear in production code). */
+function countGenericRefusals(srcRoot: string): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const file of productionFiles(srcRoot)) {
+    const count = (stripComments(readFileSync(file, 'utf8')).match(/\bnew (?:BadRequestError|ConflictError)\(/g) ?? []).length;
+    if (count > 0) counts[rel(file)] = count;
+  }
+  return counts;
+}
 
 describe('error codes catalog', () => {
   it('has codes in the shape <SUBJECT>_<REASON>, up to 60 characters, with a 4xx or 5xx status', () => {
@@ -55,19 +66,25 @@ describe('error codes catalog', () => {
   });
 });
 
-describe('generic refusals only shrink (generic-code-pending.json)', () => {
-  it('counts exactly the listed new BadRequestError( / new ConflictError( per file, and zero elsewhere', () => {
-    const pending = JSON.parse(readFileSync(join(src, 'shared/errors/generic-code-pending.json'), 'utf8')) as Record<string, number>;
+describe('no generic refusal is left (P49 ticket 21)', () => {
+  it('has zero new BadRequestError( / new ConflictError( in src', () => {
     const found = countGenericRefusals(src);
+    const offenders = Object.entries(found).map(([file, n]) => `${file}: ${n} generic refusals; throw new CodedError('<CODE>', …) instead`);
+    expect(offenders.join('\n')).toBe('');
+  });
+
+  it('has no production file declaring, exporting or importing BadRequestError or ConflictError', () => {
     const offenders: string[] = [];
-    for (const file of new Set([...Object.keys(pending), ...Object.keys(found)])) {
-      const listed = pending[file] ?? 0;
-      const actual = found[file] ?? 0;
-      if (listed === 0 && file in pending) offenders.push(`${file}: listed with ${listed}; a file with no generic refusal leaves the list`);
-      else if (actual > listed) offenders.push(`${file}: ${actual} generic refusals, the list allows ${listed}; throw new CodedError('<CODE>', …) instead`);
-      else if (actual < listed) offenders.push(`${file}: ${actual} generic refusals, the list says ${listed}; lower the number in generic-code-pending.json`);
+    for (const file of productionFiles(src)) {
+      const code = stripComments(readFileSync(file, 'utf8'));
+      const names = [...new Set([...code.matchAll(/\b(BadRequestError|ConflictError)\b/g)].map((m) => m[1]))];
+      if (names.length) offenders.push(`${rel(file)}: ${names.join(', ')} (a refusal is new CodedError('<CODE>', …) with a code of the catalog)`);
     }
     expect(offenders.join('\n')).toBe('');
+  });
+
+  it('has no list of pending files any more (generic-code-pending.json)', () => {
+    expect(existsSync(join(src, 'shared/errors/generic-code-pending.json')), 'generic-code-pending.json still exists').toBe(false);
   });
 });
 

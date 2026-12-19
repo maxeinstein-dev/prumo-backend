@@ -105,12 +105,6 @@ export class ValidationError extends AppError {
   }
 }
 
-export class BadRequestError extends AppError {
-  constructor(message: string = 'Bad request') {
-    super(message, 400, 'BAD_REQUEST');
-  }
-}
-
 /** 400: a split or settlement names the person who stands for the requesting user ("you" is never someone to split with) */
 export class PersonIsSelfError extends AppError {
   constructor(message: string = 'This person is you: you cannot split a cost or settle with yourself') {
@@ -134,13 +128,9 @@ export class CategoryMergeError extends AppError {
 
 // ============================================================================
 // CONFLICT ERRORS (409)
+// A refusal is new CodedError('<CODE>', …) with a code of the catalog (P49): there is no generic BadRequestError or
+// ConflictError any more (ticket 21), so a refusal without a code does not compile.
 // ============================================================================
-
-export class ConflictError extends AppError {
-  constructor(message: string = 'Resource already exists') {
-    super(message, 409, 'CONFLICT');
-  }
-}
 
 /** 409: another category (custom or system) of the same type already has this name */
 export class CategoryNameTakenError extends AppError {
@@ -168,10 +158,3 @@ export class TooManyRequestsError extends AppError {
     super(message, 429, 'TOO_MANY_REQUESTS');
   }
 }
-
-
-
-
-
-
-

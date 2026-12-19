@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 
-import { BadRequestError, CodedError, NotFoundError, TooManyRequestsError } from './app-error.js';
+import { AppError, CodedError, NotFoundError, TooManyRequestsError } from './app-error.js';
 import { errorHandler } from './error-handler.js';
 
 function run(error: Error | FastifyError) {
@@ -69,7 +69,7 @@ describe('errorHandler', () => {
   });
 
   it('still answers application errors with their own status and code', () => {
-    const { status, send } = run(new BadRequestError('nope'));
+    const { status, send } = run(new AppError('nope', 400, 'BAD_REQUEST'));
 
     expect(status).toHaveBeenCalledWith(400);
     expect(send.mock.calls[0]?.[0]).toMatchObject({ success: false, error: { code: 'BAD_REQUEST', message: 'nope' } });

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   addItem,
+  lastErrorCode,
   listLinks,
   removeItem,
   replaceAccountLinks,
@@ -9,6 +10,8 @@ import {
   type LinksDb,
 } from './open-finance.links.js';
 import { PluggyError, type PluggyAccount, type PluggyClient } from './pluggy.client.js';
+import { blockedText } from './open-finance.analyze.js';
+import { ERROR_CODES } from '../../shared/errors/error-codes.js';
 
 // Invented ids only.
 const HH = '11111111-1111-4111-8111-111111111111';
@@ -121,8 +124,9 @@ describe('listLinks', () => {
           orphanLinks: [],
           lastSyncAt: null,
           lastError: null,
+          lastErrorCode: null,
         },
-        { itemId: ITEM_B, error: null, accounts: [], orphanLinks: [], lastSyncAt: null, lastError: null },
+        { itemId: ITEM_B, error: null, accounts: [], orphanLinks: [], lastSyncAt: null, lastError: null, lastErrorCode: null },
       ],
     });
   });
@@ -146,6 +150,7 @@ describe('listLinks', () => {
       orphanLinks: [{ pluggyAccountId: P_CHECK, accountId: ACC_BANK }],
       lastSyncAt: null,
       lastError: null,
+      lastErrorCode: null,
     });
   });
 
@@ -269,6 +274,48 @@ describe('listLinks: sync state (P25 L2c)', () => {
     expect(result.items.map((i) => [i.itemId, i.lastSyncAt, i.lastError])).toEqual([
       [ITEM_A, synced.toISOString(), null],
       [ITEM_B, null, 'A autorização deste banco venceu: reconecte no Meu Pluggy.'],
+    ]);
+  });
+});
+
+describe('lastErrorCode: the reason of last_error as a code, never the text (P49 ticket 21)', () => {
+  const locales = ['pt-BR', 'en-US'] as const;
+
+  it('every text the job writes for a blocked bank has its code, in both languages', () => {
+    for (const locale of locales) {
+      expect(lastErrorCode(blockedText('LOGIN_ERROR', null, locale)), locale).toBe('OPEN_FINANCE_AUTHORIZATION_EXPIRED');
+      expect(lastErrorCode(blockedText('UPDATED', 'USER_AUTHORIZATION_EXPIRED', locale)), locale).toBe('OPEN_FINANCE_AUTHORIZATION_EXPIRED');
+      expect(lastErrorCode(blockedText('WAITING_USER_INPUT', null, locale)), locale).toBe('OPEN_FINANCE_WAITING_USER_ACTION');
+    }
+  });
+
+  it("a Pluggy failure the job keeps (Pluggy's English sentence, with or without the HTTP status) is OPEN_FINANCE_UNAVAILABLE", () => {
+    for (const error of [new PluggyError('http', 503), new PluggyError('http'), new PluggyError('network'), new PluggyError('invalid_response')]) {
+      expect(lastErrorCode(error.message), error.message).toBe('OPEN_FINANCE_UNAVAILABLE');
+    }
+  });
+
+  it('no error is no code; a text the app does not know is no code either (the screen shows its own sentence)', () => {
+    expect(lastErrorCode(null)).toBeNull();
+    expect(lastErrorCode('')).toBeNull();
+    expect(lastErrorCode('Some text written by hand')).toBeNull();
+  });
+
+  it('every code it gives is in the catalog', () => {
+    for (const code of ['OPEN_FINANCE_AUTHORIZATION_EXPIRED', 'OPEN_FINANCE_WAITING_USER_ACTION', 'OPEN_FINANCE_UNAVAILABLE']) {
+      expect(code in ERROR_CODES, code).toBe(true);
+    }
+  });
+
+  it('listLinks sends lastErrorCode next to lastError (kept as it is for an older app)', async () => {
+    const { db } = fakeDb([
+      { ...row('r1', ITEM_A, P_CHECK, ACC_BANK), lastSyncAt: null, lastError: new PluggyError('network').message } as Row,
+      { ...row('r2', ITEM_B, P_OTHER, ACC_CARD), lastSyncAt: null, lastError: blockedText('LOGIN_ERROR', null, 'en-US') } as Row,
+    ]);
+    const result = await listLinks({ householdId: HH, db, client: client({ [ITEM_A]: [pAcc(P_CHECK, ITEM_A, 'BANK')], [ITEM_B]: [] }) });
+    expect(result.items.map((i) => [i.itemId, i.lastError, i.lastErrorCode])).toEqual([
+      [ITEM_A, 'Pluggy could not be reached', 'OPEN_FINANCE_UNAVAILABLE'],
+      [ITEM_B, "This bank's authorization expired: reconnect it in Meu Pluggy.", 'OPEN_FINANCE_AUTHORIZATION_EXPIRED'],
     ]);
   });
 });

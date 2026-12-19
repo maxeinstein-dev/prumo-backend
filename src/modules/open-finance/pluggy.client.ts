@@ -16,7 +16,8 @@
 
 export type PluggyErrorKind = 'not_configured' | 'auth' | 'http' | 'network' | 'invalid_response';
 
-const MESSAGES: Record<PluggyErrorKind, string> = {
+/** The fixed text of each failure (the error message is this, plus " (HTTP <status>)" when there is one). */
+export const PLUGGY_ERROR_MESSAGES: Readonly<Record<PluggyErrorKind, string>> = {
   not_configured: 'Open Finance (Pluggy) is not configured',
   auth: 'Pluggy rejected the credentials',
   http: 'Pluggy answered with an error',
@@ -29,7 +30,7 @@ export class PluggyError extends Error {
   readonly status?: number;
 
   constructor(kind: PluggyErrorKind, status?: number) {
-    super(status ? `${MESSAGES[kind]} (HTTP ${status})` : MESSAGES[kind]);
+    super(status ? `${PLUGGY_ERROR_MESSAGES[kind]} (HTTP ${status})` : PLUGGY_ERROR_MESSAGES[kind]);
     this.name = 'PluggyError';
     this.kind = kind;
     this.status = status;

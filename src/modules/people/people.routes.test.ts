@@ -284,8 +284,8 @@ describe('responses', () => {
   });
 
   it('answers a conflict as 409', async () => {
-    const { ConflictError } = await import('../../shared/errors/app-error.js');
-    m.createPerson.mockRejectedValue(new ConflictError('"Bia" is already used by another person'));
+    const { CodedError } = await import('../../shared/errors/app-error.js');
+    m.createPerson.mockRejectedValue(new CodedError('PERSON_NAME_TAKEN', '"Bia" is already used by another person', { name: 'Bia' }));
     const res = await call('POST', '/people', { householdId: HH, name: 'Bia' });
     expect(res.statusCode).toBe(409);
   });

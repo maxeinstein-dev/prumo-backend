@@ -924,6 +924,11 @@
     "params": []
   },
   {
+    "code": "OPEN_FINANCE_AUTHORIZATION_EXPIRED",
+    "status": 409,
+    "params": []
+  },
+  {
     "code": "OPEN_FINANCE_AUTH_FAILED",
     "status": 502,
     "params": []
@@ -958,6 +963,11 @@
   {
     "code": "OPEN_FINANCE_UNAVAILABLE",
     "status": 502,
+    "params": []
+  },
+  {
+    "code": "OPEN_FINANCE_WAITING_USER_ACTION",
+    "status": 409,
     "params": []
   },
   {
