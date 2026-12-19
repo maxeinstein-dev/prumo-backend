@@ -214,12 +214,15 @@ export async function dashboardRoutes(app: FastifyInstance) {
           canPayNow: { type: 'boolean' },
         },
       },
-      // P48 07: the next occurrence of a recurrence only; what "Lançar a partir deste" opens the form with
+      // P48 07: the next occurrence of a recurrence; P48 08: the 13th, vacation and FGTS birthday withdrawal of an
+      // employment (kind 'payroll', with employmentId and eventKey). What "Lançar a partir deste" opens the form with
       launch: {
         type: 'object',
         properties: {
-          kind: { type: 'string', enum: ['recurrence'] },
+          kind: { type: 'string', enum: ['recurrence', 'payroll'] },
           recurringId: { type: 'string' },
+          employmentId: { type: 'string' },
+          eventKey: { type: 'string' },
           dueDate: { type: 'string' },
           type: { type: 'string', enum: ['INCOME', 'EXPENSE'] },
           categoryName: { type: 'string' },

@@ -74,7 +74,8 @@ export function lastDayOfMonth(day: string): string {
 /**
  * Candidate rows of the job's window (unlinked, from a few days before `due` to the end of its month). Only plain bills:
  * an installment, a refund and an invoice payment are never the occurrence of a recurrence (the manual entry already
- * refuses them; the job and the forecasts now do too).
+ * refuses them; the job and the forecasts now do too). Nor is an entry that covers an event of an employment (P48 08: the
+ * vacation launched from the Fluxo is not the salary of the month).
  */
 export async function loadAdoptCandidates(
   db: Pick<Prisma.TransactionClient, 'transaction'>,
@@ -89,6 +90,7 @@ export async function loadAdoptCandidates(
       recurringTransactionId: null,
       isRefund: false,
       installmentId: null,
+      payrollEventKey: null,
       AND: [{ OR: [{ totalInstallments: null }, { totalInstallments: { lte: 1 } }] }, notInvoicePaymentWhere()],
       date: { gte: new Date(`${params.from}T00:00:00.000Z`), lt: end },
     },

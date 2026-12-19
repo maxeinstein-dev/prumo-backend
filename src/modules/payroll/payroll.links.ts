@@ -115,6 +115,8 @@ export interface PayrollLink {
   recurringTransactionId: string | null;
   /** Account of the linked recurrence; null without a salary recurrence. */
   recurrenceAccountId: string | null;
+  /** Category of the linked recurrence (what "Lançar a partir deste" opens a 13th or a vacation with); null without one. */
+  recurrenceCategoryName: string | null;
   /** False without a salary recurrence: nothing salary-related (13th, vacation, birthday withdrawal) is then forecast. */
   recurrenceActive: boolean;
   /** Where the 13th, vacation and withdrawal money lands: the employment's account, else the recurrence's. Null when neither exists. */
@@ -135,7 +137,7 @@ export async function loadPayrollLinks(householdId: string, filter: { personId?:
       ...(filter.personId ? { personId: filter.personId } : {}),
       OR: [{ recurringTransactionId: { not: null } }, { items: { some: { calcMode: 'PER_BUSINESS_DAY' } } }],
     },
-    include: { ...employmentInclude, recurringTransaction: { select: { id: true, accountId: true, isActive: true } } },
+    include: { ...employmentInclude, recurringTransaction: { select: { id: true, accountId: true, isActive: true, categoryName: true } } },
     orderBy: { createdAt: 'asc' },
   });
   return rows.map((row) => {
@@ -145,6 +147,7 @@ export async function loadPayrollLinks(householdId: string, filter: { personId?:
       personId: row.personId ?? null,
       recurringTransactionId: rec?.id ?? null,
       recurrenceAccountId: rec?.accountId ?? null,
+      recurrenceCategoryName: rec?.categoryName ?? null,
       recurrenceActive: rec?.isActive ?? false,
       receivingAccountId: row.accountId ?? rec?.accountId ?? null,
       data: toEmploymentData(row),

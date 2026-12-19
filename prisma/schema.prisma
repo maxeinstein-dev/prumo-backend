@@ -20,8 +20,8 @@ model User {
   passwordHash  String?  @map("password_hash")
   emailVerified Boolean  @default(false) @map("email_verified")
   email         String   @unique
-  createdAt   DateTime @default(now()) @map("created_at")
-  updatedAt   DateTime @updatedAt @map("updated_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
 
   // User preferences
   displayName                 String?   @map("display_name")
@@ -40,14 +40,14 @@ model User {
 
   // Relations
   householdMembers         HouseholdMember[]
-  investmentAccounts       Account[]         @relation("AccountInvestmentOwner")
+  investmentAccounts       Account[]                @relation("AccountInvestmentOwner")
   allocationTargets        AllocationTarget[]
   ratingQuestions          RatingQuestion[]
   investmentContributions  InvestmentContribution[]
-  householdInvitesSent     HouseholdInvite[] @relation("Inviter")
-  householdInvitesReceived HouseholdInvite[] @relation("Invitee")
-  referralsAsReferrer      Referral[]        @relation("Referrer")
-  referralsAsReferred      Referral?         @relation("Referred")
+  householdInvitesSent     HouseholdInvite[]        @relation("Inviter")
+  householdInvitesReceived HouseholdInvite[]        @relation("Invitee")
+  referralsAsReferrer      Referral[]               @relation("Referrer")
+  referralsAsReferred      Referral?                @relation("Referred")
   notifications            Notification[]
   transactionSplits        TransactionSplit[]
   people                   Person[]
@@ -68,47 +68,47 @@ enum HouseholdRole {
 }
 
 model Household {
-  id        String   @id @default(uuid()) @db.Uuid
-  name      String
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  id                String   @id @default(uuid()) @db.Uuid
+  name              String
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
   // Yields (daily yield of an account, income of a fund) confirm themselves as "Rendimentos" (capture-yield.ts)
-  autoConfirmYields Boolean @default(true) @map("auto_confirm_yields")
+  autoConfirmYields Boolean  @default(true) @map("auto_confirm_yields")
 
   // Relations
-  members               HouseholdMember[]
-  invites               HouseholdInvite[]
-  accounts              Account[]
-  categories            Category[]
-  transactions          Transaction[]
-  budgets               Budget[]
-  incomeBases           HouseholdIncomeBase[]
-  allocationTargets     AllocationTarget[]
-  ratingQuestions       RatingQuestion[]
-  investmentContributions InvestmentContribution[]
-  savingsGoals          SavingsGoal[]
+  members                  HouseholdMember[]
+  invites                  HouseholdInvite[]
+  accounts                 Account[]
+  categories               Category[]
+  transactions             Transaction[]
+  budgets                  Budget[]
+  incomeBases              HouseholdIncomeBase[]
+  allocationTargets        AllocationTarget[]
+  ratingQuestions          RatingQuestion[]
+  investmentContributions  InvestmentContribution[]
+  savingsGoals             SavingsGoal[]
   savingsGoalContributions SavingsGoalContribution[]
-  investmentPositions   InvestmentPosition[]
-  investmentMovements   InvestmentMovement[]
-  recurringTransactions RecurringTransaction[]
-  people                Person[]
-  settlements           Settlement[]
-  capturedNotifications CapturedNotification[]
-  installmentCheckRecords InstallmentCheckRecord[]
-  installmentIgnores      InstallmentIgnore[]
-  capturePayments       CapturePayment[]
-  deviceTokens          DeviceToken[]
-  captureAccountRules   CaptureAccountRule[]
-  captureCardRules      CaptureCardRule[]
-  employments           Employment[]
-  monthClosings         MonthClosing[]
-  categoryGroups        CategoryGroup[]
-  categoryEssentials    CategoryEssential[]
+  investmentPositions      InvestmentPosition[]
+  investmentMovements      InvestmentMovement[]
+  recurringTransactions    RecurringTransaction[]
+  people                   Person[]
+  settlements              Settlement[]
+  capturedNotifications    CapturedNotification[]
+  installmentCheckRecords  InstallmentCheckRecord[]
+  installmentIgnores       InstallmentIgnore[]
+  capturePayments          CapturePayment[]
+  deviceTokens             DeviceToken[]
+  captureAccountRules      CaptureAccountRule[]
+  captureCardRules         CaptureCardRule[]
+  employments              Employment[]
+  monthClosings            MonthClosing[]
+  categoryGroups           CategoryGroup[]
+  categoryEssentials       CategoryEssential[]
   categoryGroupAssignments CategoryGroupAssignment[]
-  openFinanceLinks      OpenFinanceLink[]
-  openFinanceSavings    OpenFinanceSavings[]
-  reviewDismissals      ReviewDismissal[]
-  reviewDecisions       ReviewDecision[]
+  openFinanceLinks         OpenFinanceLink[]
+  openFinanceSavings       OpenFinanceSavings[]
+  reviewDismissals         ReviewDismissal[]
+  reviewDecisions          ReviewDecision[]
 
   // When the default spending groups (Casa, Pessoal, Dia a dia) were created, on demand, once. Null = never: a household
   // that later deletes every group does not get the defaults back.
@@ -118,14 +118,14 @@ model Household {
 }
 
 model HouseholdMember {
-  id          String        @id @default(uuid()) @db.Uuid
-  householdId String        @map("household_id") @db.Uuid
-  userId      String        @map("user_id") @db.Uuid
-  role        HouseholdRole @default(VIEWER)
-  allowPersonalAccountAccess Boolean @default(false) @map("allow_personal_account_access") // Allows other members to use this member's personal accounts in shared household transactions
-  sharedAccountIds Json?     @default("[]") @map("shared_account_ids") // Array of account IDs that this member has specifically chosen to share (overrides allowPersonalAccountAccess when provided)
-  createdAt   DateTime      @default(now()) @map("created_at")
-  updatedAt   DateTime      @updatedAt @map("updated_at")
+  id                         String        @id @default(uuid()) @db.Uuid
+  householdId                String        @map("household_id") @db.Uuid
+  userId                     String        @map("user_id") @db.Uuid
+  role                       HouseholdRole @default(VIEWER)
+  allowPersonalAccountAccess Boolean       @default(false) @map("allow_personal_account_access") // Allows other members to use this member's personal accounts in shared household transactions
+  sharedAccountIds           Json?         @default("[]") @map("shared_account_ids") // Array of account IDs that this member has specifically chosen to share (overrides allowPersonalAccountAccess when provided)
+  createdAt                  DateTime      @default(now()) @map("created_at")
+  updatedAt                  DateTime      @updatedAt @map("updated_at")
 
   // Relations
   household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
@@ -185,54 +185,54 @@ enum AccountType {
 }
 
 model Account {
-  id               String        @id @default(uuid()) @db.Uuid
-  householdId      String        @map("household_id") @db.Uuid
-  name             String
-  type             AccountType
-  balance          Decimal       @default(0) @db.Decimal(15, 2) // Mantido para compatibilidade (será total_balance)
-  currency         String        @default("BRL") @db.VarChar(3)
-  isActive         Boolean       @default(true) @map("is_active")
-  status           AccountStatus @default(ACTIVE)
-  color            String?       @db.VarChar(7) // Hex color
-  icon             String? // Icon identifier
+  id                    String        @id @default(uuid()) @db.Uuid
+  householdId           String        @map("household_id") @db.Uuid
+  name                  String
+  type                  AccountType
+  balance               Decimal       @default(0) @db.Decimal(15, 2) // Mantido para compatibilidade (será total_balance)
+  currency              String        @default("BRL") @db.VarChar(3)
+  isActive              Boolean       @default(true) @map("is_active")
+  status                AccountStatus @default(ACTIVE)
+  color                 String?       @db.VarChar(7) // Hex color
+  icon                  String? // Icon identifier
   // Balance fields - separação de saldos
-  totalBalance     Decimal       @default(0) @map("total_balance") @db.Decimal(15, 2) // Saldo total (available + allocated)
-  availableBalance Decimal       @default(0) @map("available_balance") @db.Decimal(15, 2) // Saldo disponível para uso
-  allocatedBalance Decimal       @default(0) @map("allocated_balance") @db.Decimal(15, 2) // Saldo alocado como garantia
+  totalBalance          Decimal       @default(0) @map("total_balance") @db.Decimal(15, 2) // Saldo total (available + allocated)
+  availableBalance      Decimal       @default(0) @map("available_balance") @db.Decimal(15, 2) // Saldo disponível para uso
+  allocatedBalance      Decimal       @default(0) @map("allocated_balance") @db.Decimal(15, 2) // Saldo alocado como garantia
   // Credit card specific fields
-  creditLimit      Decimal?      @map("credit_limit") @db.Decimal(15, 2) // Limite total do cartão
-  totalLimit       Decimal?      @map("total_limit") @db.Decimal(15, 2) // Limite total (creditLimit + allocatedBalance)
-  availableLimit   Decimal?      @map("available_limit") @db.Decimal(15, 2) // Limite disponível (totalLimit - dívida atual)
-  dueDay           Int?          @map("due_day") // Day of month (1-31) - vencimento da fatura
-  closingDay       Int?          @map("closing_day") // Day of month (1-31) - fechamento da fatura
-  bestDayOffset    Int?          @map("best_day_offset") // DEPRECATED, ignored: the best day to buy is the closing day (closingDay, or dueDay - 7 when null)
-  linkedAccountId  String?       @map("linked_account_id") @db.Uuid // Conta bancária vinculada (para herdar cor)
-  investmentOwnerUserId String?  @map("investment_owner_user_id") @db.Uuid // INVESTMENT only: whose portfolio it is in; null = the owner of the household
-  openingBalanceDate DateTime?   @map("opening_balance_date") @db.Date // P36 L3: the day the opening balance is from; null = the oldest of creation, first entry, first value
-  createdAt        DateTime      @default(now()) @map("created_at")
-  updatedAt        DateTime      @updatedAt @map("updated_at")
+  creditLimit           Decimal?      @map("credit_limit") @db.Decimal(15, 2) // Limite total do cartão
+  totalLimit            Decimal?      @map("total_limit") @db.Decimal(15, 2) // Limite total (creditLimit + allocatedBalance)
+  availableLimit        Decimal?      @map("available_limit") @db.Decimal(15, 2) // Limite disponível (totalLimit - dívida atual)
+  dueDay                Int?          @map("due_day") // Day of month (1-31) - vencimento da fatura
+  closingDay            Int?          @map("closing_day") // Day of month (1-31) - fechamento da fatura
+  bestDayOffset         Int?          @map("best_day_offset") // DEPRECATED, ignored: the best day to buy is the closing day (closingDay, or dueDay - 7 when null)
+  linkedAccountId       String?       @map("linked_account_id") @db.Uuid // Conta bancária vinculada (para herdar cor)
+  investmentOwnerUserId String?       @map("investment_owner_user_id") @db.Uuid // INVESTMENT only: whose portfolio it is in; null = the owner of the household
+  openingBalanceDate    DateTime?     @map("opening_balance_date") @db.Date // P36 L3: the day the opening balance is from; null = the oldest of creation, first entry, first value
+  createdAt             DateTime      @default(now()) @map("created_at")
+  updatedAt             DateTime      @updatedAt @map("updated_at")
 
   // Relations
-  household             Household              @relation(fields: [householdId], references: [id], onDelete: Cascade)
-  linkedAccount         Account?               @relation("LinkedAccount", fields: [linkedAccountId], references: [id], onDelete: SetNull)
-  investmentOwner       User?                  @relation("AccountInvestmentOwner", fields: [investmentOwnerUserId], references: [id], onDelete: SetNull)
-  linkedCreditCards     Account[]              @relation("LinkedAccount") // Cartões vinculados a esta conta
+  household               Household                @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  linkedAccount           Account?                 @relation("LinkedAccount", fields: [linkedAccountId], references: [id], onDelete: SetNull)
+  investmentOwner         User?                    @relation("AccountInvestmentOwner", fields: [investmentOwnerUserId], references: [id], onDelete: SetNull)
+  linkedCreditCards       Account[]                @relation("LinkedAccount") // Cartões vinculados a esta conta
   installmentCheckRecords InstallmentCheckRecord[]
   installmentIgnores      InstallmentIgnore[]
-  transactions          Transaction[]          @relation("TransactionAccount")
-  fromTransactions      Transaction[]          @relation("TransactionFromAccount")
-  toTransactions        Transaction[]          @relation("TransactionToAccount")
-  relatedTransactions   Transaction[]          @relation("TransactionRelatedAccount")
-  recurringTransactions RecurringTransaction[]
-  savingsGoals          SavingsGoal[]
-  captureAccountRules   CaptureAccountRule[]
-  captureCardRules      CaptureCardRule[]
-  monthClosings         MonthClosing[]
-  employments           Employment[]
-  employmentItems       EmploymentItem[]
-  valuations            AccountValuation[]
-  investmentPositions   InvestmentPosition[]
-  openFinanceLinks      OpenFinanceLink[]
+  transactions            Transaction[]            @relation("TransactionAccount")
+  fromTransactions        Transaction[]            @relation("TransactionFromAccount")
+  toTransactions          Transaction[]            @relation("TransactionToAccount")
+  relatedTransactions     Transaction[]            @relation("TransactionRelatedAccount")
+  recurringTransactions   RecurringTransaction[]
+  savingsGoals            SavingsGoal[]
+  captureAccountRules     CaptureAccountRule[]
+  captureCardRules        CaptureCardRule[]
+  monthClosings           MonthClosing[]
+  employments             Employment[]
+  employmentItems         EmploymentItem[]
+  valuations              AccountValuation[]
+  investmentPositions     InvestmentPosition[]
+  openFinanceLinks        OpenFinanceLink[]
 
   // Indexes
   @@index([householdId])
@@ -385,80 +385,89 @@ model CategoryEssential {
 }
 
 model Transaction {
-  id                     String          @id @default(uuid()) @db.Uuid
-  householdId            String          @map("household_id") @db.Uuid
-  type                   TransactionType @default(INCOME) // Tipo de transação: INCOME, EXPENSE, TRANSFER, ALLOCATION
-  accountId              String?         @map("account_id") @db.Uuid // Para INCOME/EXPENSE
+  id                      String          @id @default(uuid()) @db.Uuid
+  householdId             String          @map("household_id") @db.Uuid
+  type                    TransactionType @default(INCOME) // Tipo de transação: INCOME, EXPENSE, TRANSFER, ALLOCATION
+  accountId               String?         @map("account_id") @db.Uuid // Para INCOME/EXPENSE
   // P44: another person paid this expense (it is still the user's own spending). Then there is no account (nothing
   // leaves one) and, once paid, one managed I_OWE_THEM share (source 'payer') holds what is owed to the person. The
   // rule lives in transactions/payer-expense.ts; a CHECK keeps "payer implies expense without account".
-  paidByPersonId         String?         @map("paid_by_person_id") @db.Uuid
-  categoryName           String?         @map("category_name") @db.VarChar(50) // Nullable para TRANSFER/ALLOCATION
-  amount                 Decimal         @db.Decimal(15, 2)
+  paidByPersonId          String?         @map("paid_by_person_id") @db.Uuid
+  categoryName            String?         @map("category_name") @db.VarChar(50) // Nullable para TRANSFER/ALLOCATION
+  amount                  Decimal         @db.Decimal(15, 2)
   // Forecast of a recurrence occurrence when it was generated (full amount, before an early-payment discount). Never
   // changed by editing or confirming the transaction, so "previsto" and the paid amount can differ. Null otherwise.
-  plannedAmount          Decimal?        @map("planned_amount") @db.Decimal(15, 2)
-  description            String?
-  date                   DateTime        @db.Date
-  notes                  String?
-  paid                   Boolean         @default(true) // Flag para indicar se a transação já foi paga/recebida
+  plannedAmount           Decimal?        @map("planned_amount") @db.Decimal(15, 2)
+  description             String?
+  date                    DateTime        @db.Date
+  notes                   String?
+  paid                    Boolean         @default(true) // Flag para indicar se a transação já foi paga/recebida
   // Transfer fields
-  fromAccountId          String?         @map("from_account_id") @db.Uuid // Conta origem (para TRANSFER)
-  toAccountId            String?         @map("to_account_id") @db.Uuid // Conta destino (para TRANSFER)
+  fromAccountId           String?         @map("from_account_id") @db.Uuid // Conta origem (para TRANSFER)
+  toAccountId             String?         @map("to_account_id") @db.Uuid // Conta destino (para TRANSFER)
   // Allocation fields
-  relatedEntityId        String?         @map("related_entity_id") @db.Uuid // ID da entidade relacionada (ex: cartão de crédito para ALLOCATION)
+  relatedEntityId         String?         @map("related_entity_id") @db.Uuid // ID da entidade relacionada (ex: cartão de crédito para ALLOCATION)
   // Recurring transaction reference
-  recurringTransactionId String?         @map("recurring_transaction_id") @db.Uuid
+  recurringTransactionId  String?         @map("recurring_transaction_id") @db.Uuid
   // Installment fields
-  installmentId          String?         @map("installment_id")
-  installmentNumber      Int?            @map("installment_number")
-  totalInstallments      Int?            @map("total_installments")
-  attachmentUrl          String?         @map("attachment_url")
+  installmentId           String?         @map("installment_id")
+  installmentNumber       Int?            @map("installment_number")
+  totalInstallments       Int?            @map("total_installments")
+  attachmentUrl           String?         @map("attachment_url")
   // "This transaction pays the invoice of a card": the card account and the invoice month (calendar 'YYYY-MM'), next to the
   // legacy marker in attachmentUrl (`invoice_pay:<card>:<year>-<zero-based month>`), which is still written and read.
   // No relation on purpose: deleting the card must not delete or release the payment. Read through invoice-payment-link.ts.
-  invoicePaymentAccountId String?        @map("invoice_payment_account_id") @db.Uuid
-  invoicePaymentMonth    String?         @map("invoice_payment_month") @db.VarChar(7)
+  invoicePaymentAccountId String?         @map("invoice_payment_account_id") @db.Uuid
+  invoicePaymentMonth     String?         @map("invoice_payment_month") @db.VarChar(7)
   // Split expense fields
-  isSplit                Boolean         @default(false) @map("is_split") // Indica se a transação é dividida entre membros
+  isSplit                 Boolean         @default(false) @map("is_split") // Indica se a transação é dividida entre membros
   // Import provenance: stable id of the source row (e.g. maxfin:2026-10:credit:27, ofx:<fitid>:<hash>). Unique per household
   // (NULLs allowed, so manual transactions are unaffected): exact dedup, idempotent re-import and race-proof double submits
-  sourceRef              String?         @map("source_ref") @db.VarChar(120)
+  sourceRef               String?         @map("source_ref") @db.VarChar(120)
   // Reference month ('YYYY-MM') when the money belongs to a different month than the day it moves (a meal voucher
   // deposited on 25 Sep that pays October). Null = the month of `date`. Balances, calendar, invoices and bank
   // reconciliation keep using `date`; month planning (lists by month, summaries, budgets) uses COALESCE(competence_month, month of date).
-  competenceMonth        String?         @map("competence_month") @db.VarChar(7)
+  competenceMonth         String?         @map("competence_month") @db.VarChar(7)
   // A refund (estorno): an INCOME row that cancels an expense. It is not income: the dashboard and the budgets take it
   // off the spending of its category (budget-spending.ts). Only INCOME rows carry it; the balance of the account is untouched.
-  isRefund               Boolean         @default(false) @map("is_refund")
+  isRefund                Boolean         @default(false) @map("is_refund")
   // Ajuste de saldo: o lançamento que corrige o saldo da conta ("Ajustar saldo"). Fica no saldo e no extrato, mas não é gasto
   // nem receita: todo leitor de gasto e de receita o deixa de fora (balance-adjustment.ts).
-  isBalanceAdjustment    Boolean         @default(false) @map("is_balance_adjustment")
+  isBalanceAdjustment     Boolean         @default(false) @map("is_balance_adjustment")
   // P48 #01: the purchase this refund gives back ("Estornar" in the statement). Only a refund (INCOME + isRefund) carries
   // it, the target is a plain expense of the same household, and the refunds of a purchase add up to at most its amount
   // (refund-link.ts). Deleting the purchase leaves the refund loose (SetNull).
-  refundOfTransactionId  String?         @map("refund_of_transaction_id") @db.Uuid
-  createdAt              DateTime        @default(now()) @map("created_at")
-  updatedAt              DateTime        @updatedAt @map("updated_at")
+  refundOfTransactionId   String?         @map("refund_of_transaction_id") @db.Uuid
+  // P48 08: the forecast event of an employment this income covers ("Lançar a partir deste" on a 13th, a vacation or an
+  // FGTS birthday withdrawal of the Fluxo). Key format in payroll-events.ts (payrollEventKey). The event then leaves the
+  // cash flow whatever the date or the amount of this row; deleting the employment keeps the row (SetNull). One row per event.
+  payrollEmploymentId     String?         @map("payroll_employment_id") @db.Uuid
+  payrollEventKey         String?         @map("payroll_event_key") @db.VarChar(80)
+  createdAt               DateTime        @default(now()) @map("created_at")
+  updatedAt               DateTime        @updatedAt @map("updated_at")
 
   // Relations
-  household            Household             @relation(fields: [householdId], references: [id], onDelete: Cascade)
-  account              Account?              @relation("TransactionAccount", fields: [accountId], references: [id], onDelete: SetNull)
-  paidByPerson         Person?               @relation("TransactionPaidBy", fields: [paidByPersonId], references: [id], onDelete: NoAction)
-  fromAccount          Account?              @relation("TransactionFromAccount", fields: [fromAccountId], references: [id], onDelete: SetNull)
-  toAccount            Account?              @relation("TransactionToAccount", fields: [toAccountId], references: [id], onDelete: SetNull)
-  relatedAccount       Account?              @relation("TransactionRelatedAccount", fields: [relatedEntityId], references: [id], onDelete: SetNull)
-  recurringTransaction RecurringTransaction? @relation(fields: [recurringTransactionId], references: [id], onDelete: SetNull)
-  linkMarks            RecurringLinkMark[]
-  splits                TransactionSplit[]    // Divisões da transação entre membros
+  household             Household                @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  account               Account?                 @relation("TransactionAccount", fields: [accountId], references: [id], onDelete: SetNull)
+  paidByPerson          Person?                  @relation("TransactionPaidBy", fields: [paidByPersonId], references: [id], onDelete: NoAction)
+  fromAccount           Account?                 @relation("TransactionFromAccount", fields: [fromAccountId], references: [id], onDelete: SetNull)
+  toAccount             Account?                 @relation("TransactionToAccount", fields: [toAccountId], references: [id], onDelete: SetNull)
+  relatedAccount        Account?                 @relation("TransactionRelatedAccount", fields: [relatedEntityId], references: [id], onDelete: SetNull)
+  recurringTransaction  RecurringTransaction?    @relation(fields: [recurringTransactionId], references: [id], onDelete: SetNull)
+  payrollEmployment     Employment?              @relation(fields: [payrollEmploymentId], references: [id], onDelete: SetNull)
+  linkMarks             RecurringLinkMark[]
+  splits                TransactionSplit[] // Divisões da transação entre membros
   externalRefs          TransactionExternalRef[] // Linhas externas (ex.: OFX da fatura) que esta transação já representa
   shares                TransactionShare[] // Partes de outras pessoas (despesas compartilhadas, sem exigir conta de usuário)
   settlement            Settlement? // Acerto de pessoa ao qual esta transação está vinculada
   capturedNotifications CapturedNotification[] // Notificações do banco que originaram esta transação
   capturePayments       CapturePayment[] // Capturas confirmadas como o pagamento desta transação
-  refundOf              Transaction?          @relation("TransactionRefunds", fields: [refundOfTransactionId], references: [id], onDelete: SetNull)
-  refunds               Transaction[]         @relation("TransactionRefunds") // Estornos ligados a esta compra (P48 #01)
+  refundOf              Transaction?             @relation("TransactionRefunds", fields: [refundOfTransactionId], references: [id], onDelete: SetNull)
+  refunds               Transaction[]            @relation("TransactionRefunds") // Estornos ligados a esta compra (P48 #01)
 
+  @@unique([householdId, sourceRef])
+  // NULLs are distinct in Postgres: only rows that name an event (both columns set) can collide
+  @@unique([payrollEmploymentId, payrollEventKey])
   // Indexes for common queries
   @@index([householdId])
   @@index([householdId, date])
@@ -475,7 +484,6 @@ model Transaction {
   @@index([recurringTransactionId])
   @@index([installmentId])
   @@index([refundOfTransactionId])
-  @@unique([householdId, sourceRef])
   @@map("transactions")
 }
 
@@ -501,23 +509,23 @@ model TransactionExternalRef {
 // ============================================================================
 
 model Budget {
-  id           String       @id @default(uuid()) @db.Uuid
-  householdId  String       @map("household_id") @db.Uuid
-  categoryName String       @map("category_name") @db.VarChar(50)
-  monthlyLimit Decimal      @map("monthly_limit") @db.Decimal(15, 2)
-  month        DateTime     @db.Date // First month this budget is in force (start of month); it repeats in the next ones
-  endMonth     DateTime?    @map("end_month") @db.Date // Last month in force (start of month); null = no end
-  type         CategoryType // INCOME or EXPENSE
-  measure      BudgetMeasure @default(WHOLE)
+  id                 String        @id @default(uuid()) @db.Uuid
+  householdId        String        @map("household_id") @db.Uuid
+  categoryName       String        @map("category_name") @db.VarChar(50)
+  monthlyLimit       Decimal       @map("monthly_limit") @db.Decimal(15, 2)
+  month              DateTime      @db.Date // First month this budget is in force (start of month); it repeats in the next ones
+  endMonth           DateTime?     @map("end_month") @db.Date // Last month in force (start of month); null = no end
+  type               CategoryType // INCOME or EXPENSE
+  measure            BudgetMeasure @default(WHOLE)
   // P26 L4: the average a reduced budget started from (the months before, measured like the budget); null = a budget
   // set by hand. The screen shows how far below it the limit is.
-  referenceAmount Decimal?  @map("reference_amount") @db.Decimal(15, 2)
+  referenceAmount    Decimal?      @map("reference_amount") @db.Decimal(15, 2)
   // P27 L6: the ceiling as a PERCENT of the household's income base in force in each month (12.5 = 12.5%, up to
   // 100). Null = a fixed ceiling, `monthlyLimit`. With a percentage `monthlyLimit` is parked at 0 and ignored: the
   // ceiling in reais is always resolved by effectiveLimitCents (budget-income-share.ts).
-  incomeSharePercent Decimal? @map("income_share_percent") @db.Decimal(7, 4)
-  createdAt    DateTime     @default(now()) @map("created_at")
-  updatedAt    DateTime     @updatedAt @map("updated_at")
+  incomeSharePercent Decimal?      @map("income_share_percent") @db.Decimal(7, 4)
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
 
   // Relations
   household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
@@ -558,24 +566,24 @@ enum SavingsGoalKind {
 // `currentAmount` is what is kept; `monthlyContribution` (+ `contributionDay`) is the planned contribution of each month
 // (a PROVISION without it saves the rest evenly up to `dueMonth`, see modules/savings-goals/savings-goals.planning.ts).
 model SavingsGoal {
-  id            String    @id @default(uuid()) @db.Uuid
-  householdId   String    @map("household_id") @db.Uuid
-  accountId     String?   @map("account_id") @db.Uuid
-  name          String
-  targetAmount  Decimal   @map("target_amount") @db.Decimal(15, 2)
-  currentAmount Decimal   @default(0) @map("current_amount") @db.Decimal(15, 2)
-  targetDate    DateTime? @map("target_date") @db.Date
+  id                  String          @id @default(uuid()) @db.Uuid
+  householdId         String          @map("household_id") @db.Uuid
+  accountId           String?         @map("account_id") @db.Uuid
+  name                String
+  targetAmount        Decimal         @map("target_amount") @db.Decimal(15, 2)
+  currentAmount       Decimal         @default(0) @map("current_amount") @db.Decimal(15, 2)
+  targetDate          DateTime?       @map("target_date") @db.Date
   kind                SavingsGoalKind @default(RESERVE)
   monthlyContribution Decimal?        @map("monthly_contribution") @db.Decimal(15, 2)
   contributionDay     Int?            @map("contribution_day")
   dueMonth            String?         @map("due_month") @db.VarChar(7) // 'YYYY-MM'; PROVISION only
-  createdAt     DateTime  @default(now()) @map("created_at")
-  updatedAt     DateTime  @updatedAt @map("updated_at")
+  createdAt           DateTime        @default(now()) @map("created_at")
+  updatedAt           DateTime        @updatedAt @map("updated_at")
 
   // Relations
-  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
-  account   Account?  @relation(fields: [accountId], references: [id], onDelete: SetNull)
-  contributions SavingsGoalContribution[]
+  household           Household                 @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  account             Account?                  @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  contributions       SavingsGoalContribution[]
   investmentPositions InvestmentPosition[]
 
   // Indexes
@@ -631,56 +639,56 @@ enum ForecastStrategy {
 }
 
 model RecurringTransaction {
-  id           String              @id @default(uuid()) @db.Uuid
-  householdId  String              @map("household_id") @db.Uuid
-  accountId    String              @map("account_id") @db.Uuid
+  id                     String              @id @default(uuid()) @db.Uuid
+  householdId            String              @map("household_id") @db.Uuid
+  accountId              String              @map("account_id") @db.Uuid
   // P44: the person who pays the bills of this recurrence (null: I pay, by the account). `accountId` stays required and
   // then is only a reference account, never debited. Used from L4 on.
-  paidByPersonId String?           @map("paid_by_person_id") @db.Uuid
-  categoryName String              @map("category_name") @db.VarChar(50)
-  amount       Decimal             @db.Decimal(15, 2)
-  description  String?
-  frequency    RecurrenceFrequency
-  startDate    DateTime            @map("start_date") @db.Date
-  endDate      DateTime?           @map("end_date") @db.Date
-  nextRunAt    DateTime            @map("next_run_at") @db.Date
-  lastRunDate  DateTime?           @map("last_run_date") @db.Date
-  isActive     Boolean             @default(true) @map("is_active")
+  paidByPersonId         String?             @map("paid_by_person_id") @db.Uuid
+  categoryName           String              @map("category_name") @db.VarChar(50)
+  amount                 Decimal             @db.Decimal(15, 2)
+  description            String?
+  frequency              RecurrenceFrequency
+  startDate              DateTime            @map("start_date") @db.Date
+  endDate                DateTime?           @map("end_date") @db.Date
+  nextRunAt              DateTime            @map("next_run_at") @db.Date
+  lastRunDate            DateTime?           @map("last_run_date") @db.Date
+  isActive               Boolean             @default(true) @map("is_active")
   // When true, editing the most recent occurrence updates `amount` (predict the next value as the last real one)
-  followLastAmount Boolean         @default(false) @map("follow_last_amount")
+  followLastAmount       Boolean             @default(false) @map("follow_last_amount")
   // Months between the occurrence date and the month it refers to (1 = the following month); null = same month.
-  competenceOffsetMonths Int?      @map("competence_offset_months")
+  competenceOffsetMonths Int?                @map("competence_offset_months")
   // Forecast strategy of the occurrence amount. LAST (default) keeps the behaviour that existed before the column.
-  forecastStrategy ForecastStrategy @default(LAST) @map("forecast_strategy")
+  forecastStrategy       ForecastStrategy    @default(LAST) @map("forecast_strategy")
   // CONSERVATIVE: how many confirmed occurrences to look at (null = 6 for income, 3 for expense).
-  forecastWindow Int?              @map("forecast_window")
+  forecastWindow         Int?                @map("forecast_window")
   // PER_BUSINESS_DAY: amount per business day, business days to discount from the month, and the recurrence's own
   // "dias sem vale" ('MM-DD' every year or 'YYYY-MM-DD') and optional holidays ('CARNIVAL', 'CORPUS_CHRISTI').
-  dailyRate    Decimal?            @map("daily_rate") @db.Decimal(15, 2)
-  safetyBusinessDays Int           @default(0) @map("safety_business_days")
-  nonWorkingDays String[]          @default([]) @map("non_working_days")
-  optionalHolidays String[]        @default([]) @map("optional_holidays")
+  dailyRate              Decimal?            @map("daily_rate") @db.Decimal(15, 2)
+  safetyBusinessDays     Int                 @default(0) @map("safety_business_days")
+  nonWorkingDays         String[]            @default([]) @map("non_working_days")
+  optionalHolidays       String[]            @default([]) @map("optional_holidays")
   // Other names the bank or the card machine uses for this charge ("Pg *Segurofix Digital"): an imported transaction
   // whose normalized description equals the name or one alias is taken by the recurrence instead of duplicated.
-  aliases      String[]            @default([]) @map("aliases")
+  aliases                String[]            @default([]) @map("aliases")
   // Early-payment discount: paid up to `earlyDiscountDay` of the occurrence's month the amount is reduced by a fixed value
   // or a percentage (rounded up to the cent). All three columns are set together, or none (no discount).
-  earlyDiscountDay   Int?              @map("early_discount_day")
-  earlyDiscountType  EarlyDiscountType? @map("early_discount_type")
-  earlyDiscountValue Decimal?          @map("early_discount_value") @db.Decimal(15, 2)
-  createdAt    DateTime            @default(now()) @map("created_at")
-  updatedAt    DateTime            @updatedAt @map("updated_at")
+  earlyDiscountDay       Int?                @map("early_discount_day")
+  earlyDiscountType      EarlyDiscountType?  @map("early_discount_type")
+  earlyDiscountValue     Decimal?            @map("early_discount_value") @db.Decimal(15, 2)
+  createdAt              DateTime            @default(now()) @map("created_at")
+  updatedAt              DateTime            @updatedAt @map("updated_at")
 
   // Relations
-  household    Household     @relation(fields: [householdId], references: [id], onDelete: Cascade)
-  account      Account       @relation(fields: [accountId], references: [id], onDelete: Cascade)
-  paidByPerson Person?       @relation("RecurringPaidBy", fields: [paidByPersonId], references: [id], onDelete: NoAction)
-  transactions Transaction[]
-  employment   Employment?
+  household      Household                   @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  account        Account                     @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  paidByPerson   Person?                     @relation("RecurringPaidBy", fields: [paidByPersonId], references: [id], onDelete: NoAction)
+  transactions   Transaction[]
+  employment     Employment?
   employmentItem EmploymentItem?
-  defaultShares RecurringTransactionShare[]
-  linkMarks    RecurringLinkMark[]
-  skips        RecurringSkip[]
+  defaultShares  RecurringTransactionShare[]
+  linkMarks      RecurringLinkMark[]
+  skips          RecurringSkip[]
 
   // Indexes
   // REGRA DE NEGÓCIO: Índice em nextRunAt para otimizar busca do cronjob
@@ -757,15 +765,15 @@ model Person {
   updatedAt   DateTime @updatedAt @map("updated_at")
 
   // Relations
-  household   Household          @relation(fields: [householdId], references: [id], onDelete: Cascade)
-  user        User?              @relation(fields: [userId], references: [id], onDelete: SetNull)
-  aliases     PersonAlias[]
-  shares      TransactionShare[]
-  settlements Settlement[]
-  employments Employment[]
-  recurringShares RecurringTransactionShare[]
-  paidTransactions Transaction[]       @relation("TransactionPaidBy")
-  paidRecurrences  RecurringTransaction[] @relation("RecurringPaidBy")
+  household        Household                   @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  user             User?                       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  aliases          PersonAlias[]
+  shares           TransactionShare[]
+  settlements      Settlement[]
+  employments      Employment[]
+  recurringShares  RecurringTransactionShare[]
+  paidTransactions Transaction[]               @relation("TransactionPaidBy")
+  paidRecurrences  RecurringTransaction[]      @relation("RecurringPaidBy")
 
   @@index([householdId])
   @@map("people")
@@ -822,17 +830,17 @@ model TransactionShare {
 // clear exactly that) and of the pairs the user undid (`rejected`): a rejected pair is never linked again by the job, the
 // forecasts, the manual entry or the candidates list. One row per (recurrence, entry).
 model RecurringLinkMark {
-  id                     String   @id @default(uuid()) @db.Uuid
-  householdId            String   @map("household_id") @db.Uuid
-  recurringTransactionId String   @map("recurring_transaction_id") @db.Uuid
-  transactionId          String   @map("transaction_id") @db.Uuid
-  competenceFilled       Boolean  @default(false) @map("competence_filled")
-  rejected               Boolean  @default(false)
+  id                     String    @id @default(uuid()) @db.Uuid
+  householdId            String    @map("household_id") @db.Uuid
+  recurringTransactionId String    @map("recurring_transaction_id") @db.Uuid
+  transactionId          String    @map("transaction_id") @db.Uuid
+  competenceFilled       Boolean   @default(false) @map("competence_filled")
+  rejected               Boolean   @default(false)
   // When the link also moved the recurrence on (the job adopting it, "Já paguei"): where it stood and where it went, so the undo can put it back
   advancedFrom           DateTime? @map("advanced_from") @db.Date
   advancedTo             DateTime? @map("advanced_to") @db.Date
-  createdAt              DateTime @default(now()) @map("created_at")
-  updatedAt              DateTime @updatedAt @map("updated_at")
+  createdAt              DateTime  @default(now()) @map("created_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
 
   recurringTransaction RecurringTransaction @relation(fields: [recurringTransactionId], references: [id], onDelete: Cascade)
   transaction          Transaction          @relation(fields: [transactionId], references: [id], onDelete: Cascade)
@@ -865,18 +873,18 @@ model RecurringTransactionShare {
 // Money that changed hands with a person. Optionally linked (at most once) to the real transaction behind it; deleting
 // the settlement keeps the transaction, deleting the transaction only unlinks the settlement.
 model Settlement {
-  id            String              @id @default(uuid()) @db.Uuid
-  householdId   String              @map("household_id") @db.Uuid
-  personId      String              @map("person_id") @db.Uuid
-  direction     SettlementDirection
-  amount        Decimal             @db.Decimal(12, 2)
-  date          DateTime            @db.Date
-  transactionId String?             @unique @map("transaction_id") @db.Uuid
+  id                 String              @id @default(uuid()) @db.Uuid
+  householdId        String              @map("household_id") @db.Uuid
+  personId           String              @map("person_id") @db.Uuid
+  direction          SettlementDirection
+  amount             Decimal             @db.Decimal(12, 2)
+  date               DateTime            @db.Date
+  transactionId      String?             @unique @map("transaction_id") @db.Uuid
   // The entry was created together with the settlement (typed on the person screen), not imported or linked later.
   // Old settlements are false: treated as coming from the bank, the safe side (P37 L2)
-  createdTransaction Boolean        @default(false) @map("created_transaction")
-  note          String?             @db.VarChar(500)
-  createdAt     DateTime            @default(now()) @map("created_at")
+  createdTransaction Boolean             @default(false) @map("created_transaction")
+  note               String?             @db.VarChar(500)
+  createdAt          DateTime            @default(now()) @map("created_at")
 
   // Relations
   household   Household    @relation(fields: [householdId], references: [id], onDelete: Cascade)
@@ -946,19 +954,19 @@ enum NotificationStatus {
 }
 
 model Notification {
-  id          String             @id @default(uuid()) @db.Uuid
-  userId      String             @map("user_id") @db.Uuid
-  type        NotificationType
-  status      NotificationStatus @default(UNREAD)
-  title       String
-  message     String
-  metadata    Json?              // Flexible data for different notification types (e.g., { inviteId, householdId, etc. })
-  deepLink    String?            @map("deep_link") // Deep link URL (e.g., /app/notifications/:id or /households/:id/invites/:inviteId)
-  readAt      DateTime?          @map("read_at")
-  archivedAt  DateTime?          @map("archived_at")
-  createdAt   DateTime           @default(now()) @map("created_at")
-  updatedAt   DateTime           @updatedAt @map("updated_at")
-  expiresAt   DateTime?          @map("expires_at") // Optional expiration (for invites, etc.)
+  id         String             @id @default(uuid()) @db.Uuid
+  userId     String             @map("user_id") @db.Uuid
+  type       NotificationType
+  status     NotificationStatus @default(UNREAD)
+  title      String
+  message    String
+  metadata   Json? // Flexible data for different notification types (e.g., { inviteId, householdId, etc. })
+  deepLink   String?            @map("deep_link") // Deep link URL (e.g., /app/notifications/:id or /households/:id/invites/:inviteId)
+  readAt     DateTime?          @map("read_at")
+  archivedAt DateTime?          @map("archived_at")
+  createdAt  DateTime           @default(now()) @map("created_at")
+  updatedAt  DateTime           @updatedAt @map("updated_at")
+  expiresAt  DateTime?          @map("expires_at") // Optional expiration (for invites, etc.)
 
   // Relations
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -990,31 +998,31 @@ enum CaptureStatus {
 // fills `parsed`). `dedupKey` = sha1(package | postedAt to the minute | title | text): unique per household, so a
 // retry or a double submit of the same notification is a no-op.
 model CapturedNotification {
-  id            String        @id @default(uuid()) @db.Uuid
-  householdId   String        @map("household_id") @db.Uuid
-  userId        String        @map("user_id") @db.Uuid
-  package       String        @db.VarChar(150)
-  title         String?       @db.VarChar(300)
-  text          String        @db.VarChar(2000)
-  postedAt      DateTime      @map("posted_at") @db.Timestamptz(3)
-  dedupKey      String        @map("dedup_key") @db.VarChar(40)
-  status        CaptureStatus @default(PENDING)
-  parsed        Json?
-  parserVersion Int?          @map("parser_version")
-  transactionId String?       @map("transaction_id") @db.Uuid
+  id                String        @id @default(uuid()) @db.Uuid
+  householdId       String        @map("household_id") @db.Uuid
+  userId            String        @map("user_id") @db.Uuid
+  package           String        @db.VarChar(150)
+  title             String?       @db.VarChar(300)
+  text              String        @db.VarChar(2000)
+  postedAt          DateTime      @map("posted_at") @db.Timestamptz(3)
+  dedupKey          String        @map("dedup_key") @db.VarChar(40)
+  status            CaptureStatus @default(PENDING)
+  parsed            Json?
+  parserVersion     Int?          @map("parser_version")
+  transactionId     String?       @map("transaction_id") @db.Uuid
   // P46: where the phone was when the notice of an outflow arrived; null for everything else
   latitude          Float?
   longitude         Float?
-  locationAccuracyM Int?      @map("location_accuracy_m")
-  locatedAt         DateTime? @map("located_at") @db.Timestamptz(3)
-  locationAddress   String?   @map("location_address")
-  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+  locationAccuracyM Int?          @map("location_accuracy_m")
+  locatedAt         DateTime?     @map("located_at") @db.Timestamptz(3)
+  locationAddress   String?       @map("location_address")
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   // Relations
-  household   Household    @relation(fields: [householdId], references: [id], onDelete: Cascade)
-  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
-  transaction Transaction? @relation(fields: [transactionId], references: [id], onDelete: SetNull)
+  household   Household        @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  user        User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  transaction Transaction?     @relation(fields: [transactionId], references: [id], onDelete: SetNull)
   payments    CapturePayment[]
 
   @@unique([householdId, dedupKey])
@@ -1223,6 +1231,7 @@ model Employment {
   fgtsBalances         EmploymentFgtsBalance[]
   fgtsModes            EmploymentFgtsMode[]
   fgtsWithdrawals      EmploymentFgtsWithdrawal[]
+  coveringTransactions Transaction[]
 
   @@index([householdId])
   @@index([personId])
@@ -1246,13 +1255,13 @@ model EmploymentSalary {
 
 // A fixed earning or deduction of the payslip (for instance an allowance outside the tax bases).
 model EmploymentItem {
-  id           String          @id @default(uuid()) @db.Uuid
-  employmentId String          @map("employment_id") @db.Uuid
-  name         String          @db.VarChar(100)
-  kind         PayrollItemKind @default(EARNING)
-  inInssBase   Boolean         @default(false) @map("in_inss_base")
-  inIrrfBase   Boolean         @default(false) @map("in_irrf_base")
-  inFgtsBase   Boolean         @default(false) @map("in_fgts_base")
+  id                     String          @id @default(uuid()) @db.Uuid
+  employmentId           String          @map("employment_id") @db.Uuid
+  name                   String          @db.VarChar(100)
+  kind                   PayrollItemKind @default(EARNING)
+  inInssBase             Boolean         @default(false) @map("in_inss_base")
+  inIrrfBase             Boolean         @default(false) @map("in_irrf_base")
+  inFgtsBase             Boolean         @default(false) @map("in_fgts_base")
   // PER_BUSINESS_DAY: the value history is the value per day; the fields below apply only to it.
   calcMode               PayrollItemCalc @default(FIXED_MONTHLY) @map("calc_mode")
   marginDays             Int             @default(0) @map("margin_days")
@@ -1262,8 +1271,8 @@ model EmploymentItem {
   accountId              String?         @map("account_id") @db.Uuid
   isAvailableCash        Boolean         @default(true) @map("is_available_cash")
   recurringTransactionId String?         @unique @map("recurring_transaction_id") @db.Uuid
-  createdAt    DateTime        @default(now()) @map("created_at")
-  updatedAt    DateTime        @updatedAt @map("updated_at")
+  createdAt              DateTime        @default(now()) @map("created_at")
+  updatedAt              DateTime        @updatedAt @map("updated_at")
 
   employment           Employment            @relation(fields: [employmentId], references: [id], onDelete: Cascade)
   account              Account?              @relation(fields: [accountId], references: [id], onDelete: SetNull)
@@ -1432,25 +1441,25 @@ enum InvestmentMovementType {
 // A holding inside an INVESTMENT account (P21). Quantity, cost and average price are never stored: they come from the
 // movements (investments.calc.ts). Nothing here creates a Transaction or touches accounts.balance.
 model InvestmentPosition {
-  id            String            @id @default(uuid()) @db.Uuid
-  householdId   String            @map("household_id") @db.Uuid
-  accountId     String            @map("account_id") @db.Uuid
+  id            String                @id @default(uuid()) @db.Uuid
+  householdId   String                @map("household_id") @db.Uuid
+  accountId     String                @map("account_id") @db.Uuid
   kind          InvestmentKind
   assetClass    InvestmentAssetClass? @map("asset_class") // null on positions created before the class existed
-  ticker        String?           @db.VarChar(20) // STOCK_EXCHANGE only
-  name          String            @db.VarChar(120)
-  savingsGoalId String?           @map("savings_goal_id") @db.Uuid
+  ticker        String?               @db.VarChar(20) // STOCK_EXCHANGE only
+  name          String                @db.VarChar(120)
+  savingsGoalId String?               @map("savings_goal_id") @db.Uuid
   indexer       InvestmentIndexer? // FIXED_INCOME only
-  rate          Decimal?          @db.Decimal(9, 4) // % of the CDI/Selic, or % a year for IPCA+ and prefixed
-  maturityDate  DateTime?         @map("maturity_date") @db.Date
-  anchorAmount  Decimal?          @map("anchor_amount") @db.Decimal(15, 2) // value the user saw at the broker...
-  anchorDate    DateTime?         @map("anchor_date") @db.Date // ...on this day
-  closedAt      DateTime?         @map("closed_at") @db.Date
-  rating        Int?              @db.SmallInt // 0 to 10, given by the user (carteira L16); null = not rated
-  sector        String?           @db.VarChar(40) // carteira L17: typed by the user; fixed income ignores it
-  study         Boolean           @default(false) // carteira L20: in the study list (no movements); counts in nothing
-  createdAt     DateTime          @default(now()) @map("created_at")
-  updatedAt     DateTime          @updatedAt @map("updated_at")
+  rate          Decimal?              @db.Decimal(9, 4) // % of the CDI/Selic, or % a year for IPCA+ and prefixed
+  maturityDate  DateTime?             @map("maturity_date") @db.Date
+  anchorAmount  Decimal?              @map("anchor_amount") @db.Decimal(15, 2) // value the user saw at the broker...
+  anchorDate    DateTime?             @map("anchor_date") @db.Date // ...on this day
+  closedAt      DateTime?             @map("closed_at") @db.Date
+  rating        Int?                  @db.SmallInt // 0 to 10, given by the user (carteira L16); null = not rated
+  sector        String?               @db.VarChar(40) // carteira L17: typed by the user; fixed income ignores it
+  study         Boolean               @default(false) // carteira L20: in the study list (no movements); counts in nothing
+  createdAt     DateTime              @default(now()) @map("created_at")
+  updatedAt     DateTime              @updatedAt @map("updated_at")
 
   household     Household            @relation(fields: [householdId], references: [id], onDelete: Cascade)
   account       Account              @relation(fields: [accountId], references: [id], onDelete: Cascade)
@@ -1634,18 +1643,18 @@ model AllocationTarget {
 // The yes/no questions a person wrote for one asset class (carteira L16b). The rating of an asset that has answers is the
 // share of "yes" x 10 over every question of its class. The app brings no question of its own.
 model RatingQuestion {
-  id          String               @id @default(uuid()) @db.Uuid
-  householdId String               @map("household_id") @db.Uuid
-  ownerUserId String               @map("owner_user_id") @db.Uuid
-  assetClass  InvestmentAssetClass @map("asset_class")
-  text        String               @db.VarChar(200)
-  sortOrder   Int                  @map("sort_order")
+  id            String               @id @default(uuid()) @db.Uuid
+  householdId   String               @map("household_id") @db.Uuid
+  ownerUserId   String               @map("owner_user_id") @db.Uuid
+  assetClass    InvestmentAssetClass @map("asset_class")
+  text          String               @db.VarChar(200)
+  sortOrder     Int                  @map("sort_order")
   // Carteira L19: optional rule answering the question from public data (fii-data.ts); null = manual.
-  ruleIndicator String?  @map("rule_indicator") @db.VarChar(32)
-  ruleOp        String?  @map("rule_op") @db.VarChar(2)
-  ruleLimit     Decimal? @map("rule_limit") @db.Decimal(20, 6)
-  createdAt   DateTime             @default(now()) @map("created_at")
-  updatedAt   DateTime             @updatedAt @map("updated_at")
+  ruleIndicator String?              @map("rule_indicator") @db.VarChar(32)
+  ruleOp        String?              @map("rule_op") @db.VarChar(2)
+  ruleLimit     Decimal?             @map("rule_limit") @db.Decimal(20, 6)
+  createdAt     DateTime             @default(now()) @map("created_at")
+  updatedAt     DateTime             @updatedAt @map("updated_at")
 
   household Household      @relation(fields: [householdId], references: [id], onDelete: Cascade)
   owner     User           @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
@@ -1706,7 +1715,7 @@ model InvestmentMovement {
   outsideCash Boolean                @default(false) @map("outside_cash") // history settled outside the cash at the broker (carteira L10)
   createdAt   DateTime               @default(now()) @map("created_at")
 
-  household Household         @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  household Household          @relation(fields: [householdId], references: [id], onDelete: Cascade)
   position  InvestmentPosition @relation(fields: [positionId], references: [id], onDelete: Cascade)
 
   @@unique([householdId, sourceRef])
@@ -1758,22 +1767,22 @@ model IndexRate {
 // feeds. A row with pluggyAccountId null only registers the item; a Pluggy account without a row is ignored on import.
 // No secret lives here: PLUGGY_CLIENT_ID/PLUGGY_CLIENT_SECRET stay in the environment.
 model OpenFinanceLink {
-  id              String    @id @default(uuid()) @db.Uuid
-  householdId     String    @map("household_id") @db.Uuid
-  pluggyItemId    String    @map("pluggy_item_id") @db.VarChar(64)
-  pluggyAccountId String?   @map("pluggy_account_id") @db.VarChar(64)
-  accountId       String?   @map("account_id") @db.Uuid
-  lastSyncAt      DateTime? @map("last_sync_at") @db.Timestamptz(3)
-  lastError       String?   @map("last_error") @db.VarChar(500)
+  id                   String    @id @default(uuid()) @db.Uuid
+  householdId          String    @map("household_id") @db.Uuid
+  pluggyItemId         String    @map("pluggy_item_id") @db.VarChar(64)
+  pluggyAccountId      String?   @map("pluggy_account_id") @db.VarChar(64)
+  accountId            String?   @map("account_id") @db.Uuid
+  lastSyncAt           DateTime? @map("last_sync_at") @db.Timestamptz(3)
+  lastError            String?   @map("last_error") @db.VarChar(500)
   // P25 L2b2: day the import started for this account; drafts only for lines from this day on (set on the first run).
-  importFrom      DateTime? @map("import_from") @db.Date
+  importFrom           DateTime? @map("import_from") @db.Date
   // P25 L3: the bank's balance at the last import (for a wallet with savings, the account plus the estimate of its
   // Prumo savings: then bankBalanceEstimated = true). Compared with Prumo's balance on the Início.
   bankBalance          Decimal?  @map("bank_balance") @db.Decimal(15, 2)
   bankBalanceAt        DateTime? @map("bank_balance_at") @db.Timestamptz(3)
   bankBalanceEstimated Boolean   @default(false) @map("bank_balance_estimated")
-  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
   account   Account?  @relation(fields: [accountId], references: [id], onDelete: SetNull)

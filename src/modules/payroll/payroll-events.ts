@@ -561,9 +561,66 @@ export function benefitEvents(data: EmploymentData, from: string, to: string, on
   return out.sort((a, b) => a.paymentDate.localeCompare(b.paymentDate) || a.name.localeCompare(b.name));
 }
 
+export type ExtraPayrollKind = 'thirteenth_first' | 'thirteenth_second' | 'vacation' | 'fgts_birthday';
+
+/**
+ * P48 08: the key of one event of an employment, the ONE format a launched entry stores to say which forecast it covers
+ * (`payroll_event_key`): `vacation:<id of the EmploymentVacation>`, `thirteenth:<year>:<1|2>`, `fgts_birthday:<year>`.
+ */
+export type PayrollEventRef =
+  | { kind: 'vacation'; vacationId: string }
+  | { kind: 'thirteenth'; year: number; installment: 1 | 2 }
+  | { kind: 'fgts_birthday'; year: number };
+
+export function payrollEventKey(ref: PayrollEventRef): string {
+  if (ref.kind === 'vacation') return `vacation:${ref.vacationId}`;
+  if (ref.kind === 'thirteenth') return `thirteenth:${ref.year}:${ref.installment}`;
+  return `fgts_birthday:${ref.year}`;
+}
+
+function parsePayrollEventKey(key: string): PayrollEventRef | null {
+  const vacation = /^vacation:(.+)$/.exec(key);
+  if (vacation) return { kind: 'vacation', vacationId: vacation[1]! };
+  const thirteenth = /^thirteenth:(\d{4}):([12])$/.exec(key);
+  if (thirteenth) return { kind: 'thirteenth', year: Number(thirteenth[1]), installment: Number(thirteenth[2]) as 1 | 2 };
+  const birthday = /^fgts_birthday:(\d{4})$/.exec(key);
+  if (birthday) return { kind: 'fgts_birthday', year: Number(birthday[1]) };
+  return null;
+}
+
+/**
+ * The event of `key` as the employment calculates it, past or not (there is no "today" here), or null when the
+ * employment does not calculate it (vacation removed, year outside the employment, malformed key). Read-only: the
+ * server checks a launched entry against it and keeps its amount as the forecast ("previsto").
+ */
+export function payrollEventOfKey(
+  data: EmploymentData,
+  key: string,
+  tables?: PayrollTableSet,
+): { kind: ExtraPayrollKind; date: string; netCents: number } | null {
+  const ref = parsePayrollEventKey(key);
+  if (!ref) return null;
+  const alive = (day: string) => !data.endDate || day <= data.endDate;
+  if (ref.kind === 'vacation') {
+    const mark = data.vacations.find((v) => v.id === ref.vacationId);
+    const e = mark ? vacationOf(data, mark, tables) : null;
+    return e && alive(e.paymentDate) ? { kind: 'vacation', date: e.paymentDate, netCents: e.netCents } : null;
+  }
+  const year = String(ref.year).padStart(4, '0');
+  const ev = buildPayrollEvents(data, { from: `${year}-01-01`, to: `${year}-12-31`, tables });
+  if (ref.kind === 'thirteenth') {
+    const t = ev.thirteenth.find((x) => x.year === ref.year && x.installment === ref.installment);
+    return t ? { kind: t.installment === 1 ? 'thirteenth_first' : 'thirteenth_second', date: t.date, netCents: t.netCents } : null;
+  }
+  const b = ev.birthdayWithdrawals.find((x) => x.year === ref.year);
+  return b ? { kind: 'fgts_birthday', date: b.date, netCents: b.amountCents } : null;
+}
+
 export interface ExtraPayrollEvent {
   employmentId: string;
-  kind: 'thirteenth_first' | 'thirteenth_second' | 'vacation' | 'fgts_birthday';
+  kind: ExtraPayrollKind;
+  /** P48 08: see `payrollEventKey`. */
+  key: string;
   date: string;
   description: string;
   netCents: number;
@@ -582,6 +639,7 @@ export function extraPayrollEvents(data: EmploymentData, options: EventOptions &
       (t): ExtraPayrollEvent => ({
         employmentId: id,
         kind: t.installment === 1 ? 'thirteenth_first' : 'thirteenth_second',
+        key: payrollEventKey({ kind: 'thirteenth', year: t.year, installment: t.installment }),
         date: t.date,
         description: en ? `13th salary, installment ${t.installment}` : `13º salário (${t.installment}ª parcela)`,
         netCents: t.netCents,
@@ -589,10 +647,10 @@ export function extraPayrollEvents(data: EmploymentData, options: EventOptions &
       }),
     ),
     ...ev.vacations.map(
-      (v): ExtraPayrollEvent => ({ employmentId: id, kind: 'vacation', date: v.paymentDate, description: en ? 'Vacation' : 'Férias', netCents: v.netCents, estimated: v.estimated }),
+      (v): ExtraPayrollEvent => ({ employmentId: id, kind: 'vacation', key: payrollEventKey({ kind: 'vacation', vacationId: v.id }), date: v.paymentDate, description: en ? 'Vacation' : 'Férias', netCents: v.netCents, estimated: v.estimated }),
     ),
     ...ev.birthdayWithdrawals.map(
-      (b): ExtraPayrollEvent => ({ employmentId: id, kind: 'fgts_birthday', date: b.date, description: en ? 'FGTS birthday withdrawal' : 'Saque-aniversário FGTS', netCents: b.amountCents, estimated: true }),
+      (b): ExtraPayrollEvent => ({ employmentId: id, kind: 'fgts_birthday', key: payrollEventKey({ kind: 'fgts_birthday', year: b.year }), date: b.date, description: en ? 'FGTS birthday withdrawal' : 'Saque-aniversário FGTS', netCents: b.amountCents, estimated: true }),
     ),
   ];
   return out.filter((e) => e.netCents !== 0).sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind));
