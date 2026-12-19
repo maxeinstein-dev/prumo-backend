@@ -2,7 +2,7 @@
  * The household's savings ("cofrinhos") register (P25 L2b1): list it as the classifier's config, and replace it as a
  * whole (like the links). Names and aliases are unique in the household, ignoring accents and case.
  */
-import { BadRequestError } from '../../shared/errors/app-error.js';
+import { CodedError } from '../../shared/errors/app-error.js';
 import type { SavingsConfig } from './open-finance.savings.js';
 
 interface SavingsRow {
@@ -63,7 +63,7 @@ export async function replaceSavings(db: SavingsDb, householdId: string, input: 
   for (const s of clean) {
     for (const name of [s.name, ...s.aliases]) {
       const key = fold(name);
-      if (seen.has(key)) throw new BadRequestError(`The savings name "${name}" appears twice`);
+      if (seen.has(key)) throw new CodedError('OPEN_FINANCE_SAVINGS_NAME_REPEATED', `The savings name "${name}" appears twice`, { name });
       seen.add(key);
     }
   }

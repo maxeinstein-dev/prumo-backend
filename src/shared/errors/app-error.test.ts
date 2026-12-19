@@ -64,7 +64,7 @@ describe('NotFoundError', () => {
   });
 
   it('keeps NOT_FOUND for a label outside the list, and for the default', () => {
-    for (const label of ['Valuation', 'Notification not found', 'Open Finance item', 'transaction']) {
+    for (const label of ['Valuation', 'Notification not found', 'Ignored series', 'transaction']) {
       expect(new NotFoundError(label).code, label).toBe('NOT_FOUND');
     }
     const fallback = new NotFoundError();

@@ -469,6 +469,15 @@ export const ERROR_CODES = {
   OPEN_FINANCE_AUTH_FAILED: { status: 502 },
   OPEN_FINANCE_UNAVAILABLE: { status: 502 },
 
+  // P49 ticket 20: Ajustes > Conexões (register and renew a Meu Pluggy connection, link its accounts to Prumo accounts,
+  // the savings boxes). A connection that is gone is OPEN_FINANCE_ITEM_NOT_FOUND ("Open Finance item" in NOT_FOUND_RESOURCES).
+  // Pluggy failures keep the three codes above (502/503: outside development the sentence is the generic one of a 5xx);
+  // the errors of the spreadsheet mirror and of the jobs never reach a route (sheet-mirror-errors.test.ts).
+  OPEN_FINANCE_LINK_TAKEN: { status: 409 },
+  OPEN_FINANCE_LINK_REPEATED: { status: 400 },
+  OPEN_FINANCE_SAVINGS_NAME_REPEATED: { status: 400, params: ['name'] },
+  OPEN_FINANCE_ITEM_NOT_FOUND: { status: 404 },
+
   // Local login
   REGISTRATION_DISABLED: { status: 403 },
 } as const satisfies Record<string, CatalogEntry>;
@@ -507,6 +516,7 @@ export const NOT_FOUND_RESOURCES: Readonly<Record<string, ErrorCode>> = {
   Membership: 'MEMBER_NOT_FOUND',
   Invite: 'INVITE_NOT_FOUND',
   Settlement: 'SETTLEMENT_NOT_FOUND',
+  'Open Finance item': 'OPEN_FINANCE_ITEM_NOT_FOUND',
 };
 
 /** A refusal sent by hand (`reply.code(status).send(body)`) instead of thrown: the status comes from the catalog. */
