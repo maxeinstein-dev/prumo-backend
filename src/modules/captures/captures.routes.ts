@@ -101,6 +101,16 @@ export async function captureRoutes(app: FastifyInstance) {
                     },
                   },
                 },
+                // P50 10: the backlog of the Caixa after this intake, so the phone can warn when it piled up (and take
+                // the warning away when it did not). Additive: an old app ignores it; absent when it could not be read.
+                backlog: {
+                  type: 'object',
+                  properties: {
+                    pending: { type: 'integer' },
+                    oldestWaitingDays: { type: ['integer', 'null'] },
+                    overLimit: { type: 'boolean' },
+                  },
+                },
               },
             },
           },
@@ -115,7 +125,12 @@ export async function captureRoutes(app: FastifyInstance) {
       { householdId: device.householdId, userId: device.userId },
       items
     );
-    return reply.status(200).send({ success: true, data: { results } });
+    // The intake is what matters: a failure reading the backlog never costs the captures already stored.
+    const backlog = await capturesService.countCaptureBacklog(device.householdId).catch((err: unknown) => {
+      request.log.warn({ err }, 'capture backlog unavailable after intake');
+      return undefined;
+    });
+    return reply.status(200).send({ success: true, data: backlog ? { results, backlog } : { results } });
   });
 
   /**
