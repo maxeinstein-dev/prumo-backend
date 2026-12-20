@@ -160,6 +160,30 @@ describe.skipIf(!adminUrl)('a purchase Prumo has that the bank shows otherwise (
     expect(await pending()).toEqual([]);
   }, 60_000);
 
+  it('P50 14: 57,99 in Prumo, 2x of 29,00 in the bank: applying gives two installments of 29,00 (58,00); the next run recognises installment 2', async () => {
+    const origin = await confirmedFromNotification(57.99, '2026-12-08', 'aviso-inventado-14');
+    const before = await cardState();
+    const line = buy('2026-12-08', 29, 'Loja Exemplo', { installment: { number: 1, total: 2, billMonth: '2027-01' }, card: { totalAmount: 58 } });
+    expect(await runImport([line])).toMatchObject({ cardAdjusts: 1, cardDrafts: 0 });
+    const [item] = await pending();
+    expect(item!.parsed).toMatchObject({ adjust: { transactionId: origin.transactionId, kind: 'INSTALLMENTS', installments: 2, installmentAmountCents: 2900 } });
+
+    const { applyCaptureAdjust } = await adjust();
+    await applyCaptureAdjust({ householdId, userId }, item!.id, { action: 'apply' });
+
+    const rows = await prisma.transaction.findMany({ where: { householdId, accountId: card }, orderBy: { date: 'asc' } });
+    expect(rows.map((r) => [r.installmentNumber, r.totalInstallments, cents(r.amount), r.description])).toEqual([
+      [1, 2, 2900, 'Loja Exemplo'],
+      [2, 2, 2900, 'Loja Exemplo'],
+    ]);
+    expect(rows[0]!.id).toBe(origin.transactionId);
+    expect((await cardState()).balance - before.balance).toBe(1);
+
+    const second = buy('2027-01-08', 29, 'Loja Exemplo', { installment: { number: 2, total: 2, billMonth: null } });
+    expect(await runImport([line, second])).toMatchObject({ cardAdjusts: 0, cardDrafts: 0 });
+    expect(await pending()).toEqual([]);
+  }, 60_000);
+
   it('"keep" changes nothing in the purchase, closes the item and the next run does not bring it back', async () => {
     const origin = await confirmedFromNotification(240, '2026-12-08');
     const line = firstOfTwo();

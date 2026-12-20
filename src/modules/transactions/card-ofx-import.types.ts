@@ -248,8 +248,9 @@ export interface CardOfxCheckMissing {
   /**
    * A correction outside this import: 'installments' = the card holds the purchase in cash on `transactionId` and the bank
    * charges it in `installments` (PUT /transactions/:id/installment-plan, P48 04); the line then matches the first one.
+   * P50 14: `installmentAmountCents` (the bank installment) when the total is not N x it, a few cents off.
    */
-  fix: null | { kind: 'installments'; transactionId: string; installments: number };
+  fix: null | { kind: 'installments'; transactionId: string; installments: number; installmentAmountCents?: number };
 }
 
 export interface CardOfxCheck {

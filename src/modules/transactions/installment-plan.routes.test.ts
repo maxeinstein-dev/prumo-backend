@@ -81,6 +81,15 @@ describe('PUT /transactions/:transactionId/installment-plan (P48 04)', () => {
     expect(replanService.replanInstallments).toHaveBeenCalledTimes(1);
   });
 
+  it('P50 14: installmentAmountCents and acknowledgeTotalChange reach the service; not a positive integer is a 400', async () => {
+    expect((await put({ installments: 2, installmentAmountCents: 2900, acknowledgeTotalChange: true })).statusCode).toBe(200);
+    expect(replanService.replanInstallments).toHaveBeenCalledWith(TX, HH, { installments: 2, preview: false, installmentAmountCents: 2900, acknowledgeTotalChange: true });
+    for (const installmentAmountCents of [0, -1, 34.5, '2900']) {
+      expect((await put({ installments: 2, installmentAmountCents })).statusCode, String(installmentAmountCents)).toBe(400);
+    }
+    expect(replanService.replanInstallments).toHaveBeenCalledTimes(1);
+  });
+
   it('400 for a number of installments outside 1..120 or not an integer', async () => {
     for (const installments of [0, 121, 2.5, '3x']) {
       expect((await put({ installments })).statusCode, String(installments)).toBe(400);

@@ -130,6 +130,9 @@ export const ERROR_CODES = {
   // P48 06: month/before/after/difference of the first paid invoice, and the whole list (paidInvoices) for the screen
   INSTALLMENT_PLAN_PAID_INVOICE: { status: 409, params: ['month', 'count', 'before', 'after', 'difference', 'paidInvoices'] },
   INSTALLMENT_PLAN_REF_TAKEN: { status: 409 },
+  // P50 14: the installments as the bank charges them change the total by more than 5 cents per installment (`limit`):
+  // before/after/difference of the total, in reais; the screen asks and sends acknowledgeTotalChange
+  INSTALLMENT_PLAN_TOTAL_CHANGE: { status: 409, params: ['before', 'after', 'difference', 'limit'] },
   // P48 05: a purchase already in installments that cannot be replanned (installment-replan.ts, seriesProblem)
   INSTALLMENT_PLAN_SERIES_INCOMPLETE: { status: 409, params: ['missing', 'total'] },
   INSTALLMENT_PLAN_SERIES_MIXED: { status: 409, params: ['number'] },

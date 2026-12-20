@@ -16,7 +16,14 @@ export interface AdjustPrumo {
 }
 
 export type CaptureAdjust =
-  | { transactionId: string; kind: 'INSTALLMENTS'; installments: number; prumo: AdjustPrumo }
+  | {
+      transactionId: string;
+      kind: 'INSTALLMENTS';
+      installments: number;
+      /** P50 14: each installment as the bank charges it, when N x installment is not Prumo's total (a few cents off). */
+      installmentAmountCents?: number;
+      prumo: AdjustPrumo;
+    }
   | {
       transactionId: string;
       kind: 'AMOUNT';

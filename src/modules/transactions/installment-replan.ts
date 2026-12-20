@@ -36,9 +36,31 @@ export function invoiceMonthOfDay(day: string, closingDay: number | null): strin
   return `${Math.floor(next / 12)}-${pad((next % 12) + 1)}`;
 }
 
-/** The installments of a purchase of `totalCents` made on `date` ('YYYY-MM-DD'), in `installments` parts. */
-export function installmentPlan(input: { totalCents: number; installments: number; date: string; closingDay: number | null }): InstallmentPlanRow[] {
-  const amounts = installmentAmountsCents(input.totalCents, input.installments);
+/**
+ * P50 14: the installments as the bank charges them. With `installmentAmountCents` the total becomes N x installment;
+ * the difference to the purchase may be at most this many cents per installment without the user's explicit
+ * confirmation (the cents a bank rounds; 57,99 in 2x of 29,00 is 1 cent, within 10).
+ */
+export const TOTAL_ADJUST_CENTS_PER_INSTALLMENT = 5;
+
+export function totalAdjustLimitCents(installments: number): number {
+  return TOTAL_ADJUST_CENTS_PER_INSTALLMENT * installments;
+}
+
+/** Whether N x `installmentAmountCents` is within the limit of a purchase of `totalCents` (no confirmation needed). */
+export function totalAdjustWithinLimit(totalCents: number, installments: number, installmentAmountCents: number): boolean {
+  return Math.abs(installmentAmountCents * installments - totalCents) <= totalAdjustLimitCents(installments);
+}
+
+/**
+ * The installments of a purchase of `totalCents` made on `date` ('YYYY-MM-DD'), in `installments` parts: by the one rule
+ * of P31, or every one equal to `installmentAmountCents` (P50 14, the amount the bank charges).
+ */
+export function installmentPlan(input: { totalCents: number; installments: number; date: string; closingDay: number | null; installmentAmountCents?: number }): InstallmentPlanRow[] {
+  const amounts =
+    input.installmentAmountCents !== undefined
+      ? Array.from({ length: input.installments }, () => input.installmentAmountCents!)
+      : installmentAmountsCents(input.totalCents, input.installments);
   // installmentDates works on local calendar days: the stored day is rebuilt as a local date and read back the same way
   const first = new Date(Number(input.date.slice(0, 4)), Number(input.date.slice(5, 7)) - 1, Number(input.date.slice(8, 10)));
   const dates = installmentDates(first, input.installments, input.closingDay);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { futureInstallmentRef, installmentPlan, seriesProblem, type SeriesRowFacts } from './installment-replan.js';
+import { futureInstallmentRef, installmentPlan, seriesProblem, TOTAL_ADJUST_CENTS_PER_INSTALLMENT, totalAdjustLimitCents, totalAdjustWithinLimit, type SeriesRowFacts } from './installment-replan.js';
 
 /**
  * P48 04: the plan of a purchase made in cash on the card that becomes a purchase in installments. Pure: the one rule of
@@ -38,6 +38,33 @@ describe('installment plan of a purchase that becomes installments', () => {
   it('without a closing day the installments are plain months', () => {
     const plan = installmentPlan({ totalCents: 20000, installments: 2, date: '2027-01-31', closingDay: null });
     expect(plan.map((r) => [r.date, r.invoiceMonth])).toEqual([['2027-01-31', '2027-01'], ['2027-02-28', '2027-02']]);
+  });
+});
+
+/**
+ * P50 14: the installments as the bank charges them. With `installmentAmountCents` every installment is that amount and
+ * the total becomes N x installment; the adjustment of the total has a small limit per installment.
+ */
+describe('installment plan with the amount of each installment from the bank', () => {
+  it('57,99 in 2x of 29,00: two installments of 29,00 (total 58,00), the dates and invoices as always', () => {
+    const plan = installmentPlan({ totalCents: 5799, installments: 2, date: '2026-12-07', closingDay: 3, installmentAmountCents: 2900 });
+    expect(plan).toEqual([
+      { number: 1, amountCents: 2900, date: '2026-12-07', invoiceMonth: '2027-01' },
+      { number: 2, amountCents: 2900, date: '2027-01-07', invoiceMonth: '2027-02' },
+    ]);
+  });
+
+  it('without the amount nothing changes: 57,99 in 2x is 29,00 + 28,99', () => {
+    expect(installmentPlan({ totalCents: 5799, installments: 2, date: '2026-12-07', closingDay: 3 }).map((r) => r.amountCents)).toEqual([2900, 2899]);
+  });
+
+  it('the limit of the adjustment is 5 cents per installment, without confirmation', () => {
+    expect(TOTAL_ADJUST_CENTS_PER_INSTALLMENT).toBe(5);
+    expect(totalAdjustLimitCents(2)).toBe(10);
+    expect(totalAdjustWithinLimit(5799, 2, 2900)).toBe(true);
+    expect(totalAdjustWithinLimit(5790, 2, 2900)).toBe(true);
+    expect(totalAdjustWithinLimit(5789, 2, 2900)).toBe(false);
+    expect(totalAdjustWithinLimit(5811, 2, 2900)).toBe(false);
   });
 });
 
