@@ -41,8 +41,9 @@
 import type { AnalyzeLink } from './open-finance.analyze.js';
 import { PluggyError, type PluggyClient } from './pluggy.client.js';
 import { bankMergePairs, mergedReading, type BankFacts, type MergeBankLine, type MergeNotification } from '../captures/capture-bank-merge.js';
+import { refundPurchasesOf } from '../captures/refund-purchases.js';
 import { MAX_REFUND_CANDIDATES, REFUND_LOOKBACK_DAYS, originRef, refundCandidates, refundOrigin, type RefundPurchase } from '../captures/capture-refund-origin.js';
-import { isPlainPurchase, PURCHASE_FACTS_SELECT, type PurchaseFacts } from '../transactions/refund-link.js';
+import { PURCHASE_FACTS_SELECT, type PurchaseFacts } from '../transactions/refund-link.js';
 import { classifyCardOfxLine } from '../transactions/parsers/ofx-card.parser.js';
 import { adjustableSource, amountBlock, type CaptureAdjust } from '../captures/capture-adjust.js';
 import { samePlace } from '../captures/capture-bank-merge.js';
@@ -477,49 +478,7 @@ export async function planCardImport(input: {
     if (open.length === 0) return { open, originOf: noOrigin };
 
     const expenses = rows.filter((r) => r.type === 'EXPENSE' && inWindow(r, shiftDay(first, -REFUND_LOOKBACK_DAYS), last));
-    const seriesIds = [...new Set(expenses.map((r) => r.installmentId).filter((id): id is string => !!id))];
-    const seriesRows =
-      seriesIds.length === 0
-        ? []
-        : (await db.transaction.findMany({ where: { householdId, installmentId: { in: seriesIds }, type: 'EXPENSE' }, select })).filter(
-            (r) => r.type === 'EXPENSE' && !!r.installmentId && seriesIds.includes(r.installmentId),
-          );
-    // A purchase: one row, or a series (every installment Prumo has of it).
-    const groups = new Map<string, typeof rows>();
-    for (const r of [...expenses, ...seriesRows]) {
-      const key = r.installmentId ? `s:${r.installmentId}` : r.id;
-      const group = groups.get(key) ?? [];
-      if (!group.some((g) => g.id === r.id)) group.push(r);
-      groups.set(key, group);
-    }
-    const allIds = [...groups.values()].flat().map((r) => r.id);
-    const refunded = new Map<string, number>();
-    const linked = (await db.transaction.findMany({ where: { householdId, refundOfTransactionId: { in: allIds } }, select: { refundOfTransactionId: true, amount: true } })).filter(
-      (r) => !!r.refundOfTransactionId && allIds.includes(r.refundOfTransactionId),
-    );
-    for (const r of linked) refunded.set(r.refundOfTransactionId!, (refunded.get(r.refundOfTransactionId!) ?? 0) + toCents(r.amount));
-    const purchases: RefundPurchase[] = [...groups.values()].map((group) => {
-      const head = [...group].sort((a, b) => (a.installmentNumber ?? 1) - (b.installmentNumber ?? 1) || a.date.getTime() - b.date.getTime() || a.id.localeCompare(b.id))[0]!;
-      const facts = group.find((r) => expenses.includes(r)) ?? head;
-      return {
-        transactionId: head.id,
-        accountId: head.accountId!,
-        description: head.description ?? '',
-        date: ymd(head.date),
-        totalCents: group.reduce((sum, r) => sum + toCents(r.amount), 0),
-        refundedCents: group.reduce((sum, r) => sum + (refunded.get(r.id) ?? 0), 0),
-        plain: isPlainPurchase({
-          type: facts.type,
-          isRefund: facts.isRefund ?? false,
-          paidByPersonId: facts.paidByPersonId ?? null,
-          isBalanceAdjustment: facts.isBalanceAdjustment ?? false,
-          invoicePaymentAccountId: facts.invoicePaymentAccountId ?? null,
-          attachmentUrl: facts.attachmentUrl ?? null,
-          settlement: facts.settlement ?? null,
-        }),
-        categoryName: head.categoryName ?? null,
-      };
-    });
+    const purchases: RefundPurchase[] = await refundPurchasesOf(db, householdId, expenses);
     return {
       open,
       originOf: (line) => ({

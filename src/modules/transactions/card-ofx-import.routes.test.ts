@@ -240,6 +240,15 @@ describe('POST /transactions/import/card-ofx/confirm', () => {
     expect((await confirm(confirmBody({ refsOnly: 'yes' }))).statusCode).toBe(400);
   });
 
+  it('P50 12: passes refundOf (the purchase of a refund item) to the service and rejects an id that is not a uuid', async () => {
+    const refundOf = [{ group: 'create|ofx:e1:0a1b2c3d|', transactionId: '5f0c2a8e-1b3d-4c5e-8f9a-0b1c2d3e4f5a' }];
+    const res = await confirm(confirmBody({ refundOf }));
+
+    expect(res.statusCode).toBe(201);
+    expect(mockedConfirm).toHaveBeenCalledWith(expect.objectContaining({ request: expect.objectContaining({ refundOf }) }));
+    expect((await confirm(confirmBody({ refundOf: [{ group: 'create|x|', transactionId: 'compra-1' }] }))).statusCode).toBe(400);
+  });
+
   it('accepts a null payment decision', async () => {
     expect((await confirm(confirmBody({ payment: null }))).statusCode).toBe(201);
   });

@@ -87,10 +87,15 @@ import type {
   CardOfxLine,
   CardOfxOptionsInput,
   CardOfxPayment,
+  CardOfxCheck,
+  CardOfxCheckMissing,
   CardOfxPreviewResponse,
   CardOfxProposal,
   CardOfxTransactionRef,
 } from './card-ofx-import.types.js';
+import { MAX_REFUND_CANDIDATES, originRef, refundCandidates, refundOrigin } from '../captures/capture-refund-origin.js';
+import { REFUND_PURCHASE_SELECT, refundPurchasesOf, type RefundPurchaseDb } from '../captures/refund-purchases.js';
+import { assertRefundFitsInTx } from './refund-link.js';
 
 /** Lines one invoice may hold (the confirm accepts as many). */
 export const MAX_CARD_OFX_LINES = 1000;
@@ -1098,6 +1103,38 @@ export interface BuildCardOfxPreviewParams {
   options?: CardOfxOptionsInput;
 }
 
+/**
+ * P50 12: the refund items of the check ("Falta no Prumo", the creation of one credit line) read the purchase they probably
+ * give back, by the rule of the refund captures (P50 07): the card's expenses of the REFUND_LOOKBACK_DAYS before the
+ * credit, a series as a whole, what is already refunded off. A purchase that is a line of this file and is not recorded
+ * yet is not on the card, so it is never a candidate.
+ */
+async function readRefundOrigins(check: CardOfxCheck, lines: readonly CardOfxStatementLine[], account: ResolvedCardAccount): Promise<void> {
+  const lineByRef = new Map(lines.map((l) => [l.ref, l]));
+  const items = check.missing
+    .map((item) => ({ item, line: item.kind === 'create' && item.refs.length === 1 ? lineByRef.get(item.refs[0]!) : undefined }))
+    .filter((x): x is { item: CardOfxCheckMissing; line: CardOfxStatementLine } => !!x.line && x.line.kind === 'refund' && !x.line.installment);
+  if (items.length === 0) return;
+  const days = items.map((x) => x.line.date).sort();
+  const expenses = await prisma.transaction.findMany({
+    where: {
+      householdId: account.householdId,
+      accountId: account.id,
+      type: TransactionType.EXPENSE,
+      date: { gte: utcDay(shiftIsoDay(days[0]!, -REFUND_LOOKBACK_DAYS)), lte: utcDay(days[days.length - 1]!) },
+    },
+    select: REFUND_PURCHASE_SELECT,
+  });
+  const purchases = await refundPurchasesOf(prisma as unknown as RefundPurchaseDb, account.householdId, expenses);
+  for (const { item, line } of items) {
+    const refund = { accountId: account.id, cents: toCents(line.amount), day: line.date, description: line.memo };
+    item.refund = {
+      origin: refundOrigin(refund, purchases),
+      candidates: refundCandidates(refund, purchases).slice(0, MAX_REFUND_CANDIDATES).map(originRef),
+    };
+  }
+}
+
 export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Promise<CardOfxPreviewResponse> {
   const { account } = params;
   const statement = parseCardOfx(params.buffer);
@@ -1424,6 +1461,7 @@ export async function buildCardOfxPreview(params: BuildCardOfxPreviewParams): Pr
     statementTotal: ofxTotalCents / 100,
     prumoTotal: closing.recordedTotal,
   });
+  await readRefundOrigins(check, statement.lines, account);
 
   // Lines inside the statement's own period that the card's window leaves out: the bank and the card disagree on the closing day.
   const outside = statement.lines.filter(
@@ -1925,6 +1963,8 @@ interface CreateContext {
   lineOrder: ReadonlyMap<string, number>;
   /** Partial credit ref -> the purchase it comes from (create proposals of a refund with one clear candidate). */
   originOf: ReadonlyMap<string, NonNullable<ReconcileProposal['origin']>>;
+  /** P50 12: credit ref -> the purchase the user linked it to (`refundOf`), recorded with `refundOfTransactionId`. */
+  refundOf?: ReadonlyMap<string, RefundLink>;
   /** The card's invoice window of the statement month (Cartões' rule); null without a closing or due day. */
   window: { start: string; end: string } | null;
 }
@@ -1944,9 +1984,11 @@ async function createLines(ctx: CreateContext, refs: string[], fixedCategory?: s
     // it stays in the invoice its statement closes (the same day the closing counts it on).
     const recordedDay = installment && ctx.window && line.date < ctx.window.start ? ctx.window.start : line.date;
     // A partial credit ties to its purchase: its category (the credit offsets that spending) and a note saying where it came from.
-    const origin = fixedCategory === undefined ? ctx.originOf.get(ref) : undefined;
+    // P50 12: a credit the user linked to a purchase takes that purchase (its category); the partial-credit note would name another one.
+    const link = fixedCategory === undefined ? ctx.refundOf?.get(ref) : undefined;
+    const origin = fixedCategory === undefined && !link ? ctx.originOf.get(ref) : undefined;
     const originLine = origin?.ref ? ctx.lineByRef.get(origin.ref) : undefined;
-    const originCategory = origin ? (origin.categoryName ?? (originLine ? ctx.categories.categoryNameFor(originLine) : null)) : null;
+    const originCategory = link ? link.categoryName : origin ? (origin.categoryName ?? (originLine ? ctx.categories.categoryNameFor(originLine) : null)) : null;
     let transactionId: string;
     try {
       const transaction = await createTransaction(
@@ -1967,6 +2009,7 @@ async function createLines(ctx: CreateContext, refs: string[], fixedCategory?: s
           sourceRef: line.ref,
           // The credit of a purchase (not the payment of the invoice, not the early-payment discount) is a refund
           ...(line.kind === 'refund' ? { isRefund: true } : {}),
+          ...(link ? { refundOfTransactionId: link.transactionId } : {}),
           ...(installment
             ? { installmentId: ofxPlanId(line.fitid), installmentNumber: installment.number, totalInstallments: installment.total }
             : {}),
@@ -2119,6 +2162,57 @@ async function applyPayment(
 
 /** Proposal kinds a line of another person can come from: a purchase made for them, a payment they made. */
 const OTHER_PERSON_KINDS: ReadonlySet<ReconcileProposal['kind']> = new Set(['create', 'advance-payment']);
+
+/** P50 12: the purchase a refund item's credit is linked to. */
+interface RefundLink {
+  transactionId: string;
+  categoryName: string | null;
+}
+
+/**
+ * P50 12: checks `refundOf` before the first write. Each group is selected, is the creation of one credit line (a refund)
+ * and is not also another person's; a group that no longer exists was applied meanwhile and is skipped. Then the rules of
+ * P48 01 run on what is stored now (purchase of the household, plain, the credit within what is left of it, a series as a
+ * whole): a refusal comes with its own code (TRANSACTION_REFUND_OVER_PURCHASE and the others) before anything is written,
+ * and createTransaction checks the ceiling again under the lock.
+ */
+async function resolveRefundLinks(
+  entries: CardOfxConfirmRequest['refundOf'],
+  selected: ReadonlySet<string>,
+  proposals: ReconcileProposal[],
+  lineByRef: ReadonlyMap<string, CardOfxConfirmLine>,
+  otherPeople: ReadonlyMap<string, string>,
+  householdId: string,
+): Promise<Map<string, RefundLink>> {
+  const byRef = new Map<string, RefundLink>();
+  if (!entries || entries.length === 0) return byRef;
+  const seen = new Set<string>();
+  const wanted: Array<{ ref: string; transactionId: string; amount: number }> = [];
+  for (const entry of entries) {
+    if (seen.has(entry.group)) throw new CodedError('CARD_OFX_SELECTION_INVALID', 'A refund item can give back only one purchase');
+    seen.add(entry.group);
+    if (!selected.has(entry.group)) throw new CodedError('CARD_OFX_SELECTION_INVALID', 'The purchase of a refund (refundOf) goes with its item in the selected groups');
+    if (otherPeople.has(entry.group)) throw new CodedError('CARD_OFX_SELECTION_INVALID', 'A refund item linked to a purchase cannot also belong to another person');
+    const proposal = proposals.find((p) => p.group === entry.group);
+    if (!proposal) continue;
+    const line = proposal.kind === 'create' && proposal.refs.length === 1 ? lineByRef.get(proposal.refs[0]!) : undefined;
+    if (!line || line.kind !== 'refund' || line.installment) {
+      throw new CodedError('CARD_OFX_SELECTION_INVALID', 'refundOf applies to the creation of one refund line only');
+    }
+    wanted.push({ ref: line.ref, transactionId: entry.transactionId, amount: line.amount });
+  }
+  if (wanted.length === 0) return byRef;
+  await prisma.$transaction(async (tx) => {
+    for (const w of wanted) await assertRefundFitsInTx(tx, { householdId, purchaseId: w.transactionId, amount: w.amount });
+  });
+  const purchases = await prisma.transaction.findMany({
+    where: { householdId, id: { in: wanted.map((w) => w.transactionId) } },
+    select: { id: true, categoryName: true },
+  });
+  const categoryOf = new Map(purchases.map((p) => [p.id, p.categoryName ?? null]));
+  for (const w of wanted) byRef.set(w.ref, { transactionId: w.transactionId, categoryName: categoryOf.get(w.transactionId) ?? null });
+  return byRef;
+}
 
 /**
  * Checks `otherPeople` before the first write: each group is selected, still exists and is a new purchase or an advance
@@ -2309,6 +2403,7 @@ export async function confirmCardOfxImport(params: ConfirmCardOfxParams): Promis
   }
   const toApply = [...ticked, ...apart];
   const otherPeople = await resolveOtherPeople(request.otherPeople, selected, result.proposals, householdId);
+  const refundLinks = await resolveRefundLinks(request.refundOf, selected, result.proposals, lineByRef, otherPeople, householdId);
   let skipped = selected.size - ticked.length + missingApart;
 
   const warnings: string[] = [];
@@ -2362,6 +2457,7 @@ export async function confirmCardOfxImport(params: ConfirmCardOfxParams): Promis
     lineByRef,
     lineOrder: new Map(lines.map((l, i) => [l.ref, i])),
     originOf,
+    refundOf: refundLinks,
     window: context.input.window ?? null,
   };
 
