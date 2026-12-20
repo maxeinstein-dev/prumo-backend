@@ -251,6 +251,27 @@ export interface CardOfxCheckMissing {
    * P50 14: `installmentAmountCents` (the bank installment) when the total is not N x it, a few cents off.
    */
   fix: null | { kind: 'installments'; transactionId: string; installments: number; installmentAmountCents?: number };
+  /**
+   * P50 12: on the item of a refund the confirm would create (one credit line): the purchase it probably gives back, by the
+   * rule of the refund captures (P50 07, capture-refund-origin.ts: same card and store, REFUND_LOOKBACK_DAYS, room left;
+   * a series counts as its installment 1 with the whole total). `origin` only with exactly one candidate; `candidates`
+   * (closest first, up to 5) for the user to pick another one or none. A purchase that is a line of the same file and is not
+   * recorded yet is never a candidate. Confirming with `refundOf` records the credit linked to it. Absent on any other item
+   * and on a server before P50 12.
+   */
+  refund?: { origin: CardOfxRefundPurchase | null; candidates: CardOfxRefundPurchase[] };
+}
+
+/** P50 12: a purchase a refund item may give back (the shape of `parsed.refundOf` of a refund capture). */
+export interface CardOfxRefundPurchase {
+  /** The purchase (installment 1, for a series). */
+  transactionId: string;
+  description: string;
+  /** YYYY-MM-DD of the purchase. */
+  date: string;
+  /** The purchase, or the whole series. */
+  amountCents: number;
+  categoryName: string | null;
 }
 
 export interface CardOfxCheck {
@@ -322,6 +343,14 @@ export interface CardOfxConfirmRequest {
    * `createInstead` must be empty.
    */
   refsOnly?: boolean;
+  /**
+   * P50 12: the purchase each refund item gives back (the user's pick among `check.missing[].refund`, or the origin read).
+   * Each group must be selected and be the creation of one credit line; the credit is recorded with
+   * `refundOfTransactionId` (P48 01: plain purchase of the household, refunds within what is left of it, a series counting
+   * as a whole). A refusal (TRANSACTION_REFUND_OVER_PURCHASE, say) comes before the first write: nothing is recorded.
+   * Absent: the credit is recorded loose, as before.
+   */
+  refundOf?: Array<{ group: string; transactionId: string }>;
 }
 
 export interface CardOfxConfirmResponse {
