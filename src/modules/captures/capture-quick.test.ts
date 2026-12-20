@@ -89,8 +89,14 @@ describe('quickConfirmBody: a purchase in installments (P50 04)', () => {
     expect(quickConfirmBody(suggestion({ amount: 300, installments: 3, installmentAmount: 100 }), plain)).toEqual({ ok: false, reason: 'incomplete' });
   });
 
-  it('one tap after the merge confirms the value of the bank', () => {
-    const result = quickConfirmBody(suggestion({ amount: 61.4, warning: 'BANK_VALUE_DIFFERS' }), plain);
+  it('one tap after a merge with the same value confirms the value of the bank (a different one: see P50 13 below)', () => {
+    const result = quickConfirmBody(suggestion({ amount: 61.4 }), plain);
     expect(result).toMatchObject({ ok: true, body: { amount: 61.4 } });
+  });
+});
+
+describe('quickConfirmBody: the bank shows another value (P50 13, point 6)', () => {
+  it('one tap never confirms a capture whose bank value differs from the notification: the screen shows both values', () => {
+    expect(quickConfirmBody(suggestion({ warning: 'BANK_VALUE_DIFFERS' }), plain)).toEqual({ ok: false, reason: 'incomplete' });
   });
 });

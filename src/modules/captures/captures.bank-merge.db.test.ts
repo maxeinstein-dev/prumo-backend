@@ -128,16 +128,27 @@ describe.skipIf(!adminUrl)('notification and bank line of the same card purchase
     expect(await pending()).toEqual([]);
   }, 60_000);
 
-  it('Pluggy after: the one tap of the phone confirms the value of the bank', async () => {
+  it('Pluggy after, same value: the one tap of the phone confirms it with the reference of the bank', async () => {
+    const { ingestCaptures, confirmFromDevice } = await service();
+    const [{ dedupKey }] = await ingestCaptures({ householdId, userId }, [purchase('59,90')]);
+    const line = buy(59.9);
+    await runImport([line]);
+
+    const confirmed = await confirmFromDevice({ householdId, userId }, dedupKey);
+
+    expect(Number(confirmed.transaction.amount)).toBe(59.9);
+    expect(await prisma.transactionExternalRef.count({ where: { householdId, ref: `pluggy:${line.id}` } })).toBe(1);
+  }, 60_000);
+
+  it('Pluggy after, another value: the one tap of the phone is refused (CAPTURE_INCOMPLETE), the screen shows both values (P50 13)', async () => {
     const { ingestCaptures, confirmFromDevice } = await service();
     const [{ dedupKey }] = await ingestCaptures({ householdId, userId }, [purchase('59,90')]);
     const line = buy(61.4);
     await runImport([line]);
 
-    const confirmed = await confirmFromDevice({ householdId, userId }, dedupKey);
-
-    expect(Number(confirmed.transaction.amount)).toBe(61.4);
-    expect(await prisma.transactionExternalRef.count({ where: { householdId, ref: `pluggy:${line.id}` } })).toBe(1);
+    await expect(confirmFromDevice({ householdId, userId }, dedupKey)).rejects.toMatchObject({ code: 'CAPTURE_INCOMPLETE' });
+    expect(await prisma.transactionExternalRef.count({ where: { householdId, ref: `pluggy:${line.id}` } })).toBe(0);
+    expect(await pending()).toHaveLength(1);
   }, 60_000);
 
   it('notification after: the bank draft waiting in the box is absorbed; one pending capture, the notification, with the bank data', async () => {

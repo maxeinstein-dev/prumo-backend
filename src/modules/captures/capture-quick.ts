@@ -64,6 +64,8 @@ export function quickConfirmBody(
   // P50 04: a purchase in installments (the bank's, taken by the notification) needs the screen: one tap would write the
   // total at once.
   if (suggestion.installments) return { ok: false, reason: 'incomplete' };
+  // P50 13: the bank shows another value than the notification: the screen shows both before the user confirms.
+  if (suggestion.warning === 'BANK_VALUE_DIFFERS') return { ok: false, reason: 'incomplete' };
 
   const body: QuickConfirmBody = { type, accountId, categoryName, amount: cents / 100, date, paid: true };
   const description = suggestion.description?.trim();
