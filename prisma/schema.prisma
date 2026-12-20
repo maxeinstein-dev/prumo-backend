@@ -1781,6 +1781,9 @@ model OpenFinanceLink {
   bankBalance          Decimal?  @map("bank_balance") @db.Decimal(15, 2)
   bankBalanceAt        DateTime? @map("bank_balance_at") @db.Timestamptz(3)
   bankBalanceEstimated Boolean   @default(false) @map("bank_balance_estimated")
+  // P50 08: when the bank data of this connection was last updated at Pluggy, as of the last clean import. The job (every
+  // 3 hours) skips the connection while Pluggy still says the same.
+  bankUpdatedAt        DateTime? @map("bank_updated_at") @db.Timestamptz(3)
   createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt            DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 

@@ -139,6 +139,21 @@ describe('importOpenFinance', () => {
     expect(state.links.every((l) => l.lastSyncAt instanceof Date && l.lastError === null)).toBe(true);
   });
 
+  it('P50 08: a clean import keeps the time of the bank data of each connection read; a blocked one keeps the old one', async () => {
+    const client = fakeClient({}, [ITEM_B]);
+    const plain = client.getItem as ReturnType<typeof vi.fn>;
+    const getItem = plain.getMockImplementation()!;
+    plain.mockImplementation(async (id: string) => ({ ...(await getItem(id)), lastUpdatedAt: id === ITEM_W ? '2026-12-02T09:12:00.000Z' : '2026-11-30T09:00:00.000Z' }));
+    const { db, state } = fakeDb();
+    const old = new Date('2026-11-29T09:00:00.000Z');
+    for (const l of state.links) l.bankUpdatedAt = old;
+
+    await importOpenFinance({ householdId: HH, db, client, now: NOW });
+
+    expect(state.links.find((l) => l.id === 'link-w')!.bankUpdatedAt).toEqual(new Date('2026-12-02T09:12:00.000Z'));
+    expect(state.links.find((l) => l.id === 'link-b')!.bankUpdatedAt).toEqual(old);
+  });
+
   it('a move between own accounts after the start becomes one transfer draft: two captures with the same pairKey', async () => {
     const tx = {
       [PW]: [t(PW, '2026-12-01', -680, 'Pix enviado Titular')],

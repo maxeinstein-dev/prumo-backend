@@ -91,6 +91,9 @@ export interface PluggyItem {
   /** End of the Open Finance consent (Meu Pluggy: one year), when Pluggy sends it. */
   consentExpiresAt: string | null;
   connectorName: string | null;
+  /** P50 08: when the bank data of this connection was last updated at Pluggy (its last successful sync); null when
+   * Pluggy sends none. The job only lists the connection again when this moves. */
+  lastUpdatedAt?: string | null;
 }
 
 export interface PluggyInvestment {
@@ -402,6 +405,7 @@ export function createPluggyClient(options: PluggyOptions): PluggyClient {
         executionStatus: str(body?.executionStatus),
         consentExpiresAt: str(body?.consentExpiresAt),
         connectorName: str((body?.connector as Json | undefined)?.name),
+        lastUpdatedAt: str(body?.lastUpdatedAt),
       };
     },
 

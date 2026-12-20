@@ -104,7 +104,8 @@ export async function checkOpenFinance(input: {
   return {
     from,
     to,
-    items,
+    // The check answers as before (the time of the bank data is the job's business, P50 08).
+    items: items.map((i) => ({ itemId: i.itemId, status: i.status, blocked: i.blocked })),
     accounts,
     transfers: {
       matched: result.matchedTransfers.length,
