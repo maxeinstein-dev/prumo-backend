@@ -115,6 +115,12 @@ vi.mock('../../shared/db/prisma.js', () => ({
         rows.forEach((c) => Object.assign(c, data));
         return { count: rows.length };
       }),
+      // P50 10: the backlog of the Caixa answered with the intake (a stored row without createdAt entered just now)
+      aggregate: vi.fn(async ({ where }: { where: { householdId: string; status: string } }) => {
+        const rows = store.captures.filter((c) => c.householdId === where.householdId && c.status === where.status);
+        const times = rows.map((c) => (c.createdAt instanceof Date ? c.createdAt : new Date()).getTime());
+        return { _count: { _all: rows.length }, _min: { createdAt: times.length ? new Date(Math.min(...times)) : null } };
+      }),
     },
   },
 }));
@@ -871,5 +877,45 @@ describe('payment of bills by a capture (user JWT)', () => {
     const viewer = await app.inject({ method: 'POST', url: url('confirm-payment', `?householdId=${SHARED_ID}`), headers: userJwt(), payload: { date: '2026-12-02', items: [{ kind: 'existing', transactionId: PAYMENT_ID }] } });
     expect(viewer.statusCode).toBe(403);
     expect(capturePayment.confirm).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST /captures answers the backlog of the Caixa (P50 10)', () => {
+  const waiting = (n: number, householdId: string, createdAt = new Date()) => {
+    for (let i = 0; i < n; i++) {
+      store.captures.push({ householdId, userId: USER_ID, dedupKey: `old-${householdId}-${i}`, status: 'PENDING', createdAt });
+    }
+  };
+
+  it('with the Caixa over the limit the answer brings backlog.overLimit true, so the phone can warn', async () => {
+    const token = await newToken();
+    waiting(9, PERSONAL_ID);
+    const res = await post(token, { items: [item()] });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.backlog).toEqual({ pending: 10, oldestWaitingDays: 0, overLimit: true });
+  });
+
+  it('below the limit the backlog says overLimit false, so the phone takes the warning away', async () => {
+    const token = await newToken();
+    const res = await post(token, { items: [item()] });
+    expect(res.json().data.backlog).toEqual({ pending: 1, oldestWaitingDays: 0, overLimit: false });
+  });
+
+  it('counts only the household of the token', async () => {
+    const token = await newToken();
+    waiting(12, SHARED_ID);
+    const res = await post(token, { items: [item()] });
+    expect(res.json().data.backlog.pending).toBe(1);
+  });
+
+  it('a failure reading the backlog never fails the intake: the answer goes out without it', async () => {
+    const { prisma } = await import('../../shared/db/prisma.js');
+    vi.mocked(prisma.capturedNotification.aggregate).mockRejectedValueOnce(new Error('db hiccup'));
+    const token = await newToken();
+    const res = await post(token, { items: [item()] });
+    expect(res.statusCode).toBe(200);
+    expect(store.captures).toHaveLength(1);
+    expect(res.json().data.results[0].status).toBe('created');
+    expect(res.json().data.backlog).toBeUndefined();
   });
 });
