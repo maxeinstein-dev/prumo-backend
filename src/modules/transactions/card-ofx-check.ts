@@ -14,6 +14,7 @@
  * one confirm with that group alone, after the user's ok.
  */
 import type { CardOfxCheck, CardOfxCheckAction, CardOfxCheckMatched, CardOfxCheckMissing, CardOfxTransactionRef } from './card-ofx-import.types.js';
+import { totalAdjustWithinLimit } from './installment-replan.js';
 import { toCents, type ProposalKind, type ReconcileLine, type ReconcileProposal, type ReconcileResult, type StoredCardRow } from './ofx-reconcile.js';
 
 /** A proposal that only ties a line to the row that already holds it at the same amount: it stays ticked. */
@@ -68,19 +69,19 @@ function daysApart(a: string, b: string): number {
 const IN_CASH_DAYS = 3;
 
 /**
- * Installment 1 of N of a purchase the card holds in cash (one row, no installments, the whole amount within N cents,
- * near the purchase day): the correction is to split that row (P48 04), not to record the line. Unique candidate only.
+ * Installment 1 of N of a purchase the card holds in cash (one row, no installments, the whole amount within 5 cents per
+ * installment, the limit of the replan, P50 14; near the purchase day): the correction is to split that row (P48 04),
+ * not to record the line. Unique candidate only.
  */
 function inCashRow(line: ReconcileLine, candidates: readonly StoredCardRow[]): StoredCardRow | null {
   const plan = line.installment;
   if (line.kind !== 'purchase' || !plan || plan.number !== 1 || plan.total < 2) return null;
-  const whole = toCents(line.amount) * plan.total;
   const found = candidates.filter(
     (row) =>
       row.type === 'EXPENSE' &&
       !row.installmentId &&
       (row.totalInstallments ?? 1) <= 1 &&
-      Math.abs(toCents(row.amount) - whole) <= plan.total &&
+      totalAdjustWithinLimit(toCents(row.amount), plan.total, toCents(line.amount)) &&
       daysApart(row.date, line.date) <= IN_CASH_DAYS,
   );
   return found.length === 1 ? found[0]! : null;
@@ -140,7 +141,15 @@ export function buildCardOfxCheck(input: CheckInput): CardOfxCheck {
     // The row held in cash is either left over (extra) or the target of a possible pair of the same day and name.
     const candidates = proposal.kind === 'create' ? [...extraRows.values()] : proposal.reason === 'value-differs' && proposal.target ? [proposal.target] : [];
     const row = onlyLine && candidates.length > 0 ? inCashRow(onlyLine, candidates) : null;
-    if (row) fix = { kind: 'installments', transactionId: row.id, installments: onlyLine!.installment!.total };
+    if (row) {
+      const installments = onlyLine!.installment!.total;
+      const bankInstallment = toCents(onlyLine!.amount);
+      // P50 14: a total that is not N x the bank installment is split as the bank charges it (the total takes the cents)
+      fix =
+        toCents(row.amount) === bankInstallment * installments
+          ? { kind: 'installments', transactionId: row.id, installments }
+          : { kind: 'installments', transactionId: row.id, installments, installmentAmountCents: bankInstallment };
+    }
     missing.push({ group: proposal.group, kind: proposal.kind, refs: proposal.refs, action: actionOf(proposal, lineByRef), fix });
   }
   for (const ref of orphanRefs) missing.push({ group: null, kind: null, refs: [ref], action: null, fix: null });

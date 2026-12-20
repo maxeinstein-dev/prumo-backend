@@ -46,6 +46,7 @@ import { isPlainPurchase, PURCHASE_FACTS_SELECT, type PurchaseFacts } from '../t
 import { classifyCardOfxLine } from '../transactions/parsers/ofx-card.parser.js';
 import { adjustableSource, amountBlock, type CaptureAdjust } from '../captures/capture-adjust.js';
 import { samePlace } from '../captures/capture-bank-merge.js';
+import { totalAdjustWithinLimit } from '../transactions/installment-replan.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** How far the Prumo purchase may be from the bank's day (the notification, the OFX and the bank may disagree). */
@@ -305,13 +306,23 @@ export async function planCardImport(input: {
       const total = line.totalCents && line.totalCents >= line.cents ? line.totalCents : line.cents * inst.total;
       // Prumo has the purchase as one expense of the whole total: no capture of a new purchase. P50 06: the item "O banco
       // mostra diferente" offers the series (only for a posted line and a purchase from a capture or typed by hand).
-      const asOne = cash.filter((p) => !used.has(p.id) && p.accountId === line.accountId && p.cents === total && daysApart(p.day, line.day) <= CARD_MATCH_DAYS);
+      // P50 14: with equal installments at the bank (N x installment = total), a total a few cents off (up to 5 per
+      // installment, the limit of the replan) is the same purchase too: the item carries the bank installment.
+      const equalAtBank = line.cents * inst.total === total;
+      const asOneAt = (p: (typeof cash)[number]) =>
+        !used.has(p.id) && p.accountId === line.accountId && daysApart(p.day, line.day) <= CARD_MATCH_DAYS && (p.cents === total || (equalAtBank && totalAdjustWithinLimit(p.cents, inst.total, line.cents)));
+      const asOne = cash.filter(asOneAt);
       if (asOne.length > 0) {
-        const target = line.posted ? nearest(asOne.filter((p) => p.adjustable), line.day) : undefined;
+        const exact = asOne.filter((p) => p.cents === total);
+        const pool = (exact.length > 0 ? exact : asOne).filter((p) => p.adjustable);
+        const target = line.posted ? nearest(pool, line.day) : undefined;
         if (target) {
           used.add(target.id);
           if (!adjusted.has(target.id)) {
-            plan.adjusts.push(adjustCapture(line, { transactionId: target.id, kind: 'INSTALLMENTS', installments: inst.total, prumo: prumoOf(target) }, { total, installments: inst.total, billMonth: inst.billMonth }));
+            const bankInstallment = target.cents !== total ? { installmentAmountCents: line.cents } : {};
+            plan.adjusts.push(
+              adjustCapture(line, { transactionId: target.id, kind: 'INSTALLMENTS', installments: inst.total, ...bankInstallment, prumo: prumoOf(target) }, { total, installments: inst.total, billMonth: inst.billMonth }),
+            );
           }
         }
         continue;

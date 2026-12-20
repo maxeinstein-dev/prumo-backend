@@ -839,6 +839,16 @@
     "params": []
   },
   {
+    "code": "INSTALLMENT_PLAN_TOTAL_CHANGE",
+    "status": 409,
+    "params": [
+      "before",
+      "after",
+      "difference",
+      "limit"
+    ]
+  },
+  {
     "code": "INSUFFICIENT_ROLE",
     "status": 403,
     "params": []

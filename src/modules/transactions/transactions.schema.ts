@@ -298,6 +298,10 @@ export const installmentPlanSchema = z
     preview: z.boolean().optional().default(false),
     // P48 06: the user saw the paid invoices that change and confirmed; without it they are refused (409 with the list)
     acknowledgePaidInvoices: z.boolean().optional(),
+    // P50 14: the amount of each installment as the bank charges it (cents); the total becomes N x installment
+    installmentAmountCents: z.number().int().min(1).optional(),
+    // P50 14: the user saw a change of the total over the limit (5 cents per installment) and confirmed
+    acknowledgeTotalChange: z.boolean().optional(),
   })
   .strict();
 

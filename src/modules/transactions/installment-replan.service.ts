@@ -21,6 +21,12 @@
  *   whole, was edited by hand (another account, category or split) or an installment that leaves carries a reconciled bank
  *   line, a capture or a settlement (installment-replan.ts, `seriesProblem`). The same number of installments changes
  *   nothing.
+ * - P50 14, `installmentAmountCents`: every installment is that amount (as the bank charges it) and the total of the
+ *   purchase becomes N x installment; description, date, category, proportional split and references stay. The preview
+ *   answers the total before and after. A change of the total over 5 cents per installment is refused (409
+ *   INSTALLMENT_PLAN_TOTAL_CHANGE) unless the body says `acknowledgeTotalChange: true`. The card then moves by exactly
+ *   the change (checked at the end, like the equal total without it). The same number of installments with other
+ *   amounts is written too (a series of 29,00 + 28,99 that the bank charges 2 x 29,00).
  */
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '../../generated/prisma/client.js';
@@ -36,7 +42,7 @@ import { isProportional, recalculateSharesOnAmountEdit, scaleParts } from '../pe
 import { storedToCents } from '../people/money.js';
 import { creditCardInvoiceWindow } from './credit-card-invoice-window.js';
 import { calculateCreditCardInvoice } from './credit-card-invoice.service.js';
-import { futureInstallmentRef, installmentPlan, invoiceMonthOfDay, seriesProblem, type InstallmentPlanRow } from './installment-replan.js';
+import { futureInstallmentRef, installmentPlan, invoiceMonthOfDay, seriesProblem, totalAdjustLimitCents, totalAdjustWithinLimit, type InstallmentPlanRow } from './installment-replan.js';
 import { isPlainPurchase, PURCHASE_FACTS_SELECT } from './refund-link.js';
 import { createInstallmentRowsInTx, deleteTransaction } from './transactions.service.js';
 
@@ -48,8 +54,13 @@ export interface InstallmentPlanResult {
   installments: number;
   /** The new plan id; null in a preview. */
   installmentId: string | null;
-  /** Total of the purchase, in reais (it does not change). */
+  /** Total of the purchase after the plan, in reais (it only changes with installmentAmountCents, P50 14). */
   total: number;
+  /** P50 14: total of the purchase now, in reais, and what the plan changes (total - totalBefore; 0 without installmentAmountCents). */
+  totalBefore: number;
+  totalAdjustment: number;
+  /** P50 14: the most the total may change without acknowledgeTotalChange, in reais. */
+  totalAdjustLimit: number;
   rows: Array<{ number: number; amount: number; date: string; invoiceMonth: string; invoiceState: InvoiceState }>;
   /** Paid invoices whose amount would change: before and after, in reais. */
   paidInvoices: Array<{ month: string; before: number; after: number; difference: number }>;
@@ -171,7 +182,7 @@ function invoiceDeltas(current: Array<{ cents: number; invoiceMonth: string }>, 
   return deltas;
 }
 
-export async function replanInstallments(transactionId: string, householdId: string, input: { installments: number; preview?: boolean; acknowledgePaidInvoices?: boolean }): Promise<InstallmentPlanResult> {
+export async function replanInstallments(transactionId: string, householdId: string, input: { installments: number; preview?: boolean; acknowledgePaidInvoices?: boolean; installmentAmountCents?: number; acknowledgeTotalChange?: boolean }): Promise<InstallmentPlanResult> {
   const preview = input.preview === true;
   const rows = await purchaseRows(prisma, transactionId, householdId);
   const kept = rows[0]!;
@@ -185,7 +196,15 @@ export async function replanInstallments(transactionId: string, householdId: str
   const totalCents = current.reduce((sum, r) => sum + r.cents, 0);
   const keptCents = current[0]!.cents;
   const purchaseDay = current[0]!.date;
-  const plan = installmentPlan({ totalCents, installments: input.installments, date: purchaseDay, closingDay });
+  const plan = installmentPlan({
+    totalCents,
+    installments: input.installments,
+    date: purchaseDay,
+    closingDay,
+    ...(input.installmentAmountCents !== undefined ? { installmentAmountCents: input.installmentAmountCents } : {}),
+  });
+  const planCents = plan.reduce((sum, r) => sum + r.amountCents, 0);
+  const adjustCents = planCents - totalCents;
   if (plan.some((r) => r.amountCents < 1)) {
     throw new CodedError('INSTALLMENT_AMOUNT_TOO_SMALL', 'The amount is too small to be divided in that many installments');
   }
@@ -205,15 +224,19 @@ export async function replanInstallments(transactionId: string, householdId: str
     preview,
     installments: input.installments,
     installmentId: null,
-    total: fromCents(totalCents),
+    total: fromCents(planCents),
+    totalBefore: fromCents(totalCents),
+    totalAdjustment: fromCents(adjustCents),
+    totalAdjustLimit: fromCents(totalAdjustLimitCents(input.installments)),
     rows: plan.map((r) => ({ number: r.number, amount: fromCents(r.amountCents), date: r.date, invoiceMonth: r.invoiceMonth, invoiceState: states.get(r.invoiceMonth)!.state })),
     paidInvoices,
     transactionIds: [],
     current: { installments: currentCount, rows: current.map((r) => ({ number: r.number, amount: fromCents(r.cents), date: r.date, invoiceMonth: r.invoiceMonth })) },
   };
   if (preview) return result;
-  // The same number of installments: nothing to change, nothing written
-  if (input.installments === currentCount) return { ...result, installmentId: kept.installmentId, transactionIds: rows.map((r) => r.id) };
+  // The same number of installments with the same amounts: nothing to change, nothing written
+  const sameAmounts = current.length === plan.length && current.every((r, i) => r.cents === plan[i]!.amountCents);
+  if (input.installments === currentCount && (input.installmentAmountCents === undefined || sameAmounts)) return { ...result, installmentId: kept.installmentId, transactionIds: rows.map((r) => r.id) };
 
   if (paidInvoices.length > 0 && input.acknowledgePaidInvoices !== true) {
     const first = paidInvoices[0]!;
@@ -224,6 +247,15 @@ export async function replanInstallments(transactionId: string, householdId: str
       after: first.after,
       difference: first.difference,
       paidInvoices,
+    });
+  }
+
+  if (input.installmentAmountCents !== undefined && !totalAdjustWithinLimit(totalCents, input.installments, input.installmentAmountCents) && input.acknowledgeTotalChange !== true) {
+    throw new CodedError('INSTALLMENT_PLAN_TOTAL_CHANGE', 'The installments of the bank change the total of the purchase by more than the limit: confirm it (acknowledgeTotalChange) to save', {
+      before: fromCents(totalCents),
+      after: fromCents(planCents),
+      difference: fromCents(adjustCents),
+      limit: fromCents(totalAdjustLimitCents(input.installments)),
     });
   }
 
@@ -335,10 +367,16 @@ export async function replanInstallments(transactionId: string, householdId: str
         });
       }
 
-      // The total did not change: the card must end exactly where it was (a failure rolls everything back)
+      // The card must end exactly where it was, moved only by the change of the total (P50 14; none without
+      // installmentAmountCents). A failure rolls everything back. The limit is floored at zero, so it is only checked
+      // when it was not there and is not there.
       const cardAfter = await tx.account.findUniqueOrThrow({ where: { id: card.id }, select: { balance: true, totalBalance: true, availableBalance: true, availableLimit: true } });
+      const expectedMove = { balance: adjustCents, totalBalance: adjustCents, availableBalance: adjustCents, availableLimit: -adjustCents } as const;
       for (const key of ['balance', 'totalBalance', 'availableBalance', 'availableLimit'] as const) {
-        if (storedToCents(cardBefore[key] ?? 0) !== storedToCents(cardAfter[key] ?? 0)) {
+        const before = storedToCents(cardBefore[key] ?? 0);
+        const after = storedToCents(cardAfter[key] ?? 0);
+        if (key === 'availableLimit' && adjustCents !== 0 && (before === 0 || after === 0)) continue;
+        if (after - before !== expectedMove[key]) {
           throw new Error(`installment plan moved the card ${key}: ${String(cardBefore[key])} -> ${String(cardAfter[key])}`);
         }
       }

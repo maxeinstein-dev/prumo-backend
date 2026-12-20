@@ -732,6 +732,46 @@ describe('importOpenFinance: a purchase Prumo already has that the bank shows ot
     expect(result).toMatchObject({ cardDrafts: 0, cardAdjusts: 1, cardRefs: 0 });
   });
 
+  it('P50 14: Prumo has 57,99 and the bank 2x of 29,00 (58,00): the item keeps the bank installment, within 5 cents each', async () => {
+    const line = buy('2026-12-08', 29, 'Loja Exemplo', { installment: { number: 1, total: 2, billMonth: '2027-01' }, card: { totalAmount: 58 } });
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [fromNotification('p-5799', '57.99')] });
+
+    const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line] }), now: NOW });
+
+    expect(adjusts(state)).toHaveLength(1);
+    expect(adjusts(state)[0]!.parsed).toMatchObject({
+      amountCents: 5800,
+      installmentAmountCents: 2900,
+      adjust: { transactionId: 'p-5799', kind: 'INSTALLMENTS', installments: 2, installmentAmountCents: 2900, prumo: { amountCents: 5799 } },
+    });
+    expect(result).toMatchObject({ cardDrafts: 0, cardAdjusts: 1 });
+  });
+
+  it('P50 14: the same total keeps the plain division (no bank installment in the item); over the limit or unequal bank installments, no item', async () => {
+    const same = fakeDb({ importFrom: '2026-12-01', prumo: [fromNotification('p-cash', '240.00')] });
+    await importOpenFinance({ householdId: HH, db: same.db, client: fakeClient({ [PC]: [firstOfTwo()] }), now: NOW });
+    expect(adjusts(same.state)[0]!.parsed.adjust.installmentAmountCents).toBeUndefined();
+
+    const far = fakeDb({ importFrom: '2026-12-01', prumo: [fromNotification('p-5700', '57.00')] });
+    await importOpenFinance({
+      householdId: HH,
+      db: far.db,
+      client: fakeClient({ [PC]: [buy('2026-12-08', 29, 'Loja Exemplo', { installment: { number: 1, total: 2, billMonth: '2027-01' }, card: { totalAmount: 58 } })] }),
+      now: NOW,
+    });
+    expect(adjusts(far.state)).toEqual([]);
+
+    // 100,00 in 3x of 33,34 + 33,33 + 33,33 at the bank: the first installment is not each one's amount
+    const unequal = fakeDb({ importFrom: '2026-12-01', prumo: [fromNotification('p-9999', '99.99')] });
+    await importOpenFinance({
+      householdId: HH,
+      db: unequal.db,
+      client: fakeClient({ [PC]: [buy('2026-12-08', 33.34, 'Loja Exemplo', { installment: { number: 1, total: 3, billMonth: '2027-01' }, card: { totalAmount: 100 } })] }),
+      now: NOW,
+    });
+    expect(adjusts(unequal.state)).toEqual([]);
+  });
+
   it('a purchase typed by hand (no reference) gets the item too; one imported from a file (ofx:) does not', async () => {
     const typed = fakeDb({ importFrom: '2026-12-01', prumo: [fromNotification('p-hand', '240.00', { sourceRef: null })] });
     await importOpenFinance({ householdId: HH, db: typed.db, client: fakeClient({ [PC]: [firstOfTwo()] }), now: NOW });

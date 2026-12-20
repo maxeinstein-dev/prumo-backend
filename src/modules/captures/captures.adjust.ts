@@ -4,7 +4,8 @@
  * - `apply` with INSTALLMENTS: the purchase becomes N installments through the replan of P48 04 (the original row is
  *   installment 1, the others are born in the next invoices; its refusals pass with their codes, and P48 06's
  *   `acknowledgePaidInvoices` goes along). Then, in one database transaction, the capture is claimed (PENDING ->
- *   CONFIRMED, tied to the purchase) and the bank line is referenced to it. A second apply finds the series already in N
+ *   CONFIRMED, tied to the purchase) and the bank line is referenced to it. P50 14: an item whose bank installments are
+ *   a few cents off the purchase carries `installmentAmountCents`, and the replan takes it (the total becomes N x it). A second apply finds the series already in N
  *   (the replan changes nothing) and only claims.
  * - `apply` with AMOUNT: the one update (`updateTransaction`) writes the bank value; the block (split with people,
  *   recurrence) is read again under its lock, and the claim and the reference are written in the same transaction.
@@ -83,6 +84,8 @@ export async function applyCaptureAdjust(scope: { householdId: string; userId: s
   if (adjust.kind === 'INSTALLMENTS') {
     await replanInstallments(adjust.transactionId, householdId, {
       installments: adjust.installments,
+      // P50 14: the installments as the bank charges them (the total takes the few cents of difference)
+      ...(Number.isInteger(adjust.installmentAmountCents) && adjust.installmentAmountCents! > 0 ? { installmentAmountCents: adjust.installmentAmountCents } : {}),
       ...(input.acknowledgePaidInvoices !== undefined ? { acknowledgePaidInvoices: input.acknowledgePaidInvoices } : {}),
     });
     await prisma.$transaction((tx) => claimInTx(tx, householdId, capture.id, adjust, line));

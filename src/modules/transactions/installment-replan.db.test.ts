@@ -448,4 +448,79 @@ describe.skipIf(!adminUrl)('a purchase in cash on the card becomes installments,
     expect(rows.map((r) => cents(r.amount))).toEqual([10000, 10000, 10000]);
     expect(await cardState(card)).toEqual(state);
   });
+
+  // P50 14: the installments as the bank charges them (installmentAmountCents); the total becomes N x installment.
+  it('14: 57,99 in cash becomes 2x of 29,00 as the bank charges it: total 58,00, the rest of the purchase as it was, each invoice to the cent', async () => {
+    const card = await newCard('Cartao Banco');
+    const purchase = await buyInCash(card, 57.99, { sourceRef: 'notif:inventada14' });
+    const before = await cardState(card);
+
+    const preview = await put(purchase.id, { installments: 2, installmentAmountCents: 2900, preview: true });
+    expect(preview.rows.map((r: { amount: number }) => cents(r.amount))).toEqual([2900, 2900]);
+    expect([cents(preview.total), cents(preview.totalBefore), cents(preview.totalAdjustment)]).toEqual([5800, 5799, 1]);
+    expect(cents(preview.totalAdjustLimit)).toBe(10);
+    expect(await cardState(card)).toEqual(before);
+
+    const result = await put(purchase.id, { installments: 2, installmentAmountCents: 2900 });
+    const series = await prisma.transaction.findMany({ where: { installmentId: result.installmentId! }, orderBy: { installmentNumber: 'asc' } });
+    expect(series.map((r) => [r.installmentNumber, cents(r.amount)])).toEqual([[1, 2900], [2, 2900]]);
+    expect(series[0]!.id).toBe(purchase.id);
+    for (const row of series) expect([row.description, row.categoryName, row.notes]).toEqual(['Loja Inventada', 'CLOTHING', 'nota inventada']);
+    expect(series.map((r) => r.sourceRef)).toEqual(['notif:inventada14', 'notif:inventada14:f1']);
+    expect(series[0]!.date.toISOString().slice(0, 10)).toBe('2026-12-07');
+    expect(await statementTotal(card, '2027-01')).toBe(2900);
+    expect(await statementTotal(card, '2027-02')).toBe(2900);
+    // The card holds one cent more of debt: balance up, limit down, exactly the adjustment
+    const after = await cardState(card);
+    expect([after.balance - before.balance, after.total - before.total, after.available - before.available, after.limit - before.limit]).toEqual([1, 1, 1, -1]);
+  });
+
+  it('14: an adjustment over 5 cents per installment asks for a confirmation (409, nothing written), then it is written', async () => {
+    const card = await newCard('Cartao Limite');
+    const purchase = await buyInCash(card, 57);
+    const count = await prisma.transaction.count({ where: { householdId } });
+    const before = await cardState(card);
+
+    await expect(put(purchase.id, { installments: 2, installmentAmountCents: 2900 })).rejects.toMatchObject({
+      code: 'INSTALLMENT_PLAN_TOTAL_CHANGE',
+      statusCode: 409,
+      params: { before: 57, after: 58, difference: 1, limit: 0.1 },
+    });
+    // the preview answers it (the screen asks before saving)
+    expect(cents((await put(purchase.id, { installments: 2, installmentAmountCents: 2900, preview: true })).totalAdjustment)).toBe(100);
+    expect(await prisma.transaction.count({ where: { householdId } })).toBe(count);
+    expect(await cardState(card)).toEqual(before);
+
+    const result = await put(purchase.id, { installments: 2, installmentAmountCents: 2900, acknowledgeTotalChange: true });
+    expect(result.rows.map((r: { amount: number }) => cents(r.amount))).toEqual([2900, 2900]);
+    expect((await cardState(card)).balance - before.balance).toBe(100);
+  });
+
+  it('14: a series of 29,00 + 28,99 with the same number of installments takes the bank amount; without it nothing changes', async () => {
+    const card = await newCard('Cartao Mesma Serie');
+    const purchase = await buyInCash(card, 57.99);
+    const first = await put(purchase.id, { installments: 2 });
+    expect(first.rows.map((r: { amount: number }) => cents(r.amount))).toEqual([2900, 2899]);
+    const again = await put(purchase.id, { installments: 2 });
+    expect(again.transactionIds).toEqual(first.transactionIds);
+
+    const fixed = await put(purchase.id, { installments: 2, installmentAmountCents: 2900 });
+    const series = await prisma.transaction.findMany({ where: { installmentId: fixed.installmentId! }, orderBy: { installmentNumber: 'asc' } });
+    expect(series.map((r) => cents(r.amount))).toEqual([2900, 2900]);
+    expect(series[0]!.id).toBe(purchase.id);
+    // the same request again changes nothing (an apply repeated)
+    const repeated = await put(purchase.id, { installments: 2, installmentAmountCents: 2900 });
+    expect(repeated.transactionIds).toEqual(fixed.transactionIds);
+    expect(await statementTotal(card, '2027-02')).toBe(2900);
+  });
+
+  it('14: a proportional split follows the bank amount of each installment', async () => {
+    const card = await newCard('Cartao Banco Divisao');
+    const person = await prisma.person.create({ data: { householdId, name: 'Pessoa Banco' } });
+    const purchase = await buyInCash(card, 57.99);
+    await prisma.transactionShare.create({ data: { householdId, transactionId: purchase.id, personId: person.id, amount: 29, direction: 'THEY_OWE_ME', strategy: 'percent' } });
+    const result = await put(purchase.id, { installments: 2, installmentAmountCents: 2900 });
+    const shares = await prisma.transactionShare.findMany({ where: { transaction: { installmentId: result.installmentId! } }, include: { transaction: true } });
+    expect(shares.map((s) => [s.transaction.installmentNumber, cents(s.amount)]).sort()).toEqual([[1, 1450], [2, 1450]]);
+  });
 });

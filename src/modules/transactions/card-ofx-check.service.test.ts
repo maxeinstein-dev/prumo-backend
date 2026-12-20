@@ -210,6 +210,26 @@ describe('card OFX check (P50 09)', () => {
     expect(preview.proposals.every((p) => !p.defaultSelected)).toBe(true);
   });
 
+  it('P50 14: Prumo holds 57,95 in cash and the bank charges 2x of 29,00: "split it" with the bank installment (up to 5 cents each)', async () => {
+    const inCash = seedTypedByHand({ amount: 57.95, description: 'Loja Exemplo', date: '2026-09-10' });
+    const buffer = ofx([{ fitid: 'chk-14', date: '20260910', amount: '-29.00', memo: 'Loja Exemplo - Parcela 1/2' }]);
+
+    const preview = await buildCardOfxPreview({ account: card, buffer });
+
+    expect(preview.check.missing).toEqual([
+      expect.objectContaining({ action: 'create', fix: { kind: 'installments', transactionId: inCash.id, installments: 2, installmentAmountCents: 2900 } }),
+    ]);
+  });
+
+  it('P50 14: over 5 cents per installment there is no "split it" (the line is a purchase to launch)', async () => {
+    seedTypedByHand({ amount: 57.89, description: 'Loja Exemplo', date: '2026-09-10' });
+    const buffer = ofx([{ fitid: 'chk-15', date: '20260910', amount: '-29.00', memo: 'Loja Exemplo - Parcela 1/2' }]);
+
+    const preview = await buildCardOfxPreview({ account: card, buffer });
+
+    expect(preview.check.missing).toEqual([expect.objectContaining({ action: 'create', fix: null })]);
+  });
+
   it('a refund the bank credited and Prumo does not have is missing, launched as a refund', async () => {
     seedFromPluggy();
     const buffer = ofx([...STATEMENT, { fitid: 'chk-5', date: '20260925', amount: '17.37', memo: 'Estorno de Streaming Ficticio' }]);
