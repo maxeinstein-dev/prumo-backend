@@ -548,6 +548,33 @@ async function loadCardContext(
       )
     : [];
 
+  // P50 16: refunds linked to their purchase (P48 01), typed on any day of the invoice.
+  const refundRecords = hasRefund && invoice.window
+    ? await prisma.transaction.findMany({
+        where: {
+          householdId,
+          accountId: card.id,
+          type: 'INCOME',
+          isRefund: true,
+          refundOfTransactionId: { not: null },
+          date: { gte: utcDay(invoice.window.start), lt: utcDay(invoice.window.end) },
+        },
+        select: { ...CARD_ROW_SELECT, refundOfTransactionId: true },
+        orderBy: [{ date: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      })
+    : [];
+  const refundedIds = [...new Set(refundRecords.map((r) => r.refundOfTransactionId).filter((id): id is string => !!id))];
+  const refundedNames = new Map(
+    refundedIds.length === 0
+      ? []
+      : (await prisma.transaction.findMany({ where: { householdId, id: { in: refundedIds } }, select: { id: true, description: true } })).map((t) => [t.id, t.description ?? ''] as const),
+  );
+  const typedRefunds = refundRecords.flatMap((record) => {
+    const row = toStoredRow(record);
+    const purchase = refundedNames.get(record.refundOfTransactionId ?? '');
+    return row && purchase ? [{ row, purchase }] : [];
+  });
+
   // Transactions confirmed from bank notifications (`notif:<dedupKey>`) on this card, dated within the notification
   // window of the lines (see NOTIF_DAYS_*): the line is dated from 1 day before to 5 days after the notification.
   const notifRows = storedRows(
@@ -573,7 +600,7 @@ async function loadCardContext(
     where: { householdId, sourceRef: { in: refs } },
     select: { id: true, sourceRef: true },
   });
-  const candidateIds = [...sheetRows, ...neighbourRows, ...futures, ...legacy, ...notifRows, ...recurrenceRows.map((o) => o.row)].map((row) => row.id);
+  const candidateIds = [...sheetRows, ...neighbourRows, ...futures, ...legacy, ...notifRows, ...typedRefunds.map((r) => r.row), ...recurrenceRows.map((o) => o.row)].map((row) => row.id);
   const externalRefs = await prisma.transactionExternalRef.findMany({
     where: { householdId, OR: [{ ref: { in: refs } }, { transactionId: { in: candidateIds } }] },
     select: { ref: true, transactionId: true },
@@ -762,6 +789,7 @@ async function loadCardContext(
       historyBefore,
       neighbourRows,
       refundOriginRows,
+      typedRefunds,
       window: invoice.window,
       closingDay: effectiveClosingDay(card),
       seriesOrigin,
@@ -1677,6 +1705,15 @@ function statementRefsOf(transactionId: string): Prisma.TransactionExternalRefWh
 }
 
 /**
+ * The statement refs of an exact pair's row that belong to another line. Refs of the same FITID do not count (P50 16): the
+ * bank listed the line again on another day, and the row it already holds gets the new ref beside the old one.
+ */
+function otherLineRefsOf(proposal: ReconcileProposal): Prisma.TransactionExternalRefWhereInput {
+  const sameFitid = [...new Set(proposal.refs.map((ref) => ref.split(':')[1] ?? ''))].map((token) => ({ ref: { startsWith: `ofx:${token}:` } }));
+  return { transactionId: proposal.target!.id, NOT: [{ ref: { startsWith: BANK_LINE_REF_PREFIX } }, ...sameFitid] };
+}
+
+/**
  * Merge: the first sheet row stays as the bank line (amount, date, description), the other rows are deleted and their
  * detail is in the notes. One database transaction records the refs (the line's, and the sourceRef of every absorbed
  * row, so a re-imported workbook does not bring them back), rewrites the kept row and deletes the others. The sum of
@@ -1808,7 +1845,7 @@ async function applyEnrichNotification(householdId: string, cardId: string, prop
   try {
     await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM transactions WHERE id = ${target.id}::uuid FOR UPDATE`;
-      if ((await tx.transactionExternalRef.count({ where: statementRefsOf(target.id) })) > 0) throw new MergeConflict();
+      if ((await tx.transactionExternalRef.count({ where: otherLineRefsOf(proposal) })) > 0) throw new MergeConflict();
       const [row] = await tx.transaction.findMany({
         where: { id: target.id, householdId, accountId: cardId, type: target.type, paid: target.paid, sourceRef: target.sourceRef },
         select: { amount: true },
@@ -2636,7 +2673,7 @@ async function claimRefsOnly(householdId: string, cardId: string, proposal: Reco
   try {
     await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM transactions WHERE id = ${target.id}::uuid FOR UPDATE`;
-      if ((await tx.transactionExternalRef.count({ where: statementRefsOf(target.id) })) > 0) throw new MergeConflict();
+      if ((await tx.transactionExternalRef.count({ where: otherLineRefsOf(proposal) })) > 0) throw new MergeConflict();
       const [row] = await tx.transaction.findMany({
         where: { id: target.id, householdId, accountId: cardId, type: target.type, paid: target.paid, sourceRef: target.sourceRef },
         select: { amount: true },

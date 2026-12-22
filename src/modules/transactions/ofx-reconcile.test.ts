@@ -1459,10 +1459,10 @@ describe('reconcileCardOfx: advance payments held back', () => {
     expect(result.proposals.filter((p) => p.reason === 'changed-in-statement')).toEqual([]);
   });
 
-  it('holds a line whose date moved (same amount) as a changed copy', () => {
+  it('a line whose date moved (same FITID and amount) takes the row that already holds it (P50 16)', () => {
     const moved = line('pm2', 'Loja Tau', -20, '2026-09-12');
     const old = storedRow({ id: 'old-pm2', description: 'Loja Tau', amount: 20, date: '2026-09-11' });
 
-    expect(proposalFor(run({ lines: [moved], vanished: [{ row: old, fitids: ['pm2'] }] }), moved.ref)).toMatchObject({ defaultSelected: false, reason: 'changed-in-statement' });
+    expect(proposalFor(run({ lines: [moved], vanished: [{ row: old, fitids: ['pm2'] }] }), moved.ref)).toMatchObject({ kind: 'enrich-exact', defaultSelected: true, reason: null, target: { id: 'old-pm2' } });
   });
 });
