@@ -883,6 +883,8 @@ model Settlement {
   // The entry was created together with the settlement (typed on the person screen), not imported or linked later.
   // Old settlements are false: treated as coming from the bank, the safe side (P37 L2)
   createdTransaction Boolean             @default(false) @map("created_transaction")
+  // The month ('YYYY-MM') the settlement is about: December paid in January clears December. null = the month of the date
+  competenceMonth    String?             @map("competence_month") @db.VarChar(7)
   note               String?             @db.VarChar(500)
   createdAt          DateTime            @default(now()) @map("created_at")
 

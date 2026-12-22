@@ -14,6 +14,17 @@ export interface PersonDto {
   isActive: boolean;
 }
 
+export interface MonthFigures {
+  /** YYYY-MM */
+  month: string;
+  /** Negative when only refunds of split purchases fall in it */
+  owedToMe: number;
+  iOwe: number;
+  received: number;
+  paid: number;
+  balance: number;
+}
+
 export interface PersonBalanceDto {
   person: PersonDto;
   owedToMe: number;
@@ -27,7 +38,11 @@ export interface PersonBalanceDto {
    * With `month`: the same figures counting only what falls up to that month (a card purchase in the month its invoice
    * is due). `upToMonth.balance + futureBalance = balance`.
    */
-  upToMonth?: { month: string; owedToMe: number; iOwe: number; received: number; paid: number; balance: number };
+  upToMonth?: MonthFigures;
+  /** With `month`: the figures of that month alone. `previousBalance + inMonth.balance + futureBalance = balance`. */
+  inMonth?: MonthFigures;
+  /** With `month`: what the months before it left open. */
+  previousBalance?: number;
   /** With `month`: what falls after that month (installments of the next invoices, minus later settlements). */
   futureBalance?: number;
 }
@@ -49,6 +64,13 @@ export interface LedgerEntryDto {
   /** Set when the linked transaction is an installment of a purchase ("2/3"); null otherwise. */
   installmentNumber: number | null;
   totalInstallments: number | null;
+  /** Settlements: the month it is about, when it was told; null = the month of its date (and always null in shares). */
+  competenceMonth: string | null;
+}
+
+/** A month with something in it: `balance` is the sum of `signed` of its entries (newest first). */
+export interface PersonMonthDto extends MonthFigures {
+  entries: Array<Omit<LedgerEntryDto, 'balanceAfter'>>;
 }
 
 export interface LedgerPage {
@@ -88,6 +110,8 @@ export interface SettlementDto {
   direction: SettlementDirection;
   amount: number;
   date: string;
+  /** The month the settlement is about (YYYY-MM); null = the month of `date`. */
+  competenceMonth: string | null;
   transactionId: string | null;
   /**
    * Where the entry came from (P37 L2): 'settlement' = created by the settlement itself (typed on the person screen);

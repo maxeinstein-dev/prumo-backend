@@ -16,6 +16,7 @@ import {
   listPeopleQuerySchema,
   putSharesSchema,
   updatePersonSchema,
+  updateSettlementSchema,
 } from './people.schema.js';
 import {
   createPerson,
@@ -23,10 +24,11 @@ import {
   findPersonHousehold,
   getLedger,
   listBalances,
+  listMonths,
   listPeople,
   updatePerson,
 } from './people.service.js';
-import { createSettlement, deleteSettlement, findSettlementHousehold, listSettlements } from './settlements.service.js';
+import { createSettlement, deleteSettlement, findSettlementHousehold, listSettlements, updateSettlement } from './settlements.service.js';
 import {
   findTransactionHousehold,
   getTransactionShares,
@@ -110,7 +112,7 @@ export async function peopleRoutes(app: FastifyInstance) {
     return reply.status(201).send({ success: true, data });
   });
 
-  app.get('/balances', { schema: docs('Balance of each person ("you" is left out): positive means the person owes me; with month (YYYY-MM), also split into up to that month and after it (read: member)') }, async (request, reply) => {
+  app.get('/balances', { schema: docs('Balance of each person ("you" is left out): positive means the person owes me; with month (YYYY-MM), also split into the months before, that month and the ones after (read: member)') }, async (request, reply) => {
     const query = balancesQuerySchema.parse(request.query);
     const { userId } = await authorize(request, query.householdId, 'member');
     const data = await listBalances(query.householdId, userId, query.month);
@@ -141,6 +143,14 @@ export async function peopleRoutes(app: FastifyInstance) {
     await requireHouseholdMember(request, query.householdId);
     const page = await getLedger(query.householdId, id, { limit: query.limit, cursor: query.cursor, order: query.order });
     return reply.send({ success: true, data: page.data, pagination: page.pagination });
+  });
+
+  app.get('/:id/months', { schema: docs('Months with shares or settlements of a person, newest first, each with its balance and the entries that add up to it (read: member)') }, async (request, reply) => {
+    const { id } = idParamSchema.parse(request.params);
+    const query = householdQuerySchema.parse(request.query);
+    await requireHouseholdMember(request, query.householdId);
+    const data = await listMonths(query.householdId, id);
+    return reply.send({ success: true, data });
   });
 
   app.get('/:id/settlements', { schema: docs('Settlements of a person, newest first (read: member)') }, async (request, reply) => {
@@ -194,6 +204,15 @@ export async function transactionSharesRoutes(app: FastifyInstance) {
 /** /settlements/:id */
 export async function settlementRoutes(app: FastifyInstance) {
   app.addHook('preHandler', authMiddleware());
+
+  app.patch('/:id', { schema: docs('Correct the month a settlement is about (competenceMonth, YYYY-MM); null goes back to the month of its date (EDITOR+)') }, async (request, reply) => {
+    const { id } = idParamSchema.parse(request.params);
+    const { householdId: hint } = householdHintQuerySchema.parse(request.query);
+    const input = updateSettlementSchema.parse(request.body);
+    const { householdId } = await resolveHousehold(request, hint, () => findSettlementHousehold(id), 'editor', 'Settlement');
+    const data = await updateSettlement(householdId, id, input);
+    return reply.send({ success: true, data });
+  });
 
   app.delete('/:id', { schema: docs('Delete a settlement (204); the transaction it is linked to is kept, unless ?deleteTransaction=true deletes it too, in the same database transaction (EDITOR+)') }, async (request, reply) => {
     const { id } = idParamSchema.parse(request.params);

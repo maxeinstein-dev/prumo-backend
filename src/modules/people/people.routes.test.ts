@@ -10,11 +10,11 @@ import {
   deletePerson,
   findPersonHousehold,
   getLedger,
-  listBalances,
+  listBalances, listMonths,
   listPeople,
   updatePerson,
 } from './people.service.js';
-import { createSettlement, deleteSettlement, findSettlementHousehold, listSettlements } from './settlements.service.js';
+import { createSettlement, deleteSettlement, findSettlementHousehold, listSettlements, updateSettlement } from './settlements.service.js';
 import {
   findTransactionHousehold,
   getTransactionShares,
@@ -39,6 +39,7 @@ vi.mock('./people.service.js', () => ({
   findPersonHousehold: vi.fn(),
   getLedger: vi.fn(),
   listBalances: vi.fn(),
+  listMonths: vi.fn(),
   listPeople: vi.fn(),
   updatePerson: vi.fn(),
 }));
@@ -46,6 +47,7 @@ vi.mock('./settlements.service.js', () => ({
   createSettlement: vi.fn(),
   deleteSettlement: vi.fn(),
   findSettlementHousehold: vi.fn(),
+  updateSettlement: vi.fn(),
   listSettlements: vi.fn(),
 }));
 vi.mock('./shares.service.js', () => ({
@@ -76,6 +78,8 @@ const m = {
   createSettlement: vi.mocked(createSettlement),
   deleteSettlement: vi.mocked(deleteSettlement),
   settlementHousehold: vi.mocked(findSettlementHousehold),
+  updateSettlement: vi.mocked(updateSettlement),
+  listMonths: vi.mocked(listMonths),
   listSettlements: vi.mocked(listSettlements),
   transactionHousehold: vi.mocked(findTransactionHousehold),
   getShares: vi.mocked(getTransactionShares),
@@ -117,6 +121,8 @@ const ROUTES: Array<{ name: string; method: 'GET' | 'POST' | 'PUT' | 'PATCH' | '
   { name: 'create person', method: 'POST', url: '/people', body: { householdId: HH, name: 'Bia' }, access: 'editor' },
   { name: 'balances', method: 'GET', url: `/people/balances?householdId=${HH}`, access: 'member' },
   { name: 'ledger', method: 'GET', url: `/people/${PERSON}/ledger?householdId=${HH}`, access: 'member' },
+  { name: 'months', method: 'GET', url: `/people/${PERSON}/months?householdId=${HH}`, access: 'member' },
+  { name: 'update settlement', method: 'PATCH', url: `/settlements/${SETTLEMENT}?householdId=${HH}`, body: { competenceMonth: '2026-09' }, access: 'editor' },
   { name: 'list settlements', method: 'GET', url: `/people/${PERSON}/settlements?householdId=${HH}`, access: 'member' },
   { name: 'create settlement', method: 'POST', url: `/people/${PERSON}/settlements`, body: settlementBody, access: 'editor' },
   { name: 'update person', method: 'PATCH', url: `/people/${PERSON}?householdId=${HH}`, body: { name: 'Bia' }, access: 'editor' },
@@ -147,6 +153,7 @@ describe('authentication and authorization', () => {
     const anyService = [
       m.createPerson, m.deletePerson, m.getLedger, m.listBalances, m.listPeople, m.updatePerson, m.createSettlement,
       m.deleteSettlement, m.listSettlements, m.getShares, m.previewShares, m.putShares,
+      m.listMonths, m.updateSettlement,
     ];
     for (const service of anyService) expect(service).not.toHaveBeenCalled();
     expect(m.editor.mock.calls.length + m.member.mock.calls.length).toBeGreaterThan(0);
@@ -329,6 +336,28 @@ describe('responses', () => {
   });
 });
 
+describe('month of a settlement', () => {
+  it('serves the months of a person, and corrects or clears the month of a settlement', async () => {
+    m.listMonths.mockResolvedValue([] as never);
+    m.settlementHousehold.mockResolvedValue(HH);
+    m.updateSettlement.mockResolvedValue({ id: SETTLEMENT } as never);
+
+    expect((await call('GET', `/people/${PERSON}/months?householdId=${HH}`)).json()).toEqual({ success: true, data: [] });
+    expect(m.listMonths).toHaveBeenCalledWith(HH, PERSON);
+    const res = await call('PATCH', `/settlements/${SETTLEMENT}`, { competenceMonth: '2026-09' });
+    expect(res.json()).toEqual({ success: true, data: { id: SETTLEMENT } });
+    expect(m.updateSettlement).toHaveBeenLastCalledWith(HH, SETTLEMENT, { competenceMonth: '2026-09' });
+    await call('PATCH', `/settlements/${SETTLEMENT}`, { competenceMonth: null });
+    expect(m.updateSettlement).toHaveBeenLastCalledWith(HH, SETTLEMENT, { competenceMonth: null });
+  });
+
+  it('takes the month when a settlement is registered', async () => {
+    m.createSettlement.mockResolvedValue({ id: SETTLEMENT } as never);
+    await call('POST', `/people/${PERSON}/settlements`, { ...settlementBody, competenceMonth: '2026-09' });
+    expect(m.createSettlement).toHaveBeenCalledWith(HH, PERSON, { ...settlementBody, competenceMonth: '2026-09' }, ME);
+  });
+});
+
 describe('validation: every string and list is capped', () => {
   const bad = (name: string, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, body?: unknown) => ({ name, method, url, body });
 
@@ -357,6 +386,10 @@ describe('validation: every string and list is capped', () => {
     bad('shares: fractional shares', 'PUT', `/transactions/${TX}/shares?householdId=${HH}`, { ...putBody, entries: [{ personId: PERSON, shares: 1.5 }] }),
     bad('shares: note too long', 'PUT', `/transactions/${TX}/shares?householdId=${HH}`, { ...putBody, entries: [{ personId: PERSON, note: 'n'.repeat(501) }] }),
     bad('shares: huge myShares', 'POST', `/transactions/${TX}/shares/preview?householdId=${HH}`, { ...putBody, myShares: 1001 }),
+    bad('settlement: not a month', 'POST', `/people/${PERSON}/settlements`, { ...settlementBody, competenceMonth: '2026-13' }),
+    bad('settlement update: not a month', 'PATCH', `/settlements/${SETTLEMENT}?householdId=${HH}`, { competenceMonth: '2026-1' }),
+    bad('settlement update: nothing to change', 'PATCH', `/settlements/${SETTLEMENT}?householdId=${HH}`, {}),
+    bad('settlement update: another field', 'PATCH', `/settlements/${SETTLEMENT}?householdId=${HH}`, { competenceMonth: null, amount: 5 }),
     bad('settlement: zero amount', 'POST', `/people/${PERSON}/settlements`, { ...settlementBody, amount: 0 }),
     bad('settlement: amount above the cap', 'POST', `/people/${PERSON}/settlements`, { ...settlementBody, amount: 1_000_000_001 }),
     bad('settlement: impossible date', 'POST', `/people/${PERSON}/settlements`, { ...settlementBody, date: '2026-02-30' }),

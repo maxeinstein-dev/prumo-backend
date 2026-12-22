@@ -12,6 +12,8 @@ export type SettlementDirection = 'RECEIVED' | 'PAID';
 export interface ShareFact {
   direction: ShareDirection;
   amountCents: number;
+  /** The transaction is a refund: the person's part of it is money they get back. */
+  refund?: boolean;
 }
 
 export interface SettlementFact {
@@ -32,8 +34,12 @@ export function emptyBalance(): BalanceCents {
   return { owedToMe: 0, iOwe: 0, received: 0, paid: 0, balance: 0, openShares: 0 };
 }
 
-export function shareSign(direction: ShareDirection): 1 | -1 {
-  return direction === 'THEY_OWE_ME' ? 1 : -1;
+/**
+ * Their part of a purchase raises what they owe; mine of theirs lowers it. A refund split like the purchase
+ * (THEY_OWE_ME) gives their part back, so it lowers it too.
+ */
+export function shareSign(direction: ShareDirection, refund = false): 1 | -1 {
+  return direction === 'THEY_OWE_ME' && !refund ? 1 : -1;
 }
 
 /** A settlement the person made to me lowers what they owe; one I made to them raises it. */
@@ -44,7 +50,7 @@ export function settlementSign(direction: SettlementDirection): 1 | -1 {
 export function computeBalance(shares: ShareFact[], settlements: SettlementFact[]): BalanceCents {
   const result = emptyBalance();
   for (const share of shares) {
-    if (share.direction === 'THEY_OWE_ME') result.owedToMe += share.amountCents;
+    if (share.direction === 'THEY_OWE_ME') result.owedToMe += shareSign(share.direction, share.refund) * share.amountCents;
     else result.iOwe += share.amountCents;
   }
   for (const settlement of settlements) {
@@ -73,18 +79,20 @@ export function countingMonth(tx: { date: string; competenceMonth: string | null
   return dueMonthOf(invoiceMonthOf(tx.date, closingDay), { closingDay, dueDay: account.dueDay });
 }
 
-/** The balance up to the end of `month`, and what comes after it; the two add up to the whole balance. */
+/**
+ * The balance up to the end of `month`, the balance of that month alone, what was left open before it and what comes
+ * after it: previous + inMonth + future = the whole balance, and upToMonth is the first two.
+ */
 export function balanceByMonth(
   shares: ReadonlyArray<ShareFact & { month: string }>,
   settlements: ReadonlyArray<SettlementFact & { month: string }>,
   month: string,
-): { upToMonth: BalanceCents; future: number } {
-  const until = <T extends { month: string }>(facts: readonly T[]) => facts.filter((f) => f.month <= month);
-  const after = <T extends { month: string }>(facts: readonly T[]) => facts.filter((f) => f.month > month);
-  return {
-    upToMonth: computeBalance(until(shares), until(settlements)),
-    future: computeBalance(after(shares), after(settlements)).balance,
-  };
+): { upToMonth: BalanceCents; inMonth: BalanceCents; previous: number; future: number } {
+  const of = (keep: (factMonth: string) => boolean) =>
+    computeBalance(shares.filter((f) => keep(f.month)), settlements.filter((f) => keep(f.month)));
+  const upToMonth = of((m) => m <= month);
+  const inMonth = of((m) => m === month);
+  return { upToMonth, inMonth, previous: upToMonth.balance - inMonth.balance, future: of((m) => m > month).balance };
 }
 
 export interface LedgerShareSource {
@@ -100,6 +108,7 @@ export interface LedgerShareSource {
   transactionAmountCents: number;
   note: string | null;
   source: 'manual' | 'import' | 'payer';
+  refund?: boolean;
 }
 
 export interface LedgerSettlementSource {
@@ -154,7 +163,7 @@ export function buildLedger(shares: LedgerShareSource[], settlements: LedgerSett
       description: s.description,
       direction: s.direction,
       amountCents: s.amountCents,
-      signedCents: shareSign(s.direction) * s.amountCents,
+      signedCents: shareSign(s.direction, s.refund) * s.amountCents,
       balanceAfterCents: 0,
       transactionId: s.transactionId,
       transactionAmountCents: s.transactionAmountCents,
@@ -185,4 +194,19 @@ export function buildLedger(shares: LedgerShareSource[], settlements: LedgerSett
     row.balanceAfterCents = running;
   }
   return rows;
+}
+
+/** The figures of some rows of the ledger (the ones of a month): their `signedCents` add up to the balance. */
+export function balanceOfRows(rows: readonly LedgerRow[]): BalanceCents {
+  const result = emptyBalance();
+  for (const row of rows) {
+    if (row.kind === 'share') {
+      result.openShares += 1;
+      if (row.direction === 'THEY_OWE_ME') result.owedToMe += row.signedCents;
+      else result.iOwe -= row.signedCents;
+    } else if (row.direction === 'RECEIVED') result.received += row.amountCents;
+    else result.paid += row.amountCents;
+    result.balance += row.signedCents;
+  }
+  return result;
 }

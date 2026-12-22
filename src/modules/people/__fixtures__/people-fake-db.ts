@@ -20,7 +20,7 @@ interface TableSpec {
 }
 
 const SPECS: Record<string, TableSpec> = {
-  transaction: { unique: [['householdId', 'sourceRef']], parents: {}, defaults: () => ({ description: null, notes: null, sourceRef: null, paid: true, accountId: null, competenceMonth: null }) },
+  transaction: { unique: [['householdId', 'sourceRef']], parents: {}, defaults: () => ({ description: null, notes: null, sourceRef: null, paid: true, accountId: null, competenceMonth: null, isRefund: false }) },
   person: { unique: [], parents: {}, defaults: () => ({ userId: null, isActive: true }) },
   personAlias: { unique: [['householdId', 'key']], parents: { personId: 'person' }, defaults: () => ({ isName: false }) },
   transactionShare: {
@@ -28,7 +28,7 @@ const SPECS: Record<string, TableSpec> = {
     parents: { transactionId: 'transaction', personId: 'person' },
     defaults: () => ({ source: 'manual', note: null }),
   },
-  settlement: { unique: [['transactionId']], parents: { personId: 'person' }, defaults: () => ({ transactionId: null, note: null }) },
+  settlement: { unique: [['transactionId']], parents: { personId: 'person' }, defaults: () => ({ transactionId: null, note: null, competenceMonth: null }) },
   employment: { unique: [], parents: {}, defaults: () => ({ personId: null }) },
   // P19: the default split of a recurrence (cascades with the person, like the real foreign key)
   recurringTransactionShare: { unique: [['recurringTransactionId', 'personId']], parents: {}, defaults: () => ({ percent: null, amount: null }) },
@@ -344,6 +344,7 @@ export interface SeedTransaction {
   installmentNumber?: number | null;
   totalInstallments?: number | null;
   competenceMonth?: string | null;
+  isRefund?: boolean;
 }
 
 export function seedTransaction(data: SeedTransaction): Row {
@@ -395,6 +396,8 @@ export function seedSettlement(data: {
   amount: number;
   date?: string;
   direction?: 'RECEIVED' | 'PAID';
+  /** The month the settlement is about; without it, the month of the date */
+  competenceMonth?: string | null;
   transactionId?: string | null;
   note?: string | null;
 }): Row {

@@ -14,9 +14,9 @@ import {
   seedShare,
   seedTransaction,
 } from './__fixtures__/people-fake-db.js';
-import { createPerson, deletePerson, getLedger, listBalances, listPeople, updatePerson } from './people.service.js';
+import { createPerson, deletePerson, getLedger, listBalances, listMonths, listPeople, updatePerson } from './people.service.js';
 import { aliasList, createSettlementSchema, type PutSharesInput } from './people.schema.js';
-import { createSettlement, deleteSettlement, listSettlements } from './settlements.service.js';
+import { createSettlement, deleteSettlement, listSettlements, updateSettlement } from './settlements.service.js';
 import { getTransactionShares, previewTransactionShares, putTransactionShares } from './shares.service.js';
 
 vi.mock('../../shared/db/prisma.js', async () => ({
@@ -411,7 +411,7 @@ describe('settlements', () => {
     const { bia } = await setup();
     const settlement = await createSettlement(HH, bia.id, { ...base, direction: 'RECEIVED', note: 'pix' });
 
-    expect(settlement).toEqual({ id: expect.any(String), personId: bia.id, direction: 'RECEIVED', amount: 80, date: '2026-10-05', transactionId: null, transactionOrigin: null, note: 'pix' });
+    expect(settlement).toEqual({ id: expect.any(String), personId: bia.id, direction: 'RECEIVED', amount: 80, date: '2026-10-05', competenceMonth: null, transactionId: null, transactionOrigin: null, note: 'pix' });
     expect(fakeServices.createTransaction).not.toHaveBeenCalled();
     expect(rowsOf('transaction')).toHaveLength(0);
   });
@@ -701,6 +701,107 @@ describe('balances', () => {
       await updatePerson(HH, bia.id, { isActive: false });
       expect(await listBalances(HH, undefined, '2026-10')).toMatchObject([{ balance: 0, upToMonth: { balance: 40 }, futureBalance: -40 }]);
       expect(await listBalances(HH, undefined, '2026-11')).toEqual([]);
+    });
+  });
+
+  // Ticket 18: what is owed of the month alone, with the settlement in the month it is about
+  describe('of one month', () => {
+    /** 60 of December and 25 of January, and 60 paid on January 5th. */
+    async function twoMonths(competenceMonth: string | null) {
+      const bia = await createPerson({ householdId: HH, name: 'Bia' });
+      for (const [date, amount] of [['2026-12-10', 60], ['2027-01-12', 25]] as const) {
+        const tx = seedTransaction({ householdId: HH, amount: amount * 2, date });
+        seedShare({ householdId: HH, transactionId: tx.id, personId: bia.id, amount });
+      }
+      const paid = seedSettlement({ householdId: HH, personId: bia.id, amount: 60, date: '2027-01-05', competenceMonth });
+      return { bia, paid };
+    }
+    const at = async (month: string) => (await listBalances(HH, undefined, month))[0]!;
+
+    it('a settlement paid in January about December clears December and leaves January alone', async () => {
+      await twoMonths('2026-12');
+      expect(await at('2026-12')).toMatchObject({
+        inMonth: { month: '2026-12', owedToMe: 60, iOwe: 0, received: 60, paid: 0, balance: 0 },
+        previousBalance: 0,
+        futureBalance: 25,
+        balance: 25,
+      });
+      expect(await at('2027-01')).toMatchObject({ inMonth: { month: '2027-01', received: 0, balance: 25 }, previousBalance: 0, futureBalance: 0 });
+    });
+
+    it('a settlement without a month counts in the month of its date', async () => {
+      await twoMonths(null);
+      expect(await at('2026-12')).toMatchObject({ inMonth: { balance: 60 }, previousBalance: 0, futureBalance: -35 });
+      expect(await at('2027-01')).toMatchObject({ inMonth: { balance: -35 }, previousBalance: 60, futureBalance: 0 });
+    });
+
+    it('previous + month + future = balance, in every month, and up to the month is the first two', async () => {
+      await twoMonths('2026-12');
+      const bia = (await listPeople(HH))[0]!;
+      const card = seedAccount({ householdId: HH, type: 'CREDIT', closingDay: 20, dueDay: 27 });
+      for (const [i, date] of ['2026-11-21', '2026-12-21', '2027-01-21'].entries()) {
+        const part = seedTransaction({ householdId: HH, accountId: card.id, amount: 20.02, date, installmentNumber: i + 1, totalInstallments: 3 });
+        seedShare({ householdId: HH, transactionId: part.id, personId: bia.id, amount: 10.01 });
+      }
+      for (const month of ['2026-10', '2026-12', '2027-01', '2027-02', '2027-05']) {
+        const b = await at(month);
+        const cents = (n: number) => Math.round(n * 100);
+        expect(cents(b.previousBalance!) + cents(b.inMonth!.balance) + cents(b.futureBalance!)).toBe(cents(b.balance));
+        expect(cents(b.previousBalance!) + cents(b.inMonth!.balance)).toBe(cents(b.upToMonth!.balance));
+      }
+    });
+
+    it('a refund split like the purchase lowers the debt, in the month its invoice is due', async () => {
+      const bia = await createPerson({ householdId: HH, name: 'Bia' });
+      const card = seedAccount({ householdId: HH, type: 'CREDIT', closingDay: 20, dueDay: 27 });
+      const bought = seedTransaction({ householdId: HH, accountId: card.id, amount: 90, date: '2026-12-10' });
+      // Given back after the closing: on the invoice due in January
+      const refund = seedTransaction({ householdId: HH, accountId: card.id, type: 'INCOME', isRefund: true, amount: 30, date: '2026-12-22' });
+      seedShare({ householdId: HH, transactionId: bought.id, personId: bia.id, amount: 45 });
+      seedShare({ householdId: HH, transactionId: refund.id, personId: bia.id, amount: 15 });
+
+      expect((await listBalances(HH))[0]).toMatchObject({ owedToMe: 30, balance: 30 });
+      expect(await at('2026-12')).toMatchObject({ inMonth: { balance: 45 }, futureBalance: -15 });
+      expect(await at('2027-01')).toMatchObject({ inMonth: { owedToMe: -15, balance: -15 }, previousBalance: 45 });
+      const page = await getLedger(HH, bia.id, { limit: 50, order: 'asc' });
+      expect(page.data.map((e) => [e.signed, e.balanceAfter])).toEqual([[45, 45], [-15, 30]]);
+    });
+
+    it('a refund kept as "I owe them" lowers the debt too, once', async () => {
+      const bia = await createPerson({ householdId: HH, name: 'Bia' });
+      const refund = seedTransaction({ householdId: HH, type: 'INCOME', isRefund: true, amount: 30, date: '2026-12-22' });
+      seedShare({ householdId: HH, transactionId: refund.id, personId: bia.id, amount: 15, direction: 'I_OWE_THEM' });
+      expect((await listBalances(HH))[0]).toMatchObject({ iOwe: 15, balance: -15 });
+    });
+
+    it('lists the months with something in them, newest first, each with the rows that add up to it', async () => {
+      const { bia, paid } = await twoMonths('2026-12');
+      const months = await listMonths(HH, bia.id);
+      expect(months.map((m) => [m.month, m.balance, m.received])).toEqual([['2027-01', 25, 0], ['2026-12', 0, 60]]);
+      expect(months[1]!.entries.map((e) => [e.kind, e.date, e.signed])).toEqual([['settlement', '2027-01-05', -60], ['share', '2026-12-10', 60]]);
+      expect(months[1]!.entries[0]).toMatchObject({ id: paid.id, competenceMonth: '2026-12' });
+      expect(months[0]!.entries[0]).toMatchObject({ competenceMonth: null });
+      for (const m of months) expect(m.entries.reduce((sum, e) => sum + e.signed, 0)).toBe(m.balance);
+      await expect(listMonths(OTHER, bia.id)).rejects.toMatchObject({ statusCode: 404 });
+    });
+
+    it('records the month of a settlement, corrects it later and clears it', async () => {
+      const bia = await createPerson({ householdId: HH, name: 'Bia' });
+      const made = await createSettlement(HH, bia.id, { householdId: HH, direction: 'RECEIVED', amount: 60, date: '2027-01-05', competenceMonth: '2026-12' });
+      expect(made).toMatchObject({ date: '2027-01-05', competenceMonth: '2026-12' });
+      expect(await updateSettlement(HH, made.id, { competenceMonth: '2026-11' })).toMatchObject({ id: made.id, amount: 60, date: '2027-01-05', competenceMonth: '2026-11' });
+      expect(await updateSettlement(HH, made.id, { competenceMonth: null })).toMatchObject({ competenceMonth: null });
+      expect((await listSettlements(HH, bia.id))[0]).toMatchObject({ competenceMonth: null });
+      await expect(updateSettlement(OTHER, made.id, { competenceMonth: '2026-11' })).rejects.toMatchObject({ statusCode: 404 });
+    });
+
+    it('refuses a month more than 24 months away from the date, and records nothing', async () => {
+      const bia = await createPerson({ householdId: HH, name: 'Bia' });
+      const input = { householdId: HH, direction: 'RECEIVED', amount: 60, date: '2027-01-05' } as const;
+      await expect(createSettlement(HH, bia.id, { ...input, competenceMonth: '2024-12' })).rejects.toMatchObject({ code: 'TRANSACTION_COMPETENCE_OUT_OF_RANGE' });
+      expect(rowsOf('settlement')).toEqual([]);
+      const made = await createSettlement(HH, bia.id, input);
+      await expect(updateSettlement(HH, made.id, { competenceMonth: '2029-02' })).rejects.toMatchObject({ code: 'TRANSACTION_COMPETENCE_OUT_OF_RANGE' });
     });
   });
 });
