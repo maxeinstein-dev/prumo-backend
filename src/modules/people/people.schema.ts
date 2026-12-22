@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { COMPETENCE_MONTH_RE } from '../../shared/utils/competence.js';
 import { categoryNameSchema } from '../categories/categories.schema.js';
 import { parseLocalDateString } from '../transactions/maxfin-import.helpers.js';
 import { MAX_AMOUNT } from './money.js';
@@ -41,6 +42,11 @@ export const idParamSchema = z.object({ id: uuid });
 /** Routes keyed by an id alone accept the household as a hint: it is authorized first and scopes the lookup. */
 export const householdHintQuerySchema = z.object({ householdId: uuid.optional() });
 export const householdQuerySchema = z.object({ householdId: uuid });
+
+/** `month` (YYYY-MM) splits each balance into what is owed up to that month and what comes after. */
+export const balancesQuerySchema = householdQuerySchema.extend({
+  month: z.string().regex(COMPETENCE_MONTH_RE, 'Expected YYYY-MM').optional(),
+});
 
 export const listPeopleQuerySchema = z.object({ householdId: uuid, includeInactive: queryBoolean });
 

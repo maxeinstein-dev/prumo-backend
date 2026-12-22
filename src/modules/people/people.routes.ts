@@ -5,6 +5,7 @@ import { authMiddleware } from '../../shared/middleware/auth.middleware.js';
 import { requireEditor, requireHouseholdMember } from '../../shared/middleware/authorization.middleware.js';
 import { NotFoundError } from '../../shared/errors/app-error.js';
 import {
+  balancesQuerySchema,
   createPersonSchema,
   createSettlementSchema,
   deleteSettlementQuerySchema,
@@ -109,10 +110,10 @@ export async function peopleRoutes(app: FastifyInstance) {
     return reply.status(201).send({ success: true, data });
   });
 
-  app.get('/balances', { schema: docs('Balance of each person ("you" is left out): positive means the person owes me (read: member)') }, async (request, reply) => {
-    const query = householdQuerySchema.parse(request.query);
+  app.get('/balances', { schema: docs('Balance of each person ("you" is left out): positive means the person owes me; with month (YYYY-MM), also split into up to that month and after it (read: member)') }, async (request, reply) => {
+    const query = balancesQuerySchema.parse(request.query);
     const { userId } = await authorize(request, query.householdId, 'member');
-    const data = await listBalances(query.householdId, userId);
+    const data = await listBalances(query.householdId, userId, query.month);
     return reply.send({ success: true, data });
   });
 

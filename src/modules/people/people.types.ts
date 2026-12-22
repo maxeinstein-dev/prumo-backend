@@ -23,6 +23,13 @@ export interface PersonBalanceDto {
   /** owedToMe - iOwe - received + paid ; > 0 = the person owes me */
   balance: number;
   openShares: number;
+  /**
+   * With `month`: the same figures counting only what falls up to that month (a card purchase in the month its invoice
+   * is due). `upToMonth.balance + futureBalance = balance`.
+   */
+  upToMonth?: { month: string; owedToMe: number; iOwe: number; received: number; paid: number; balance: number };
+  /** With `month`: what falls after that month (installments of the next invoices, minus later settlements). */
+  futureBalance?: number;
 }
 
 export interface LedgerEntryDto {

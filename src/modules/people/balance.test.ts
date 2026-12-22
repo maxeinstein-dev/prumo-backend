@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  balanceByMonth,
   buildLedger,
   computeBalance,
+  countingMonth,
   type LedgerSettlementSource,
   type LedgerShareSource,
 } from './balance.js';
@@ -39,6 +41,54 @@ function settlement(id: string, over: Partial<LedgerSettlementSource> = {}): Led
     ...over,
   };
 }
+
+describe('countingMonth', () => {
+  const card = { type: 'CREDIT', closingDay: 20, dueDay: 27 };
+
+  it('a card purchase counts in the month its invoice is due, whatever its reference month', () => {
+    expect(countingMonth({ date: '2026-10-19', competenceMonth: '2026-01' }, card)).toBe('2026-10');
+    expect(countingMonth({ date: '2026-10-20', competenceMonth: null }, card)).toBe('2026-11');
+  });
+
+  it('an invoice that closes at the end of a month is due in the next one', () => {
+    const wrap = { type: 'CREDIT', closingDay: 25, dueDay: 5 };
+    expect(countingMonth({ date: '2026-11-24', competenceMonth: null }, wrap)).toBe('2026-12');
+    expect(countingMonth({ date: '2026-11-25', competenceMonth: null }, wrap)).toBe('2027-01');
+  });
+
+  it('derives the closing day from the due day when the card has only the due day', () => {
+    // Due on the 3rd closes on the 26th of the month before
+    const dueOnly = { type: 'CREDIT', closingDay: null, dueDay: 3 };
+    expect(countingMonth({ date: '2026-10-25', competenceMonth: null }, dueOnly)).toBe('2026-11');
+    expect(countingMonth({ date: '2026-10-26', competenceMonth: null }, dueOnly)).toBe('2026-12');
+  });
+
+  it('a card with no days follows the calendar month', () => {
+    expect(countingMonth({ date: '2026-10-31', competenceMonth: null }, { type: 'CREDIT', closingDay: null, dueDay: null })).toBe('2026-10');
+  });
+
+  it('anything else counts in the reference month, or in the month of the date without one', () => {
+    const checking = { type: 'CHECKING', closingDay: null, dueDay: null };
+    expect(countingMonth({ date: '2026-10-31', competenceMonth: '2026-11' }, checking)).toBe('2026-11');
+    expect(countingMonth({ date: '2026-10-31', competenceMonth: null }, checking)).toBe('2026-10');
+    expect(countingMonth({ date: '2026-10-31', competenceMonth: '2026-12' }, null)).toBe('2026-12');
+  });
+});
+
+describe('balanceByMonth', () => {
+  it('splits at the end of the month, and the two parts add up to the whole balance', () => {
+    const shares = [
+      { direction: 'THEY_OWE_ME' as const, amountCents: 1001, month: '2026-10' },
+      { direction: 'THEY_OWE_ME' as const, amountCents: 1000, month: '2026-11' },
+      { direction: 'I_OWE_THEM' as const, amountCents: 300, month: '2026-12' },
+    ];
+    const settlements = [{ direction: 'RECEIVED' as const, amountCents: 200, month: '2026-10' }];
+    const split = balanceByMonth(shares, settlements, '2026-10');
+    expect(split.upToMonth).toEqual({ owedToMe: 1001, iOwe: 0, received: 200, paid: 0, balance: 801, openShares: 1 });
+    expect(split.future).toBe(700);
+    expect(split.upToMonth.balance + split.future).toBe(computeBalance(shares, settlements).balance);
+  });
+});
 
 describe('computeBalance', () => {
   it('is zero without history', () => {

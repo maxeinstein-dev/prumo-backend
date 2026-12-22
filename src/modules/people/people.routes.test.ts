@@ -319,7 +319,9 @@ describe('responses', () => {
     m.createSettlement.mockResolvedValue({ id: SETTLEMENT } as never);
 
     expect((await call('GET', `/people/balances?householdId=${HH}`)).json()).toEqual({ success: true, data: [] });
-    expect(m.listBalances).toHaveBeenCalledWith(HH, ME);
+    expect(m.listBalances).toHaveBeenCalledWith(HH, ME, undefined);
+    expect((await call('GET', `/people/balances?householdId=${HH}&month=2026-11`)).statusCode).toBe(200);
+    expect(m.listBalances).toHaveBeenLastCalledWith(HH, ME, '2026-11');
     expect((await call('GET', `/people/${PERSON}/settlements?householdId=${HH}`)).json()).toEqual({ success: true, data: [] });
     const created = await call('POST', `/people/${PERSON}/settlements`, settlementBody);
     expect(created.statusCode).toBe(201);
@@ -333,6 +335,7 @@ describe('validation: every string and list is capped', () => {
   const CASES = [
     bad('not a uuid household', 'GET', '/people?householdId=nope'),
     bad('missing household', 'GET', '/people'),
+    bad('not a month', 'GET', `/people/balances?householdId=${HH}&month=2026-13`),
     bad('name too long', 'POST', '/people', { householdId: HH, name: 'x'.repeat(101) }),
     bad('empty name', 'POST', '/people', { householdId: HH, name: '   ' }),
     bad('too many aliases', 'POST', '/people', { householdId: HH, name: 'Bia', aliases: Array.from({ length: 21 }, (_, i) => `a${i}`) }),

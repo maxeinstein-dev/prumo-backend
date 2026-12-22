@@ -1,7 +1,7 @@
 import { prisma } from '../../shared/db/prisma.js';
 import { CodedError, NotFoundError } from '../../shared/errors/app-error.js';
 import { storedDateString } from '../transactions/maxfin-import.helpers.js';
-import { buildLedger, compareLedgerRows, computeBalance, type BalanceCents } from './balance.js';
+import { balanceByMonth, buildLedger, compareLedgerRows, computeBalance, countingMonth, type BalanceCents, type SettlementFact, type ShareFact } from './balance.js';
 import { MAX_ALIASES, MAX_PEOPLE_PER_HOUSEHOLD, buildKeyRows, conflictOnUnique, isLinkedTo, labelKey, peopleLimitReached, type Db } from './people.common.js';
 import type { LedgerEntryDto, LedgerPage, PersonBalanceDto, PersonDto } from './people.types.js';
 import { fromCents, storedToCents } from './money.js';
@@ -264,7 +264,7 @@ async function deletePersonLocked(householdId: string, personId: string, viewerU
 // Balances and ledger
 // ---------------------------------------------------------------------------
 
-function balanceDto(person: PersonDto, balance: BalanceCents): PersonBalanceDto {
+function balanceDto(person: PersonDto, balance: BalanceCents, split?: { month: string; upToMonth: BalanceCents; future: number }): PersonBalanceDto {
   return {
     person,
     owedToMe: fromCents(balance.owedToMe),
@@ -273,43 +273,96 @@ function balanceDto(person: PersonDto, balance: BalanceCents): PersonBalanceDto 
     paid: fromCents(balance.paid),
     balance: fromCents(balance.balance),
     openShares: balance.openShares,
+    ...(split && {
+      upToMonth: {
+        month: split.month,
+        owedToMe: fromCents(split.upToMonth.owedToMe),
+        iOwe: fromCents(split.upToMonth.iOwe),
+        received: fromCents(split.upToMonth.received),
+        paid: fromCents(split.upToMonth.paid),
+        balance: fromCents(split.upToMonth.balance),
+      },
+      futureBalance: fromCents(split.future),
+    }),
   };
+}
+
+type Dated<T> = T & { month: string };
+
+/** The month each transaction with a share counts in, by id. */
+async function loadCountingMonths(householdId: string): Promise<Map<string, string>> {
+  const [transactions, cards] = await Promise.all([
+    prisma.transaction.findMany({
+      where: { householdId, shares: { some: { householdId } } },
+      select: { id: true, date: true, competenceMonth: true, accountId: true },
+    }),
+    prisma.account.findMany({ where: { householdId, type: 'CREDIT' }, select: { id: true, type: true, closingDay: true, dueDay: true } }),
+  ]);
+  const cardById = new Map(cards.map((c) => [c.id, c]));
+  return new Map(
+    transactions.map((t) => [
+      t.id,
+      countingMonth({ date: storedDateString(t.date), competenceMonth: t.competenceMonth }, (t.accountId && cardById.get(t.accountId)) || null),
+    ]),
+  );
+}
+
+function groupByPerson<T extends { personId: string }>(rows: readonly T[]): Map<string, T[]> {
+  const byPerson = new Map<string, T[]>();
+  for (const row of rows) {
+    const list = byPerson.get(row.personId);
+    if (list) list.push(row);
+    else byPerson.set(row.personId, [row]);
+  }
+  return byPerson;
 }
 
 /**
  * Balance of every active person (zero included) and of the inactive ones that still have a balance. The person linked
- * to `viewerUserId` ("you") is not a counterparty and is left out.
+ * to `viewerUserId` ("you") is not a counterparty and is left out. With `month`, each balance also comes split into
+ * what is owed up to that month and what comes after it.
  */
-export async function listBalances(householdId: string, viewerUserId?: string): Promise<PersonBalanceDto[]> {
-  const [people, aliases, shares, settlements] = await Promise.all([
+export async function listBalances(householdId: string, viewerUserId?: string, month?: string): Promise<PersonBalanceDto[]> {
+  const [people, aliases, shares, settlements, countingMonths] = await Promise.all([
     prisma.person.findMany({ where: { householdId } }),
     loadAliasRows(prisma, householdId),
-    prisma.transactionShare.findMany({ where: { householdId }, select: { personId: true, direction: true, amount: true } }),
-    prisma.settlement.findMany({ where: { householdId }, select: { personId: true, direction: true, amount: true } }),
+    prisma.transactionShare.findMany({ where: { householdId }, select: { personId: true, direction: true, amount: true, transactionId: true } }),
+    prisma.settlement.findMany({ where: { householdId }, select: { personId: true, direction: true, amount: true, date: true } }),
+    month === undefined ? new Map<string, string>() : loadCountingMonths(householdId),
   ]);
 
-  const sharesBy = new Map<string, Array<{ direction: 'THEY_OWE_ME' | 'I_OWE_THEM'; amountCents: number }>>();
-  for (const s of shares) {
-    const list = sharesBy.get(s.personId) ?? [];
-    list.push({ direction: s.direction, amountCents: storedToCents(s.amount) });
-    sharesBy.set(s.personId, list);
-  }
-  const settlementsBy = new Map<string, Array<{ direction: 'RECEIVED' | 'PAID'; amountCents: number }>>();
-  for (const s of settlements) {
-    const list = settlementsBy.get(s.personId) ?? [];
-    list.push({ direction: s.direction, amountCents: storedToCents(s.amount) });
-    settlementsBy.set(s.personId, list);
-  }
+  // '' (no month) only when no month was asked, or for a share made between the reads: then it counts as already owed
+  const sharesBy = groupByPerson(
+    shares.map((s): Dated<ShareFact & { personId: string }> => ({
+      personId: s.personId,
+      direction: s.direction,
+      amountCents: storedToCents(s.amount),
+      month: countingMonths.get(s.transactionId) ?? '',
+    })),
+  );
+  const settlementsBy = groupByPerson(
+    settlements.map((s): Dated<SettlementFact & { personId: string }> => ({
+      personId: s.personId,
+      direction: s.direction,
+      amountCents: storedToCents(s.amount),
+      month: storedDateString(s.date).slice(0, 7),
+    })),
+  );
 
   return [...people]
     .filter((person) => !isLinkedTo(person, viewerUserId))
     .sort(byNameThenId)
-    .map((person) => ({
-      person,
-      balance: computeBalance(sharesBy.get(person.id) ?? [], settlementsBy.get(person.id) ?? []),
-    }))
-    .filter(({ person, balance }) => person.isActive || balance.balance !== 0)
-    .map(({ person, balance }) => balanceDto(toPersonDto(person, aliases, viewerUserId), balance));
+    .map((person) => {
+      const mine = sharesBy.get(person.id) ?? [];
+      const settled = settlementsBy.get(person.id) ?? [];
+      return {
+        person,
+        balance: computeBalance(mine, settled),
+        split: month === undefined ? undefined : { month, ...balanceByMonth(mine, settled, month) },
+      };
+    })
+    .filter(({ person, balance, split }) => person.isActive || balance.balance !== 0 || (split?.upToMonth.balance ?? 0) !== 0)
+    .map(({ person, balance, split }) => balanceDto(toPersonDto(person, aliases, viewerUserId), balance, split));
 }
 
 const SETTLEMENT_LABEL = { RECEIVED: 'Acerto recebido', PAID: 'Acerto pago' } as const;
