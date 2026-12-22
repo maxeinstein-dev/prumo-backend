@@ -12,14 +12,12 @@
  *
  * Pure: the card import (open-finance.card-import.ts) reads the purchases and writes the reading.
  */
-import { REFUND_LOOKBACK_DAYS, wordsOf } from '../transactions/ofx-reconcile.js';
+import { REFUND_LOOKBACK_DAYS, wordsNameTheSameStore, wordsOf } from '../transactions/ofx-reconcile.js';
 import { merchantFromMemo } from '../transactions/parsers/ofx-card.parser.js';
 
 export { REFUND_LOOKBACK_DAYS };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** Words of a refund's text that say "this is a refund", never a store. */
-const REFUND_NOISE = new Set(['estorno', 'credito', 'devolucao', 'reembolso', 'compra']);
 /** How many candidates the capture keeps for the user to pick another one. */
 export const MAX_REFUND_CANDIDATES = 5;
 
@@ -61,12 +59,7 @@ const dayNumber = (day: string) => Date.parse(`${day}T00:00:00Z`) / DAY_MS;
 
 /** The refund's text and the purchase's name are the same store: all of the purchase's words are in the refund's text, or the other way round. */
 export function namesTheSameStore(refundText: string, purchaseText: string): boolean {
-  const purchase = wordsOf(merchantFromMemo(purchaseText));
-  if (purchase.size === 0) return false;
-  const refund = wordsOf(refundText);
-  if ([...purchase].every((w) => refund.has(w))) return true;
-  const rest = [...refund].filter((w) => !REFUND_NOISE.has(w));
-  return rest.length > 0 && rest.every((w) => purchase.has(w));
+  return wordsNameTheSameStore(wordsOf(refundText), wordsOf(merchantFromMemo(purchaseText)));
 }
 
 /** The purchases the credit may give back, closest first. */

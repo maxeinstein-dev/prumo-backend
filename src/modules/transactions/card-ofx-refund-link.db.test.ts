@@ -243,6 +243,37 @@ describe.skipIf(!adminUrl)('card OFX check: the refund linked to its purchase (P
     expect((await ofxService.buildCardOfxPreview({ account: card, buffer })).check.matched).toMatchObject([{ transactionId: refund.id, pending: false }]);
   });
 
+  it('P50 19: two equal pairs of a ".com" store: each refund reads the purchase of its FITID, never the other one', async () => {
+    const card = await newCard();
+    const tag = card.id.slice(0, 8);
+    const a = await purchase(card.id, 39.9, '2026-09-04', 'Lojaficticia.Com');
+    const b = await purchase(card.id, 39.9, '2026-09-14', 'Lojaficticia.Com');
+    const lines: Trn[] = [
+      { fitid: `a${tag}`, date: '20260904', amount: '-39.90', memo: 'Lojaficticia.Com' },
+      { fitid: `b${tag}`, date: '20260914', amount: '-39.90', memo: 'Lojaficticia.Com' },
+      { fitid: `a${tag}`, date: '20260916', amount: '39.90', memo: 'Estorno de compra (Lojaficticia)' },
+      { fitid: `b${tag}`, date: '20260917', amount: '39.90', memo: 'Estorno de compra (Lojaficticia)' },
+    ];
+    const originsOf = (preview: Awaited<ReturnType<typeof ofxService.buildCardOfxPreview>>) =>
+      preview.lines
+        .filter((l) => l.kind === 'refund')
+        .map((l) => preview.check.missing.find((m) => m.refs.includes(l.ref)))
+        .map((m) => (m ? (m.refund?.origin?.transactionId ?? null) : 'matched'));
+
+    expect(originsOf(await ofxService.buildCardOfxPreview({ account: card, buffer: ofx(lines) }))).toEqual([a.id, b.id]);
+
+    // The refund of the first one typed by hand: its line matches it, the other still reads its own purchase.
+    const typed = await purchase(card.id, 39.9, '2026-09-27', 'Devolveram', { type: 'INCOME', isRefund: true, refundOfTransactionId: a.id });
+    const one = await ofxService.buildCardOfxPreview({ account: card, buffer: ofx(lines) });
+    expect(originsOf(one)).toEqual(['matched', b.id]);
+    expect(one.check.matched.some((m) => m.transactionId === typed.id)).toBe(true);
+    expect(one.check.extra).toEqual([]);
+
+    // Typed outside the invoice: the first purchase has nothing left to give back, and the second is not offered as its origin.
+    await prisma.transaction.update({ where: { id: typed.id }, data: { date: new Date('2026-10-05T00:00:00Z') } });
+    expect(originsOf(await ofxService.buildCardOfxPreview({ account: card, buffer: ofx(lines) }))).toEqual([null, b.id]);
+  });
+
   it('P50 16: a refund with no purchase, of another store or outside the invoice is not taken', async () => {
     const card = await newCard();
     const other = await purchase(card.id, 39.9, '2026-08-20', 'Farmacia Inventada');

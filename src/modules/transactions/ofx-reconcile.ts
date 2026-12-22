@@ -22,7 +22,8 @@
  *  5. stored future installment (sheet or earlier OFX), same N/M, amount within 1 cent: the real line consumes it;
  *     a prepayment's lines N+1..N+K consume the futures with those numbers (its discount is left to step 7);
  *  5b. refund typed by hand: a refund line takes the refund Prumo has in the invoice window, of the same amount, linked to a
- *     purchase whose name is in the line's text, whatever the day; only with one candidate on each side;
+ *     purchase whose name is in the line's text, whatever the day; only with one candidate on each side, or when the purchase
+ *     is the line with the refund's FITID;
  *  6. reversal: a purchase and a refund of the same amount and a similar merchant (unselected); when the bank gave the
  *     refund the purchase's FITID and the stored purchase came back under another ref (changed day), that stored row
  *     takes the purchase line (enrich-exact) and the refund is left to be recorded alone;
@@ -100,6 +101,9 @@ export interface StoredCardRow {
 export interface TypedRefund {
   row: StoredCardRow;
   purchase: string;
+  /** The purchase itself and its day ('YYYY-MM-DD'): tell equal refunds apart (P50 19). */
+  purchaseId?: string;
+  purchaseDate?: string;
 }
 
 export interface UpdateBlock {
@@ -1017,13 +1021,19 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
     const refunds = (input.typedRefunds ?? []).filter(
       ({ row }) => row.type === 'INCOME' && row.date >= refundWindow.start && row.date < refundWindow.end && !linked.has(row.id) && !taken.has(row.id) && !usedRows.has(row.id),
     );
+    const rowIdOfLine = new Map(lines.flatMap((s) => (s.transactionId ? [[s.line.ref, s.transactionId] as const] : [])));
+    for (const p of proposals) if (p.target) for (const ref of p.refs) rowIdOfLine.set(ref, p.target.id);
     const typedPairs = lines
       .filter((s) => s.status === 'free' && s.line.kind === 'refund')
       .flatMap((state) =>
-        refunds.filter((r) => toCents(r.row.amount) === state.cents && namesTheSameStore(state.words, wordsOf(r.purchase))).map((refund) => ({ state, refund })),
+        refunds.filter((r) => toCents(r.row.amount) === state.cents && wordsNameTheSameStore(state.words, wordsOf(r.purchase))).map((refund) => ({ state, refund, own: ownPurchaseDistance(state, refund, lines, rowIdOfLine) })),
       );
-    for (const { state, refund } of typedPairs) {
-      if (typedPairs.filter((p) => p.state === state).length !== 1 || typedPairs.filter((p) => p.refund === refund).length !== 1) continue;
+    // Equal refunds are told apart by the FITID, which the bank gives to the purchase and to its refund: those pairs go first
+    // (closer than any other pair of the same line or the same refund); what is left pairs only with one candidate on each side.
+    const rivals = (pair: (typeof typedPairs)[number], pairs: typeof typedPairs) => pairs.filter((p) => p !== pair && (p.state === pair.state || p.refund === pair.refund));
+    const ownPairs = typedPairs.filter((pair) => pair.own !== null && rivals(pair, typedPairs).every((p) => p.own === null || p.own > pair.own!));
+    const others = typedPairs.filter((pair) => !ownPairs.some((p) => p.state === pair.state || p.refund === pair.refund));
+    for (const { state, refund } of [...ownPairs, ...others.filter((pair) => rivals(pair, others).length === 0)]) {
       const { row } = refund;
       for (const [key, rows] of legacyByKey) legacyByKey.set(key, rows.filter((r) => r.id !== row.id));
       propose('enrich-exact', [state], sheet.find((r) => r.row.id === row.id) ?? rowStates([row])[0]!, {
@@ -1523,35 +1533,59 @@ interface Standing {
 /** How far back before the file's first line a card purchase can be the origin of a partial credit. */
 export const REFUND_LOOKBACK_DAYS = 120;
 
-const REFUND_NOISE = new Set(['estorno', 'credito', 'devolucao', 'reembolso']);
+/** Words that say "this is a refund", or the end of a site's name (P50 19): never the store. */
+const REFUND_NOISE = new Set(['estorno', 'credito', 'devolucao', 'reembolso', 'compra', 'com']);
 
-/** The refund's name and the purchase's name are the same store: all of the purchase's words are in the refund's memo, or the other way round. */
-function namesTheSameStore(refundWords: ReadonlySet<string>, originWords: ReadonlySet<string>): boolean {
-  if (originWords.size === 0) return false;
-  if ([...originWords].every((w) => refundWords.has(w))) return true;
-  const rest = [...refundWords].filter((w) => !REFUND_NOISE.has(w));
-  return rest.length > 0 && rest.every((w) => originWords.has(w));
+/**
+ * The refund's name and the purchase's name are the same store: all of the purchase's words are in the refund's memo, or the
+ * other way round, noise apart. A side with only noise names no store.
+ */
+export function wordsNameTheSameStore(refundWords: ReadonlySet<string>, originWords: ReadonlySet<string>): boolean {
+  const refund = [...refundWords].filter((w) => !REFUND_NOISE.has(w));
+  const origin = [...originWords].filter((w) => !REFUND_NOISE.has(w));
+  if (refund.length === 0 || origin.length === 0) return false;
+  return origin.every((w) => refundWords.has(w)) || refund.every((w) => originWords.has(w));
+}
+
+/** Days a purchase in Prumo and its bank line may be apart, when no ref ties them. */
+const PURCHASE_LINE_MAX_DAYS = 5;
+
+/**
+ * How far the purchase `refund` gives back is from the purchase line with the FITID of the credit (the bank gives both the same
+ * one): 0 when that line is tied to it, the days apart (plus one) when the line is not tied yet, null when it is another
+ * purchase or the file does not say (P50 19).
+ */
+function ownPurchaseDistance(credit: LineState, refund: TypedRefund, lines: LineState[], rowIdOfLine: ReadonlyMap<string, string>): number | null {
+  const own = lines.filter((s) => s.line.kind === 'purchase' && s.line.fitid === credit.line.fitid);
+  const ids = own.map((s) => rowIdOfLine.get(s.line.ref)).filter((id): id is string => !!id);
+  if (ids.length > 0) return refund.purchaseId && ids.includes(refund.purchaseId) ? 0 : null;
+  if (own.length === 0 || !refund.purchaseDate) return null;
+  const days = Math.min(...own.map((s) => dayDistance(s.line.date, refund.purchaseDate!)));
+  return days <= PURCHASE_LINE_MAX_DAYS ? days + 1 : null;
 }
 
 /**
  * The purchase a partial credit comes from: a larger purchase of the same store, in the same file (not after the credit) or
- * on the card (month sheet or typed by hand). Exactly one candidate, else null (the credit stays loose, as before).
+ * on the card (month sheet or typed by hand). Exactly one candidate, or the one with the credit's FITID (P50 19), else null
+ * (the credit stays loose, as before).
  */
 function findRefundOrigin(refund: LineState, lines: LineState[], rows: StoredCardRow[], standing: Standing): RefundOrigin | null {
   const refundWords = wordsOf(refund.line.memo);
   const candidates: RefundOrigin[] = [];
   for (const state of lines) {
     if (state === refund || state.line.kind !== 'purchase' || state.cents <= refund.cents || state.line.date > refund.line.date) continue;
-    if (!namesTheSameStore(refundWords, wordsOf(state.line.merchant))) continue;
+    if (!wordsNameTheSameStore(refundWords, wordsOf(state.line.merchant))) continue;
     candidates.push({ source: 'file', description: state.line.merchant, amount: state.line.amount, date: state.line.date, transactionId: null, ref: state.line.ref, categoryName: standing.rowOfLine.get(state.line.ref)?.categoryName ?? null });
   }
   for (const row of rows) {
     // A row that stands for a line of the file (tied by ref, legacy match or a proposal's target) is that line: counted once, as the
     // line. A row dated after the credit cannot be where it comes from.
     if (row.type !== 'EXPENSE' || toCents(row.amount) <= refund.cents || standing.ids.has(row.id) || row.date > refund.line.date) continue;
-    if (!namesTheSameStore(refundWords, wordsOf(row.description))) continue;
+    if (!wordsNameTheSameStore(refundWords, wordsOf(row.description))) continue;
     candidates.push({ source: 'card', description: row.description, amount: row.amount, date: row.date, transactionId: row.id, ref: null, categoryName: row.categoryName ?? null });
   }
+  const own = candidates.filter((c) => c.ref !== null && lines.some((s) => s.line.ref === c.ref && s.line.fitid === refund.line.fitid));
+  if (own.length === 1) return own[0]!;
   return candidates.length === 1 ? candidates[0]! : null;
 }
 

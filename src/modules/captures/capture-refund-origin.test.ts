@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { refundCandidates, refundOrigin, type RefundPurchase } from './capture-refund-origin.js';
+import { namesTheSameStore, refundCandidates, refundOrigin, type RefundPurchase } from './capture-refund-origin.js';
 
 /** P50 07: the purchase a refund the bank lists on the card gives back. Invented stores and values only. */
 const CARD = 'card-1';
@@ -67,6 +67,14 @@ describe('refundOrigin (P50 07)', () => {
   it('the store is read without the refund words, accents and case, and without " - Parcela N/M"', () => {
     expect(refundOrigin(refund(3990, 'ESTORNO DE STREAMING EXEMPLO'), [purchase('p-1', { description: 'Stréaming Exemplo - Parcela 1/3' })])?.transactionId).toBe('p-1');
     expect(refundOrigin(refund(3990, 'Estorno'), [purchase('p-1')])).toBeNull();
+  });
+
+  it('".com" is not a store (P50 19): neither two ".Com" stores nor a text with only refund words name the same one', () => {
+    expect(namesTheSameStore('Estorno de compra (Lojaficticia)', 'Lojaficticia.Com')).toBe(true);
+    expect(namesTheSameStore('Estorno Lojaficticia.Com', 'Lojaficticia')).toBe(true);
+    expect(namesTheSameStore('Estorno Outraloja.Com', 'Lojaficticia.Com')).toBe(false);
+    expect(namesTheSameStore('Estorno de compra .com', 'Lojaficticia.Com')).toBe(false);
+    expect(namesTheSameStore('Estorno Lojaficticia.Com', 'Compra .Com')).toBe(false);
   });
 
   it('the candidates come closest first, for the user to pick another one', () => {
