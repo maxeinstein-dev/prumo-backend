@@ -29,6 +29,8 @@ export const dayString = z
     }
   }, 'Not a real calendar day');
 
+const monthString = z.string().regex(COMPETENCE_MONTH_RE, 'Expected YYYY-MM');
+
 const queryBoolean = z.preprocess((value) => {
   if (value === 'true' || value === '1' || value === true) return true;
   if (value === 'false' || value === '0' || value === false) return false;
@@ -43,9 +45,9 @@ export const idParamSchema = z.object({ id: uuid });
 export const householdHintQuerySchema = z.object({ householdId: uuid.optional() });
 export const householdQuerySchema = z.object({ householdId: uuid });
 
-/** `month` (YYYY-MM) splits each balance into what is owed up to that month and what comes after. */
+/** `month` (YYYY-MM) splits each balance into the months before, that month and the ones after. */
 export const balancesQuerySchema = householdQuerySchema.extend({
-  month: z.string().regex(COMPETENCE_MONTH_RE, 'Expected YYYY-MM').optional(),
+  month: monthString.optional(),
 });
 
 export const listPeopleQuerySchema = z.object({ householdId: uuid, includeInactive: queryBoolean });
@@ -105,6 +107,8 @@ export const createSettlementSchema = z
     direction: settlementDirectionSchema,
     amount,
     date: dayString,
+    /** The month the settlement is about, when it is not the month of the date. */
+    competenceMonth: monthString.nullable().optional(),
     note: noteText.optional(),
     transactionId: uuid.optional(),
     createTransaction: z
@@ -120,3 +124,7 @@ export const createSettlementSchema = z
     path: ['createTransaction'],
   });
 export type CreateSettlementInput = z.infer<typeof createSettlementSchema>;
+
+/** PATCH /settlements/:id: only the month it is about; null goes back to the month of the date. */
+export const updateSettlementSchema = z.object({ competenceMonth: monthString.nullable() }).strict();
+export type UpdateSettlementInput = z.infer<typeof updateSettlementSchema>;

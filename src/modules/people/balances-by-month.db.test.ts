@@ -23,6 +23,7 @@ describe.skipIf(!adminUrl)('balance of a person up to a month', () => {
   let prisma: typeof import('../../shared/db/prisma.js').prisma;
   let pool: pg.Pool;
   let people: typeof import('./people.service.js');
+  let settlements: typeof import('./settlements.service.js');
   const day = (s: string) => new Date(`${s}T00:00:00.000Z`);
 
   beforeAll(async () => {
@@ -36,6 +37,7 @@ describe.skipIf(!adminUrl)('balance of a person up to a month', () => {
     prisma = db.prisma;
     pool = db.testPool;
     people = await import('./people.service.js');
+    settlements = await import('./settlements.service.js');
   }, 180_000);
 
   afterAll(async () => {
@@ -71,5 +73,24 @@ describe.skipIf(!adminUrl)('balance of a person up to a month', () => {
     });
     expect(await at('2026-12')).toMatchObject({ upToMonth: { balance: 78 }, futureBalance: 50 });
     expect(await at('2027-01')).toMatchObject({ upToMonth: { balance: 128 }, futureBalance: 0 });
+
+    // The settlement of November paid in December, a refund split like the purchase, and the rows of each month
+    const { id: late } = await prisma.settlement.create({
+      data: { householdId, personId: bia.id, direction: 'RECEIVED', amount: 28, date: day('2026-12-03'), competenceMonth: '2026-11' },
+    });
+    const refund = await prisma.transaction.create({
+      data: { householdId, type: 'INCOME', isRefund: true, categoryName: 'OTHER_INCOME', amount: 20, accountId: card.id, date: day('2026-11-26') },
+    });
+    await prisma.transactionShare.create({ data: { householdId, transactionId: refund.id, personId: bia.id, amount: 10, direction: 'THEY_OWE_ME' } });
+    expect(await at('2026-11')).toMatchObject({ balance: 90, inMonth: { balance: 0 }, previousBalance: 0, futureBalance: 90 });
+    const months = await people.listMonths(householdId, bia.id);
+    expect(months.map((m) => [m.month, m.balance])).toEqual([['2027-01', 40], ['2026-12', 50], ['2026-11', 0]]);
+    for (const m of months) expect(m.entries.reduce((sum, e) => sum + e.signed, 0)).toBe(m.balance);
+
+    await settlements.updateSettlement(householdId, late, { competenceMonth: null });
+    expect(await at('2026-11')).toMatchObject({ inMonth: { balance: 28 } });
+    expect(await at('2026-12')).toMatchObject({ inMonth: { balance: 22 }, previousBalance: 28 });
+    // The database refuses what is not a month
+    await expect(prisma.settlement.update({ where: { id: late }, data: { competenceMonth: '2026-99' } })).rejects.toThrow();
   });
 });

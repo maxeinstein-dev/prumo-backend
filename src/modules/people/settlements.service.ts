@@ -3,10 +3,11 @@ import { prisma } from '../../shared/db/prisma.js';
 import { CodedError, NotFoundError, PersonIsSelfError } from '../../shared/errors/app-error.js';
 import { CategoryName, CategoryType, TransactionType, getCategoriesByType } from '../../shared/enums/index.js';
 import { isCustomCategoryName, toCustomCategoryId } from '../../shared/utils/categoryHelpers.js';
+import { MAX_COMPETENCE_DISTANCE_MONTHS, monthDistance } from '../../shared/utils/competence.js';
 import { parseLocalDateString, storedDateString } from '../transactions/maxfin-import.helpers.js';
 import { createTransaction, deleteTransaction } from '../transactions/transactions.service.js';
 import { conflictOnUnique, decimalFromCents, isLinkedTo } from './people.common.js';
-import type { CreateSettlementInput } from './people.schema.js';
+import type { CreateSettlementInput, UpdateSettlementInput } from './people.schema.js';
 import type { SettlementDirection, SettlementDto } from './people.types.js';
 import { findPersonOrThrow } from './people.service.js';
 import { fromCents, storedToCents, toCents } from './money.js';
@@ -20,6 +21,7 @@ interface SettlementRow {
   transactionId: string | null;
   note: string | null;
   createdTransaction: boolean;
+  competenceMonth: string | null;
 }
 
 /** What the entry of a settlement is read with, for `originOf`. */
@@ -51,10 +53,18 @@ function toDto(row: SettlementRow, transactionOrigin: SettlementDto['transaction
     direction: row.direction,
     amount: fromCents(storedToCents(row.amount)),
     date: storedDateString(row.date),
+    competenceMonth: row.competenceMonth,
     transactionId: row.transactionId,
     transactionOrigin,
     note: row.note,
   };
+}
+
+/** The month a settlement is about stays within 24 months of its day, like the reference month of a transaction. */
+function assertMonthNearDay(month: string | null | undefined, day: string): void {
+  if (month && Math.abs(monthDistance(day.slice(0, 7), month)) > MAX_COMPETENCE_DISTANCE_MONTHS) {
+    throw new CodedError('TRANSACTION_COMPETENCE_OUT_OF_RANGE', 'competenceMonth must be within 24 months of the settlement date', { months: MAX_COMPETENCE_DISTANCE_MONTHS });
+  }
 }
 
 /** The transaction type a settlement of this direction is: what they paid me is an income, what I paid them an expense. */
@@ -158,6 +168,7 @@ export async function createSettlement(
   const amountCents = toCents(input.amount);
   if (amountCents < 1) throw new CodedError('SETTLEMENT_AMOUNT_INVALID', 'Amount must be at least 0.01');
   const date = parseLocalDateString(input.date);
+  assertMonthNearDay(input.competenceMonth, input.date);
   const type = settlementTransactionType(input.direction);
 
   const data = {
@@ -166,6 +177,7 @@ export async function createSettlement(
     direction: input.direction,
     amount: decimalFromCents(amountCents),
     date,
+    competenceMonth: input.competenceMonth ?? null,
     note: input.note ? input.note : null,
   };
 
@@ -214,6 +226,16 @@ export async function createSettlement(
     }
     throw error;
   }
+  const entry = row.transactionId ? await prisma.transaction.findFirst({ where: { id: row.transactionId, householdId }, select: ORIGIN_SELECT }) : null;
+  return toDto(row, originOf(row, entry));
+}
+
+/** Corrects the month a settlement is about (null = the month of its date). The amount, the day and the entry stay. */
+export async function updateSettlement(householdId: string, settlementId: string, input: UpdateSettlementInput): Promise<SettlementDto> {
+  const settlement = await prisma.settlement.findFirst({ where: { id: settlementId, householdId }, select: { date: true } });
+  if (!settlement) throw new NotFoundError('Settlement');
+  assertMonthNearDay(input.competenceMonth, storedDateString(settlement.date));
+  const row = await prisma.settlement.update({ where: { id: settlementId }, data: { competenceMonth: input.competenceMonth } });
   const entry = row.transactionId ? await prisma.transaction.findFirst({ where: { id: row.transactionId, householdId }, select: ORIGIN_SELECT }) : null;
   return toDto(row, originOf(row, entry));
 }

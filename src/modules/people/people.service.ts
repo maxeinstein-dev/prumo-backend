@@ -1,9 +1,9 @@
 import { prisma } from '../../shared/db/prisma.js';
 import { CodedError, NotFoundError } from '../../shared/errors/app-error.js';
 import { storedDateString } from '../transactions/maxfin-import.helpers.js';
-import { balanceByMonth, buildLedger, compareLedgerRows, computeBalance, countingMonth, type BalanceCents, type SettlementFact, type ShareFact } from './balance.js';
+import { balanceByMonth, balanceOfRows, buildLedger, compareLedgerRows, computeBalance, countingMonth, type BalanceCents, type LedgerRow, type SettlementFact, type ShareFact } from './balance.js';
 import { MAX_ALIASES, MAX_PEOPLE_PER_HOUSEHOLD, buildKeyRows, conflictOnUnique, isLinkedTo, labelKey, peopleLimitReached, type Db } from './people.common.js';
-import type { LedgerEntryDto, LedgerPage, PersonBalanceDto, PersonDto } from './people.types.js';
+import type { LedgerEntryDto, LedgerPage, MonthFigures, PersonBalanceDto, PersonDto, PersonMonthDto } from './people.types.js';
 import { fromCents, storedToCents } from './money.js';
 
 /** The persisted pieces of a person the service reads back. */
@@ -264,7 +264,18 @@ async function deletePersonLocked(householdId: string, personId: string, viewerU
 // Balances and ledger
 // ---------------------------------------------------------------------------
 
-function balanceDto(person: PersonDto, balance: BalanceCents, split?: { month: string; upToMonth: BalanceCents; future: number }): PersonBalanceDto {
+function monthFigures(month: string, balance: BalanceCents): MonthFigures {
+  return {
+    month,
+    owedToMe: fromCents(balance.owedToMe),
+    iOwe: fromCents(balance.iOwe),
+    received: fromCents(balance.received),
+    paid: fromCents(balance.paid),
+    balance: fromCents(balance.balance),
+  };
+}
+
+function balanceDto(person: PersonDto, balance: BalanceCents, split?: { month: string } & ReturnType<typeof balanceByMonth>): PersonBalanceDto {
   return {
     person,
     owedToMe: fromCents(balance.owedToMe),
@@ -274,14 +285,9 @@ function balanceDto(person: PersonDto, balance: BalanceCents, split?: { month: s
     balance: fromCents(balance.balance),
     openShares: balance.openShares,
     ...(split && {
-      upToMonth: {
-        month: split.month,
-        owedToMe: fromCents(split.upToMonth.owedToMe),
-        iOwe: fromCents(split.upToMonth.iOwe),
-        received: fromCents(split.upToMonth.received),
-        paid: fromCents(split.upToMonth.paid),
-        balance: fromCents(split.upToMonth.balance),
-      },
+      upToMonth: monthFigures(split.month, split.upToMonth),
+      inMonth: monthFigures(split.month, split.inMonth),
+      previousBalance: fromCents(split.previous),
       futureBalance: fromCents(split.future),
     }),
   };
@@ -289,12 +295,18 @@ function balanceDto(person: PersonDto, balance: BalanceCents, split?: { month: s
 
 type Dated<T> = T & { month: string };
 
-/** The month each transaction with a share counts in, by id. */
-async function loadCountingMonths(householdId: string): Promise<Map<string, string>> {
+interface ShareTransaction {
+  /** Month ('YYYY-MM') its shares count in */
+  month: string;
+  refund: boolean;
+}
+
+/** What the balance needs of each transaction with a share (of `personId`, when given), by id. */
+async function loadShareTransactions(householdId: string, personId?: string): Promise<Map<string, ShareTransaction>> {
   const [transactions, cards] = await Promise.all([
     prisma.transaction.findMany({
-      where: { householdId, shares: { some: { householdId } } },
-      select: { id: true, date: true, competenceMonth: true, accountId: true },
+      where: { householdId, shares: { some: { householdId, ...(personId && { personId }) } } },
+      select: { id: true, type: true, isRefund: true, date: true, competenceMonth: true, accountId: true },
     }),
     prisma.account.findMany({ where: { householdId, type: 'CREDIT' }, select: { id: true, type: true, closingDay: true, dueDay: true } }),
   ]);
@@ -302,9 +314,17 @@ async function loadCountingMonths(householdId: string): Promise<Map<string, stri
   return new Map(
     transactions.map((t) => [
       t.id,
-      countingMonth({ date: storedDateString(t.date), competenceMonth: t.competenceMonth }, (t.accountId && cardById.get(t.accountId)) || null),
+      {
+        month: countingMonth({ date: storedDateString(t.date), competenceMonth: t.competenceMonth }, (t.accountId && cardById.get(t.accountId)) || null),
+        refund: t.type === 'INCOME' && t.isRefund,
+      },
     ]),
   );
+}
+
+/** Month a settlement counts in: the one it is about, or the month of its date without one. */
+function settlementMonth(settlement: { date: Date; competenceMonth: string | null }): string {
+  return settlement.competenceMonth ?? storedDateString(settlement.date).slice(0, 7);
 }
 
 function groupByPerson<T extends { personId: string }>(rows: readonly T[]): Map<string, T[]> {
@@ -320,24 +340,25 @@ function groupByPerson<T extends { personId: string }>(rows: readonly T[]): Map<
 /**
  * Balance of every active person (zero included) and of the inactive ones that still have a balance. The person linked
  * to `viewerUserId` ("you") is not a counterparty and is left out. With `month`, each balance also comes split into
- * what is owed up to that month and what comes after it.
+ * what the months before left open, that month alone, and what comes after it.
  */
 export async function listBalances(householdId: string, viewerUserId?: string, month?: string): Promise<PersonBalanceDto[]> {
-  const [people, aliases, shares, settlements, countingMonths] = await Promise.all([
+  const [people, aliases, shares, settlements, shareTransactions] = await Promise.all([
     prisma.person.findMany({ where: { householdId } }),
     loadAliasRows(prisma, householdId),
     prisma.transactionShare.findMany({ where: { householdId }, select: { personId: true, direction: true, amount: true, transactionId: true } }),
-    prisma.settlement.findMany({ where: { householdId }, select: { personId: true, direction: true, amount: true, date: true } }),
-    month === undefined ? new Map<string, string>() : loadCountingMonths(householdId),
+    prisma.settlement.findMany({ where: { householdId }, select: { personId: true, direction: true, amount: true, date: true, competenceMonth: true } }),
+    loadShareTransactions(householdId),
   ]);
 
-  // '' (no month) only when no month was asked, or for a share made between the reads: then it counts as already owed
+  // '' (no month) only for a share made between the reads: it counts as already owed
   const sharesBy = groupByPerson(
     shares.map((s): Dated<ShareFact & { personId: string }> => ({
       personId: s.personId,
       direction: s.direction,
       amountCents: storedToCents(s.amount),
-      month: countingMonths.get(s.transactionId) ?? '',
+      refund: shareTransactions.get(s.transactionId)?.refund ?? false,
+      month: shareTransactions.get(s.transactionId)?.month ?? '',
     })),
   );
   const settlementsBy = groupByPerson(
@@ -345,7 +366,7 @@ export async function listBalances(householdId: string, viewerUserId?: string, m
       personId: s.personId,
       direction: s.direction,
       amountCents: storedToCents(s.amount),
-      month: storedDateString(s.date).slice(0, 7),
+      month: settlementMonth(s),
     })),
   );
 
@@ -378,16 +399,8 @@ function parseLedgerCursor(cursor: string): { date: string; createdAt: number; i
   return { date: match[1]!, createdAt: Number(match[2]), id: match[3]! };
 }
 
-/**
- * Timeline of a person: shares and settlements with the running balance, computed over the whole history in
- * chronological order (day, creation, id) and then paged. Newest first by default; `order: 'asc'` flips the list,
- * not the balances. The cursor is the sort key of the last row returned: the next page is what comes after that position.
- */
-export async function getLedger(
-  householdId: string,
-  personId: string,
-  query: { limit: number; cursor?: string; order: 'asc' | 'desc' },
-): Promise<LedgerPage> {
+/** The whole history of a person in chronological order, and how each row is answered. */
+async function loadHistory(householdId: string, personId: string) {
   await findPersonOrThrow(prisma, householdId, personId);
 
   const [shares, settlements] = await Promise.all([
@@ -400,12 +413,12 @@ export async function getLedger(
   const transactions = transactionIds.length
     ? await prisma.transaction.findMany({
         where: { householdId, id: { in: transactionIds } },
-        select: { id: true, description: true, amount: true, date: true, installmentNumber: true, totalInstallments: true },
+        select: { id: true, type: true, isRefund: true, description: true, amount: true, date: true, installmentNumber: true, totalInstallments: true },
       })
     : [];
   const txById = new Map(transactions.map((t) => [t.id, t]));
 
-  const chronological = buildLedger(
+  const rows = buildLedger(
     shares.flatMap((s) => {
       const tx = txById.get(s.transactionId);
       if (!tx) return []; // cannot happen (the foreign key cascades), but never invent a date
@@ -421,6 +434,7 @@ export async function getLedger(
           transactionAmountCents: storedToCents(tx.amount),
           note: s.note,
           source: s.source === 'import' ? ('import' as const) : s.source === 'payer' ? ('payer' as const) : ('manual' as const),
+          refund: tx.type === 'INCOME' && tx.isRefund,
         },
       ];
     }),
@@ -440,6 +454,62 @@ export async function getLedger(
     }),
   );
 
+  const competenceById = new Map(settlements.map((s) => [s.id, s.competenceMonth]));
+  const toEntry = (row: LedgerRow): Omit<LedgerEntryDto, 'balanceAfter'> => {
+    const tx = row.transactionId ? txById.get(row.transactionId) : undefined;
+    const installment = tx?.installmentNumber && tx.totalInstallments ? tx : null;
+    return {
+      kind: row.kind,
+      id: row.id,
+      date: row.date,
+      description: row.description,
+      direction: row.direction,
+      amount: fromCents(row.amountCents),
+      signed: fromCents(row.signedCents),
+      transactionId: row.transactionId,
+      transactionAmount: row.transactionAmountCents === null ? null : fromCents(row.transactionAmountCents),
+      note: row.note,
+      source: row.source,
+      installmentNumber: installment?.installmentNumber ?? null,
+      totalInstallments: installment?.totalInstallments ?? null,
+      competenceMonth: row.kind === 'settlement' ? competenceById.get(row.id) ?? null : null,
+    };
+  };
+  return { rows, toEntry };
+}
+
+/**
+ * The months of a person with something in them, newest first (the ones of the next invoices included), each with its
+ * figures and the entries that add up to its balance. Same months as the balances: a card purchase in the month its
+ * invoice is due, a settlement in the month it is about.
+ */
+export async function listMonths(householdId: string, personId: string): Promise<PersonMonthDto[]> {
+  const [{ rows, toEntry }, shareTransactions] = await Promise.all([loadHistory(householdId, personId), loadShareTransactions(householdId, personId)]);
+  const byMonth = new Map<string, LedgerRow[]>();
+  for (const row of rows) {
+    const month =
+      (row.kind === 'share' ? shareTransactions.get(row.transactionId!)?.month : toEntry(row).competenceMonth) ?? row.date.slice(0, 7);
+    const list = byMonth.get(month);
+    if (list) list.push(row);
+    else byMonth.set(month, [row]);
+  }
+  return [...byMonth.entries()]
+    .sort(([a], [b]) => (a < b ? 1 : -1))
+    .map(([month, own]) => ({ ...monthFigures(month, balanceOfRows(own)), entries: [...own].reverse().map(toEntry) }));
+}
+
+/**
+ * Timeline of a person: shares and settlements with the running balance, computed over the whole history in
+ * chronological order (day, creation, id) and then paged. Newest first by default; `order: 'asc'` flips the list,
+ * not the balances. The cursor is the sort key of the last row returned: the next page is what comes after that position.
+ */
+export async function getLedger(
+  householdId: string,
+  personId: string,
+  query: { limit: number; cursor?: string; order: 'asc' | 'desc' },
+): Promise<LedgerPage> {
+  const { rows: chronological, toEntry } = await loadHistory(householdId, personId);
+
   const ordered = query.order === 'asc' ? chronological : [...chronological].reverse();
   let start = 0;
   if (query.cursor !== undefined) {
@@ -451,26 +521,7 @@ export async function getLedger(
   const page = ordered.slice(start, start + query.limit);
   const hasMore = start + query.limit < ordered.length;
 
-  const installmentOf = (transactionId: string | null) => {
-    const t = transactionId ? txById.get(transactionId) : undefined;
-    return t?.installmentNumber && t.totalInstallments ? { number: t.installmentNumber, total: t.totalInstallments } : null;
-  };
-  const data: LedgerEntryDto[] = page.map((row) => ({
-    kind: row.kind,
-    id: row.id,
-    date: row.date,
-    description: row.description,
-    direction: row.direction,
-    amount: fromCents(row.amountCents),
-    signed: fromCents(row.signedCents),
-    balanceAfter: fromCents(row.balanceAfterCents),
-    transactionId: row.transactionId,
-    transactionAmount: row.transactionAmountCents === null ? null : fromCents(row.transactionAmountCents),
-    note: row.note,
-    source: row.source,
-    installmentNumber: installmentOf(row.transactionId)?.number ?? null,
-    totalInstallments: installmentOf(row.transactionId)?.total ?? null,
-  }));
+  const data: LedgerEntryDto[] = page.map((row) => ({ ...toEntry(row), balanceAfter: fromCents(row.balanceAfterCents) }));
   return {
     data,
     pagination: { nextCursor: hasMore && page.length > 0 ? ledgerCursor(page[page.length - 1]!) : null, hasMore, total: ordered.length },
