@@ -152,10 +152,10 @@ describe('buildSuggestion of a notification that took the bank data', () => {
 });
 
 describe('bankLineToReference', () => {
-  it('the bank line a confirm references: of a bank draft, or of the bank data a notification took when posted', () => {
+  it('the bank line a confirm references: of a bank draft, or of the bank data a notification took, pending or posted (P50 15)', () => {
     expect(bankLineToReference({ package: 'open-finance', parsed: { pluggyTransactionId: 'l0' } })).toBe('l0');
     expect(bankLineToReference({ package: 'com.nu.production', parsed: { bank: { pluggyTransactionId: 'l1', amountCents: 5990, date: '2026-12-08' } } })).toBe('l1');
-    expect(bankLineToReference({ package: 'com.nu.production', parsed: { bank: { pluggyTransactionId: 'l1', amountCents: 5990, date: '2026-12-08', pending: true } } })).toBeNull();
+    expect(bankLineToReference({ package: 'com.nu.production', parsed: { bank: { pluggyTransactionId: 'l1', amountCents: 5990, date: '2026-12-08', pending: true } } })).toBe('l1');
     expect(bankLineToReference({ package: 'com.nu.production', parsed: { pluggyTransactionId: 'l2' } })).toBeNull();
   });
 });

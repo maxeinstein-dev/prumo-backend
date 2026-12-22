@@ -56,6 +56,9 @@ export interface JobSummary {
   cardMerged: number;
   /** P50 05: Pix of a bank account whose notification, waiting in the box, took the bank data. */
   accountMerged: number;
+  /** P50 15: card lines the bank listed, not posted yet (open bill) and posted. */
+  cardPending: number;
+  cardPosted: number;
   /** P50 08: connections not listed because their bank data did not change since the last clean import. */
   skipped: number;
   /** P50 08: the state of each connection read before importing (empty when the job does not read it). */
@@ -80,6 +83,7 @@ export function importLine(s: JobSummary): string {
     `[OpenFinanceJob] households: ${s.households}, references: ${s.refs}, drafts: ${s.drafts}, ` +
     `transfer drafts: ${s.transferDrafts}, yield drafts: ${s.yieldDrafts}, card drafts: ${s.cardDrafts}, card references: ${s.cardRefs}, ` +
     `card merged into notifications: ${s.cardMerged}, account merged into notifications: ${s.accountMerged}, ` +
+    `card lines pending: ${s.cardPending}, card lines posted: ${s.cardPosted}, ` +
     `skipped (bank data unchanged): ${s.skipped}, new lines: ${newLines}`
   );
 }
@@ -170,7 +174,7 @@ export async function runOpenFinanceJob(input: {
   const households = [...new Set(rows.map((row) => row.householdId))];
 
   const summary: JobSummary = {
-    households: households.length, refs: 0, drafts: 0, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 0, cardRefs: 0, cardMerged: 0, accountMerged: 0,
+    households: households.length, refs: 0, drafts: 0, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 0, cardRefs: 0, cardMerged: 0, accountMerged: 0, cardPending: 0, cardPosted: 0,
     skipped: 0, connections: [],
     fixedIncome: { accounts: 0, positions: 0, written: 0, unchanged: 0, warnings: {} },
   };
@@ -199,6 +203,8 @@ export async function runOpenFinanceJob(input: {
       summary.cardRefs += result.cardRefs ?? 0;
       summary.cardMerged += result.cardMerged ?? 0;
       summary.accountMerged += result.accountMerged ?? 0;
+      summary.cardPending += result.cardPending ?? 0;
+      summary.cardPosted += result.cardPosted ?? 0;
       for (const f of result.cardFailed ?? []) problems.push(`card of connection ${f.itemId.slice(0, 8)}: ${f.reason}`);
     } catch (error) {
       problems.push(`household ${householdId.slice(0, 8)}: ${error instanceof Error ? error.message : 'unknown error'}`);

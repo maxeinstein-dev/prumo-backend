@@ -50,9 +50,9 @@ export interface ImportDb extends AnalyzeDb {
     createMany(args: { data: Array<Record<string, unknown>>; skipDuplicates?: boolean }): Promise<unknown>;
   };
   capturedNotification: {
-    findMany(args: unknown): Promise<Array<{ id?: string; dedupKey: string; package?: string; status?: string; postedAt?: Date; parsed?: unknown }>>;
+    findMany(args: unknown): Promise<Array<{ id?: string; dedupKey: string; package?: string; status?: string; postedAt?: Date; transactionId?: string | null; parsed?: unknown }>>;
     createMany(args: { data: Array<Record<string, unknown>>; skipDuplicates?: boolean }): Promise<unknown>;
-    /** P50 04: the bank data written into a notification, only while it is still PENDING. */
+    /** P50 04: the bank data written into a notification (P50 15: a new line into its capture), only while still PENDING. */
     updateMany(args: unknown): Promise<{ count: number }>;
   };
   /** P50 04: the card of a notification comes from the same rules as its suggestion. */
@@ -78,6 +78,9 @@ export interface ImportResult {
   cardMerged: number;
   /** P50 05: Pix of a bank account whose notification, still waiting in the box, took the bank data. */
   accountMerged: number;
+  /** P50 15: card lines the bank listed (every kind), not posted yet (open bill) and posted. */
+  cardPending: number;
+  cardPosted: number;
 }
 
 /** dedupKey of the draft of a bank line (VarChar(40)): 'of:' + the Pluggy id, or a hash of it when too long. */
@@ -130,7 +133,9 @@ export async function importOpenFinance(input: {
     select: { ref: true, transactionId: true },
   });
   const referencedLines = new Set(knownRefs.map((r) => r.ref.slice(REF_PREFIX.length)));
-  const drafted = await db.capturedNotification.findMany({ where: { householdId, package: OPEN_FINANCE_PACKAGE }, select: { dedupKey: true, parsed: true } });
+  const drafted = await db.capturedNotification.findMany({ where: { householdId, package: OPEN_FINANCE_PACKAGE }, select: { id: true, dedupKey: true, status: true, postedAt: true, transactionId: true, parsed: true } });
+  const bankLines = new Map<string, string[]>();
+  for (const r of knownRefs) bankLines.set(r.transactionId, [...(bankLines.get(r.transactionId) ?? []), r.ref.slice(REF_PREFIX.length)]);
   const knownDrafts = new Set(drafted.map((c) => c.dedupKey));
   // P50 06: the purchases that already had an item "O banco mostra diferente" (pending, applied or kept).
   const adjustedTransactionIds = new Set(drafted.map((c) => adjustOf(c.parsed)?.transactionId).filter((id): id is string => !!id));
@@ -306,6 +311,8 @@ export async function importOpenFinance(input: {
     today,
     handled: (lineId) => referencedLines.has(lineId) || knownDrafts.has(draftKey(lineId)),
     takenTransactionIds: new Set([...knownRefs.map((r) => r.transactionId), ...refRows.map((r) => r.transactionId)]),
+    bankLines,
+    drafts: drafted,
     adjustedTransactionIds,
     waitingInBox: waitingFor,
     notifications: cardNotifications,
@@ -316,6 +323,13 @@ export async function importOpenFinance(input: {
   refRows.push(...card.refRows);
   captures.push(...card.captures, ...card.adjusts);
   merges.push(...card.merges.map((m) => ({ ...m, account: false })));
+  for (const { captureId, capture } of card.moves) {
+    // Confirmed or dismissed meanwhile: left as it is, the next run meets the new line with what it became.
+    await db.capturedNotification.updateMany({
+      where: { id: captureId, householdId, status: 'PENDING' },
+      data: { ...capture, text: capture.text.slice(0, 2000) },
+    });
+  }
   let cardMerged = 0;
   let accountMerged = 0;
   for (const merge of merges) {
@@ -409,6 +423,8 @@ export async function importOpenFinance(input: {
     cardFailed: card.failed.map(({ itemId, reason }) => ({ itemId, reason })),
     cardMerged,
     accountMerged,
+    cardPending: card.pendingLines,
+    cardPosted: card.postedLines,
   };
 }
 
