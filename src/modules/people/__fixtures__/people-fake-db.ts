@@ -20,7 +20,7 @@ interface TableSpec {
 }
 
 const SPECS: Record<string, TableSpec> = {
-  transaction: { unique: [['householdId', 'sourceRef']], parents: {}, defaults: () => ({ description: null, notes: null, sourceRef: null, paid: true, accountId: null }) },
+  transaction: { unique: [['householdId', 'sourceRef']], parents: {}, defaults: () => ({ description: null, notes: null, sourceRef: null, paid: true, accountId: null, competenceMonth: null }) },
   person: { unique: [], parents: {}, defaults: () => ({ userId: null, isActive: true }) },
   personAlias: { unique: [['householdId', 'key']], parents: { personId: 'person' }, defaults: () => ({ isName: false }) },
   transactionShare: {
@@ -34,7 +34,7 @@ const SPECS: Record<string, TableSpec> = {
   recurringTransactionShare: { unique: [['recurringTransactionId', 'personId']], parents: {}, defaults: () => ({ percent: null, amount: null }) },
   // P44: only the payer column is read (deletePerson keeps a person that pays the bills of a recurrence)
   recurringTransaction: { unique: [], parents: {}, defaults: () => ({ paidByPersonId: null }) },
-  account: { unique: [], parents: {}, defaults: () => ({ balance: 0, isActive: true, type: 'CHECKING' }) },
+  account: { unique: [], parents: {}, defaults: () => ({ balance: 0, isActive: true, type: 'CHECKING', closingDay: null, dueDay: null }) },
   category: { unique: [], parents: {}, defaults: () => ({}) },
 };
 
@@ -343,6 +343,7 @@ export interface SeedTransaction {
   installmentId?: string | null;
   installmentNumber?: number | null;
   totalInstallments?: number | null;
+  competenceMonth?: string | null;
 }
 
 export function seedTransaction(data: SeedTransaction): Row {
@@ -351,7 +352,7 @@ export function seedTransaction(data: SeedTransaction): Row {
   return row;
 }
 
-export function seedAccount(data: { id?: string; householdId: string; balance?: number; type?: string }): Row {
+export function seedAccount(data: { id?: string; householdId: string; balance?: number; type?: string; closingDay?: number | null; dueDay?: number | null }): Row {
   const row = build('account', data);
   store.account!.push(row);
   return row;

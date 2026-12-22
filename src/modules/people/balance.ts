@@ -3,6 +3,9 @@
  *
  * balance = owedToMe - iOwe - received + paid ; positive = the person owes me.
  */
+import { effectiveClosingDay } from '../accounts/closing-day.js';
+import { dueMonthOf, invoiceMonthOf } from '../open-finance/open-finance.installments.js';
+
 export type ShareDirection = 'THEY_OWE_ME' | 'I_OWE_THEM';
 export type SettlementDirection = 'RECEIVED' | 'PAID';
 
@@ -51,6 +54,37 @@ export function computeBalance(shares: ShareFact[], settlements: SettlementFact[
   result.openShares = shares.length;
   result.balance = result.owedToMe - result.iOwe - result.received + result.paid;
   return result;
+}
+
+export interface CountingAccount {
+  type: string;
+  closingDay: number | null;
+  dueDay: number | null;
+}
+
+/**
+ * Month ('YYYY-MM') a share counts in: a card purchase in the month its invoice is due (the reference month does not
+ * move it), anything else (an account, or an expense the person paid: null) in the reference month, or in the month of
+ * the date without one.
+ */
+export function countingMonth(tx: { date: string; competenceMonth: string | null }, account: CountingAccount | null): string {
+  if (account?.type !== 'CREDIT') return tx.competenceMonth ?? tx.date.slice(0, 7);
+  const closingDay = effectiveClosingDay(account);
+  return dueMonthOf(invoiceMonthOf(tx.date, closingDay), { closingDay, dueDay: account.dueDay });
+}
+
+/** The balance up to the end of `month`, and what comes after it; the two add up to the whole balance. */
+export function balanceByMonth(
+  shares: ReadonlyArray<ShareFact & { month: string }>,
+  settlements: ReadonlyArray<SettlementFact & { month: string }>,
+  month: string,
+): { upToMonth: BalanceCents; future: number } {
+  const until = <T extends { month: string }>(facts: readonly T[]) => facts.filter((f) => f.month <= month);
+  const after = <T extends { month: string }>(facts: readonly T[]) => facts.filter((f) => f.month > month);
+  return {
+    upToMonth: computeBalance(until(shares), until(settlements)),
+    future: computeBalance(after(shares), after(settlements)).balance,
+  };
 }
 
 export interface LedgerShareSource {

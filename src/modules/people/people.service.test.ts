@@ -652,6 +652,57 @@ describe('balances', () => {
     seedShare({ householdId: HH, transactionId: tx.id, personId: bia.id, amount: 100, direction: 'I_OWE_THEM' });
     expect((await listBalances(HH))[0]!.balance).toBe(-100);
   });
+
+  describe('up to a month', () => {
+    // Closes on the 20th, due on the 27th: a purchase from the 20th on is paid in the next month
+    async function world() {
+      const bia = await createPerson({ householdId: HH, name: 'Bia' });
+      const card = seedAccount({ householdId: HH, type: 'CREDIT', closingDay: 20, dueDay: 27 });
+      const checking = seedAccount({ householdId: HH });
+      for (const [i, date] of ['2026-10-21', '2026-11-21', '2026-12-21'].entries()) {
+        const part = seedTransaction({ householdId: HH, accountId: card.id, amount: 100, date, installmentNumber: i + 1, totalInstallments: 3 });
+        seedShare({ householdId: HH, transactionId: part.id, personId: bia.id, amount: 50 });
+      }
+      const market = seedTransaction({ householdId: HH, accountId: checking.id, amount: 40, date: '2026-10-31', competenceMonth: '2026-11' });
+      seedShare({ householdId: HH, transactionId: market.id, personId: bia.id, amount: 20 });
+      const paidByBia = seedTransaction({ householdId: HH, amount: 12, date: '2026-11-08' });
+      seedShare({ householdId: HH, transactionId: paidByBia.id, personId: bia.id, amount: 12, direction: 'I_OWE_THEM' });
+      seedSettlement({ householdId: HH, personId: bia.id, amount: 30, date: '2026-11-30' });
+      return bia;
+    }
+
+    it('leaves the installments of the next invoices out, and the two parts add up to the balance', async () => {
+      await world();
+      const [november] = await listBalances(HH, undefined, '2026-11');
+      expect(november).toMatchObject({
+        balance: 128,
+        upToMonth: { month: '2026-11', owedToMe: 70, iOwe: 12, received: 30, paid: 0, balance: 28 },
+        futureBalance: 100,
+      });
+
+      const [october] = await listBalances(HH, undefined, '2026-10');
+      expect(october).toMatchObject({ balance: 128, upToMonth: { month: '2026-10', balance: 0 }, futureBalance: 128 });
+      const [january] = await listBalances(HH, undefined, '2027-01');
+      expect(january).toMatchObject({ upToMonth: { balance: 128 }, futureBalance: 0 });
+    });
+
+    it('says nothing about months when none is asked', async () => {
+      await world();
+      const [bia] = await listBalances(HH);
+      expect(bia).not.toHaveProperty('upToMonth');
+      expect(bia).not.toHaveProperty('futureBalance');
+    });
+
+    it('keeps an inactive person whose whole balance is zero while something is owed up to the month', async () => {
+      const bia = await createPerson({ householdId: HH, name: 'Bia' });
+      const tx = seedTransaction({ householdId: HH, amount: 80, date: '2026-10-05' });
+      seedShare({ householdId: HH, transactionId: tx.id, personId: bia.id, amount: 40 });
+      seedSettlement({ householdId: HH, personId: bia.id, amount: 40, date: '2026-11-05' });
+      await updatePerson(HH, bia.id, { isActive: false });
+      expect(await listBalances(HH, undefined, '2026-10')).toMatchObject([{ balance: 0, upToMonth: { balance: 40 }, futureBalance: -40 }]);
+      expect(await listBalances(HH, undefined, '2026-11')).toEqual([]);
+    });
+  });
 });
 
 function cursorOf(entry: { date: string; id: string }): string {
