@@ -8,6 +8,8 @@
  *  1. already reconciled: the line's ref is recorded (external refs, or the sourceRef of a transaction an earlier
  *     import created); or legacy: a card transaction without ref with the same day, amount, type and description
  *     (what the generic "Importar" button stored);
+ *  1c. same FITID, type, amount and installment number as a row already tied to a line the file no longer lists (the bank
+ *     listed the line again on another day): the row takes it (enrich-exact), one to one;
  *  2. prepaid plan: a sheet row "N/M +K" = installments N..N+K of one FITID minus its discount(s), within 2 cents;
  *  2b. plan without "+K": a sheet expense equal to the net of all remaining lines of one FITID (2 lines or more);
  *  3. exact, one to one: same type and amount, or one cent apart when both carry the same N/M (installment
@@ -19,6 +21,8 @@
  *     line's amount, the others are absorbed into it); more than one combination makes the proposal ambiguous;
  *  5. stored future installment (sheet or earlier OFX), same N/M, amount within 1 cent: the real line consumes it;
  *     a prepayment's lines N+1..N+K consume the futures with those numbers (its discount is left to step 7);
+ *  5b. refund typed by hand: a refund line takes the refund Prumo has in the invoice window, of the same amount, linked to a
+ *     purchase whose name is in the line's text, whatever the day; only with one candidate on each side;
  *  6. reversal: a purchase and a refund of the same amount and a similar merchant (unselected); when the bank gave the
  *     refund the purchase's FITID and the stored purchase came back under another ref (changed day), that stored row
  *     takes the purchase line (enrich-exact) and the refund is left to be recorded alone;
@@ -90,6 +94,12 @@ export interface StoredCardRow {
    * installment, recurrence occurrence. `people`: names for a split. Null/absent: it can.
    */
   updateBlock?: UpdateBlock | null;
+}
+
+/** A refund on the card linked to its purchase (`refundOfTransactionId`), with the purchase's name (step 5b). */
+export interface TypedRefund {
+  row: StoredCardRow;
+  purchase: string;
 }
 
 export interface UpdateBlock {
@@ -197,6 +207,8 @@ export interface ReconcileInput {
    * credit comes from besides the sheet rows, the legacy rows and the lines of the file. Optional.
    */
   refundOriginRows?: StoredCardRow[];
+  /** Refunds linked to a purchase, dated in the invoice window. Optional: without any (or without `window`), step 5b does nothing. */
+  typedRefunds?: TypedRefund[];
   /**
    * The card's invoice window of this statement ('YYYY-MM-DD', `end` exclusive: the closing day). With it, an installment line
    * the bank dated outside the window (the original purchase day) that is matched to a row inside it does not move the row out.
@@ -713,6 +725,23 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
   }
   const paymentLegacy = payment ? takeLegacy(payment) : null;
 
+  // 1c. The bank listed a recorded line again under the same FITID on another day (so another ref): the row that holds it
+  // takes the new line. On the same day only the text changed: still held back for the user (step 7). The type keeps a purchase and its refund of one FITID apart; the number, two installments.
+  const takenVanished = new Set<string>();
+  const sameLine = (v: { row: StoredCardRow; fitids: string[] }, state: LineState): boolean =>
+    isChangedCopy(v, state) && toCents(v.row.amount) === state.cents;
+  for (const state of lines) {
+    if (state.status !== 'free' || state.line.kind === 'payment') continue;
+    const rows = (input.vanished ?? []).filter((v) => sameLine(v, state));
+    if (rows.length !== 1 || lines.filter((s) => s.line.kind !== 'payment' && sameLine(rows[0]!, s)).length !== 1) continue;
+    const { row } = rows[0]!;
+    if (row.date === state.line.date) continue;
+    takenVanished.add(row.id);
+    propose('enrich-exact', [state], sheet.find((r) => r.row.id === row.id) ?? rowStates([row])[0]!, {
+      result: { date: state.line.date, description: row.description, notesAppend: null },
+    });
+  }
+
   // FITID groups of the lines still free (payments apart), in order of first appearance.
   const fitGroups = new Map<string, LineState[]>();
   for (const state of lines) {
@@ -980,8 +1009,30 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
     }
   }
 
+  // 5b. Refunds typed by hand, usually on the day they were typed: the purchase each one gives back says which store it is.
+  const refundWindow = input.window;
+  if (refundWindow) {
+    const taken = new Set(lines.flatMap((s) => (s.transactionId ? [s.transactionId] : [])));
+    const usedRows = new Set(proposals.flatMap((p) => (p.target ? [p.target.id, ...p.absorbed.map((a) => a.id)] : [])));
+    const refunds = (input.typedRefunds ?? []).filter(
+      ({ row }) => row.type === 'INCOME' && row.date >= refundWindow.start && row.date < refundWindow.end && !linked.has(row.id) && !taken.has(row.id) && !usedRows.has(row.id),
+    );
+    const typedPairs = lines
+      .filter((s) => s.status === 'free' && s.line.kind === 'refund')
+      .flatMap((state) =>
+        refunds.filter((r) => toCents(r.row.amount) === state.cents && namesTheSameStore(state.words, wordsOf(r.purchase))).map((refund) => ({ state, refund })),
+      );
+    for (const { state, refund } of typedPairs) {
+      if (typedPairs.filter((p) => p.state === state).length !== 1 || typedPairs.filter((p) => p.refund === refund).length !== 1) continue;
+      const { row } = refund;
+      for (const [key, rows] of legacyByKey) legacyByKey.set(key, rows.filter((r) => r.id !== row.id));
+      propose('enrich-exact', [state], sheet.find((r) => r.row.id === row.id) ?? rowStates([row])[0]!, {
+        result: { date: state.line.date, description: row.description, notesAppend: clampText(`Banco: ${state.line.memo}`, MAX_NOTES_APPEND) },
+      });
+    }
+  }
+
   // 6. Reversals: a purchase and a refund of the same amount and a similar merchant.
-  const takenVanished = new Set<string>();
   for (const refund of lines) {
     if (refund.status !== 'free' || refund.line.kind !== 'refund') continue;
     const ranked = lines
@@ -1134,7 +1185,11 @@ export function reconcileCardOfx(input: ReconcileInput): ReconcileResult {
   // which is harmless (both sides have the same amount, so the card total is right either way) and flagged tieBroken.
   const notifs = rowStates(
     (input.notifRows ?? []).filter(
-      (r) => !linked.has(r.id) && (r.sourceRef ?? '').startsWith(NOTIF_REF_PREFIX) && !isCaptureFutureRef(r.sourceRef),
+      (r) =>
+        !linked.has(r.id) &&
+        (r.sourceRef ?? '').startsWith(NOTIF_REF_PREFIX) &&
+        !isCaptureFutureRef(r.sourceRef) &&
+        !proposals.some((p) => p.target?.id === r.id),
     ),
   );
   if (notifs.length > 0) {

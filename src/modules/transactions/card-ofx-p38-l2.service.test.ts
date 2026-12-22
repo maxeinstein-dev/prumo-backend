@@ -312,16 +312,25 @@ describe('card OFX import (P38 L2): the warning about a line the statement chang
     await confirmCardOfxImport({ request: confirmRequest(preview), account: card });
   }
 
-  it('names the day when only the day changed, never the same value on both sides as if it explained anything', async () => {
+  it('no warning when only the day changed: the line takes the row that already holds it (P50 16)', async () => {
     await importFirst([{ fitid: 'c1', date: '20261006', amount: '-71.46', memo: 'Loja Beta' }]);
 
     const changed = await buildCardOfxPreview({ account: card, buffer: ofx([{ fitid: 'c1', date: '20261007', amount: '-71.46', memo: 'Loja Beta' }], opts) });
 
+    expect(changed.warnings.filter((w) => w.includes('mudaram'))).toEqual([]);
+    expect(changed.check).toMatchObject({ missing: [], extra: [], matched: [{ pending: true }] });
+    expect(changed.proposals).toMatchObject([{ kind: 'enrich-exact', result: { date: '2026-10-07' } }]);
+  });
+
+  it('names the day and the value when both changed, each with its two sides', async () => {
+    await importFirst([{ fitid: 'c4', date: '20261006', amount: '-71.46', memo: 'Loja Beta' }]);
+
+    const changed = await buildCardOfxPreview({ account: card, buffer: ofx([{ fitid: 'c4', date: '20261007', amount: '-71.48', memo: 'Loja Beta' }], opts) });
+
     const text = changed.warnings.find((w) => w.includes('mudaram'))!;
-    expect(text).toMatch(/mudou o dia/);
+    expect(text).toMatch(/mudou o valor e o dia/);
     expect(text).toContain('06/10/2026');
     expect(text).toContain('07/10/2026');
-    expect(text).not.toMatch(/71,46 [^;.]*no Prumo; [^;.]*71,46 [^;.]*no OFX/);
   });
 
   it('names the description when only the description changed', async () => {

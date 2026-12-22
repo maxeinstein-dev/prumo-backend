@@ -225,4 +225,54 @@ describe.skipIf(!adminUrl)('card OFX check: the refund linked to its purchase (P
     expect(credit.isRefund).toBe(true);
     expect(credit.refundOfTransactionId).toBeNull();
   });
+
+  it('P50 16: a refund typed by hand, linked to its purchase and dated later, matches the bank line: neither missing nor extra; closing records only the ref', async () => {
+    const card = await newCard();
+    const bought = await purchase(card.id, 39.9, '2026-08-20');
+    const refund = await purchase(card.id, 39.9, '2026-09-27', 'Devolveram a assinatura', { type: 'INCOME', isRefund: true, refundOfTransactionId: bought.id });
+
+    const buffer = ofx([refundLine('39.90')]);
+    const preview = await ofxService.buildCardOfxPreview({ account: card, buffer });
+    expect(preview.check.missing).toEqual([]);
+    expect(preview.check.extra).toEqual([]);
+    expect(preview.check.matched).toMatchObject([{ transactionId: refund.id, pending: true }]);
+    expect(preview.proposals[0]!.result).toMatchObject({ date: '2026-09-20', description: 'Devolveram a assinatura' });
+
+    expect(await ofxService.confirmCardOfxImport({ request: requestFor(preview, { refsOnly: true }) as never, account: card as never })).toMatchObject({ refsRecorded: 1, skipped: 0 });
+    expect(await prisma.transaction.count({ where: { accountId: card.id } })).toBe(2);
+    expect((await ofxService.buildCardOfxPreview({ account: card, buffer })).check.matched).toMatchObject([{ transactionId: refund.id, pending: false }]);
+  });
+
+  it('P50 16: a refund with no purchase, of another store or outside the invoice is not taken', async () => {
+    const card = await newCard();
+    const other = await purchase(card.id, 39.9, '2026-08-20', 'Farmacia Inventada');
+    const same = await purchase(card.id, 39.9, '2026-08-20');
+    await purchase(card.id, 39.9, '2026-09-27', 'Solto', { type: 'INCOME', isRefund: true });
+    await purchase(card.id, 39.9, '2026-09-27', 'De outra loja', { type: 'INCOME', isRefund: true, refundOfTransactionId: other.id });
+    await purchase(card.id, 39.9, '2026-10-02', 'Da outra fatura', { type: 'INCOME', isRefund: true, refundOfTransactionId: same.id });
+
+    const preview = await ofxService.buildCardOfxPreview({ account: card, buffer: ofx([refundLine('39.90')]) });
+    expect(preview.check.matched).toEqual([]);
+    expect(preview.check.missing).toHaveLength(1);
+    expect(preview.check.extra).toHaveLength(2);
+  });
+
+  it('P50 16: the same FITID on another day matches the row it created, without a warning; the ref is recorded and applying the pair moves the day', async () => {
+    const card = await newCard();
+    const line = (date: string): Trn => ({ fitid: `muda${card.id.slice(0, 8)}`, date, amount: '-23.45', memo: 'Banca Inventada' });
+    const first = await ofxService.buildCardOfxPreview({ account: card, buffer: ofx([line('20260911')]) });
+    await ofxService.confirmCardOfxImport({ request: requestFor(first, { selectedGroups: [first.check.missing[0]!.group] }) as never, account: card as never });
+    const row = await prisma.transaction.findFirstOrThrow({ where: { accountId: card.id } });
+
+    const moved = await ofxService.buildCardOfxPreview({ account: card, buffer: ofx([line('20260912')]) });
+    expect(moved.check).toMatchObject({ missing: [], extra: [], matched: [{ transactionId: row.id, pending: true }] });
+    expect(moved.warnings).toEqual([]);
+    expect(await ofxService.confirmCardOfxImport({ request: requestFor(moved, { refsOnly: true }) as never, account: card as never })).toMatchObject({ refsRecorded: 1, skipped: 0 });
+    expect((await prisma.transaction.findUniqueOrThrow({ where: { id: row.id } })).date.toISOString().slice(0, 10)).toBe('2026-09-11');
+
+    const again = await ofxService.buildCardOfxPreview({ account: card, buffer: ofx([line('20260913')]) });
+    expect(await ofxService.confirmCardOfxImport({ request: requestFor(again, { selectedGroups: [again.check.matched[0]!.group] }) as never, account: card as never })).toMatchObject({ enriched: 1, skipped: 0 });
+    expect((await prisma.transaction.findUniqueOrThrow({ where: { id: row.id } })).date.toISOString().slice(0, 10)).toBe('2026-09-13');
+    expect(await prisma.transaction.count({ where: { accountId: card.id } })).toBe(1);
+  });
 });
