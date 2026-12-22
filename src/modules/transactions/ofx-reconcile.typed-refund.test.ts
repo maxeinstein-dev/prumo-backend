@@ -95,6 +95,56 @@ describe('reconcile: a refund typed by hand (P50 16)', () => {
   });
 });
 
+describe('reconcile: the refund of a ".com" store, and equal pairs in one file (P50 19)', () => {
+  const linkedTo = (id: string, day: string, purchaseId: string, purchaseDate: string): TypedRefund => ({ ...typed(id, 39.9, day, 'Lojaficticia.Com'), purchaseId, purchaseDate });
+
+  it('"Estorno de compra (Lojaficticia)" takes the refund linked to "Lojaficticia.Com"', () => {
+    const credit = line('e1', 'Estorno de compra (Lojaficticia)', 39.9, '2026-09-10');
+    const result = run([credit], { typedRefunds: [typed('r1', 39.9, '2026-09-28', 'Lojaficticia.Com')] });
+    expect(of(result, credit)).toMatchObject({ kind: 'enrich-exact', target: { id: 'r1' } });
+  });
+
+  it('two ".Com" stores of the same amount do not pair, nor does a text with no store in it', () => {
+    const refunds = { typedRefunds: [typed('r1', 39.9, '2026-09-28', 'Lojaficticia.Com')] };
+    for (const memo of ['Estorno de compra (Outraloja.Com)', 'Estorno de compra (Outraloja)', 'Estorno de compra', 'Estorno de compra .com']) {
+      const credit = line('e1', memo, 39.9, '2026-09-10');
+      expect(of(run([credit], refunds), credit), memo).toMatchObject({ kind: 'create', target: null });
+    }
+    const credit = line('e1', 'Estorno de compra (Lojaficticia)', 39.9, '2026-09-10');
+    for (const purchase of ['.Com', 'Compra']) {
+      expect(of(run([credit], { typedRefunds: [typed('r1', 39.9, '2026-09-28', purchase)] }), credit), purchase).toMatchObject({ kind: 'create', target: null });
+    }
+  });
+
+  const boughtA = line('pa', 'Lojaficticia.Com', -39.9, '2026-09-04');
+  const boughtB = line('pb', 'Lojaficticia.Com', -39.9, '2026-09-14');
+  const creditA = line('pa', 'Estorno de compra (Lojaficticia)', 39.9, '2026-09-16');
+  const creditB = line('pb', 'Estorno de compra (Lojaficticia)', 39.9, '2026-09-17');
+  const pairs = [boughtA, boughtB, creditB, creditA];
+  const recorded = { knownRefs: new Map([[boughtA.ref, 'a'], [boughtB.ref, 'b']]), linkedTransactionIds: new Set(['a', 'b']) };
+
+  it('two equal pairs: each refund line takes the refund of the purchase with its FITID', () => {
+    const result = run(pairs, { ...recorded, typedRefunds: [linkedTo('rb', '2026-09-20', 'b', '2026-09-14'), linkedTo('ra', '2026-09-20', 'a', '2026-09-04')] });
+    expect(of(result, creditA).target?.id).toBe('ra');
+    expect(of(result, creditB).target?.id).toBe('rb');
+  });
+
+  it('only one of the two refunds typed: its own line takes it, the other is still missing', () => {
+    const result = run(pairs, { ...recorded, typedRefunds: [linkedTo('rb', '2026-09-20', 'b', '2026-09-14')] });
+    expect(of(result, creditB).target?.id).toBe('rb');
+    expect(of(result, creditA)).toMatchObject({ kind: 'create', target: null });
+  });
+
+  it('purchase lines not tied to a row yet: the closest purchase day tells them apart, and the same day does not', () => {
+    const result = run(pairs, { typedRefunds: [linkedTo('ra', '2026-09-20', 'a', '2026-09-03')] });
+    expect(of(result, creditA).target?.id).toBe('ra');
+
+    const sameDay = line('pb', 'Lojaficticia.Com', -39.9, '2026-09-04');
+    const guess = run([boughtA, sameDay, creditA, creditB], { typedRefunds: [linkedTo('ra', '2026-09-20', 'a', '2026-09-04')] });
+    expect(guess.proposals.some((p) => p.target?.id === 'ra')).toBe(false);
+  });
+});
+
 describe('reconcile: the same FITID on another day (P50 16)', () => {
   const vanished = (r: StoredCardRow, fitid: string) => ({ row: r, fitids: [fitid] });
 

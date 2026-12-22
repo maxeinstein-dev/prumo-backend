@@ -564,15 +564,15 @@ async function loadCardContext(
       })
     : [];
   const refundedIds = [...new Set(refundRecords.map((r) => r.refundOfTransactionId).filter((id): id is string => !!id))];
-  const refundedNames = new Map(
+  const refundedPurchases = new Map(
     refundedIds.length === 0
       ? []
-      : (await prisma.transaction.findMany({ where: { householdId, id: { in: refundedIds } }, select: { id: true, description: true } })).map((t) => [t.id, t.description ?? ''] as const),
+      : (await prisma.transaction.findMany({ where: { householdId, id: { in: refundedIds } }, select: { id: true, description: true, date: true } })).map((t) => [t.id, t] as const),
   );
   const typedRefunds = refundRecords.flatMap((record) => {
     const row = toStoredRow(record);
-    const purchase = refundedNames.get(record.refundOfTransactionId ?? '');
-    return row && purchase ? [{ row, purchase }] : [];
+    const purchase = refundedPurchases.get(record.refundOfTransactionId ?? '');
+    return row && purchase?.description ? [{ row, purchase: purchase.description, purchaseId: purchase.id, purchaseDate: purchase.date.toISOString().slice(0, 10) }] : [];
   });
 
   // Transactions confirmed from bank notifications (`notif:<dedupKey>`) on this card, dated within the notification
@@ -1135,7 +1135,8 @@ export interface BuildCardOfxPreviewParams {
  * P50 12: the refund items of the check ("Falta no Prumo", the creation of one credit line) read the purchase they probably
  * give back, by the rule of the refund captures (P50 07): the card's expenses of the REFUND_LOOKBACK_DAYS before the
  * credit, a series as a whole, what is already refunded off. A purchase that is a line of this file and is not recorded
- * yet is not on the card, so it is never a candidate.
+ * yet is not on the card, so it is never a candidate. When the file has the purchase line with the credit's FITID, that
+ * purchase is the origin, or there is none: never another one of the same store (P50 19).
  */
 async function readRefundOrigins(check: CardOfxCheck, lines: readonly CardOfxStatementLine[], account: ResolvedCardAccount): Promise<void> {
   const lineByRef = new Map(lines.map((l) => [l.ref, l]));
@@ -1156,9 +1157,13 @@ async function readRefundOrigins(check: CardOfxCheck, lines: readonly CardOfxSta
   const purchases = await refundPurchasesOf(prisma as unknown as RefundPurchaseDb, account.householdId, expenses);
   for (const { item, line } of items) {
     const refund = { accountId: account.id, cents: toCents(line.amount), day: line.date, description: line.memo };
+    const candidates = refundCandidates(refund, purchases);
+    const own = lines.find((l) => l.kind === 'purchase' && !l.installment && l.fitid === line.fitid);
+    const ownId = own ? check.matched.find((m) => m.refs.includes(own.ref))?.transactionId : undefined;
+    const ownPurchase = candidates.find((p) => p.transactionId === ownId);
     item.refund = {
-      origin: refundOrigin(refund, purchases),
-      candidates: refundCandidates(refund, purchases).slice(0, MAX_REFUND_CANDIDATES).map(originRef),
+      origin: own ? (ownPurchase ? originRef(ownPurchase) : null) : refundOrigin(refund, purchases),
+      candidates: candidates.slice(0, MAX_REFUND_CANDIDATES).map(originRef),
     };
   }
 }

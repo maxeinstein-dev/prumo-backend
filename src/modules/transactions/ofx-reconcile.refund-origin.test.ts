@@ -89,6 +89,14 @@ describe('reconcile: a partial credit ties to the purchase it comes from', () =>
     expect(creditOf(other, credit.ref).origin).toBeNull();
   });
 
+  it('two larger purchases of the store: the one with the FITID of the credit is the origin (P50 19)', () => {
+    const credit = line('b', 'Estorno de compra (Lojaficticia)', 30, '2026-12-10');
+    const own = line('b', 'Lojaficticia.Com', -60, '2026-12-05');
+    const other = line('a', 'Lojaficticia.Com', -60, '2026-12-03');
+    const result = run([other, own, credit], { knownRefs: new Map([[other.ref, 'ta'], [own.ref, 'tb']]), linkedTransactionIds: new Set(['ta', 'tb']) });
+    expect(creditOf(result, credit.ref).origin).toMatchObject({ source: 'file', ref: own.ref });
+  });
+
   it('does not touch a full refund (the reversal step owns it) and never ties a purchase', () => {
     const purchase = line('mu', 'Loja Mu', -149.9, '2026-12-03');
     const full = line('mu-c', 'Estorno de "Loja Mu"', 149.9, '2026-12-10');
