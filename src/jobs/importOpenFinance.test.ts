@@ -7,7 +7,7 @@ import { fixedIncomeLine, importLine, OpenFinanceJobError, runOpenFinanceJob } f
 // Invented ids only.
 const HH_A = '11111111-1111-4111-8111-111111111111';
 const HH_B = '22222222-2222-4222-8222-222222222222';
-const ok = { refs: 1, drafts: 2, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 1, cardRefs: 2, cardAdjusts: 0, cardFailed: [], cardMerged: 3, accountMerged: 1 };
+const ok = { refs: 1, drafts: 2, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 1, cardRefs: 2, cardAdjusts: 0, cardFailed: [], cardMerged: 3, accountMerged: 1, cardPending: 5, cardPosted: 9 };
 const noFixedIncome = { accounts: 0, positions: 0, written: 0, unchanged: 0, warnings: {} };
 
 function fakeDb(households: string[]) {
@@ -25,13 +25,13 @@ describe('runOpenFinanceJob', () => {
       expect.objectContaining({ where: { pluggyAccountId: { not: null }, accountId: { not: null } } }),
     );
     expect(runImport.mock.calls.map((c) => (c as unknown as [{ householdId: string }])[0].householdId)).toEqual([HH_A, HH_B]);
-    expect(summary).toEqual({ households: 2, refs: 2, drafts: 4, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 2, cardRefs: 4, cardMerged: 6, accountMerged: 2, skipped: 0, connections: [], fixedIncome: noFixedIncome });
+    expect(summary).toEqual({ households: 2, refs: 2, drafts: 4, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 2, cardRefs: 4, cardMerged: 6, accountMerged: 2, cardPending: 10, cardPosted: 18, skipped: 0, connections: [], fixedIncome: noFixedIncome });
   });
 
   it('with nothing linked it does nothing', async () => {
     const runImport = vi.fn();
     expect(await runOpenFinanceJob({ db: fakeDb([]) as never, runImport })).toEqual({
-      households: 0, refs: 0, drafts: 0, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 0, cardRefs: 0, cardMerged: 0, accountMerged: 0, skipped: 0, connections: [], fixedIncome: noFixedIncome,
+      households: 0, refs: 0, drafts: 0, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 0, cardRefs: 0, cardMerged: 0, accountMerged: 0, cardPending: 0, cardPosted: 0, skipped: 0, connections: [], fixedIncome: noFixedIncome,
     });
     expect(runImport).not.toHaveBeenCalled();
   });
@@ -112,8 +112,8 @@ describe('runOpenFinanceJob', () => {
 
 describe('importLine', () => {
   it('reports counts only, the card ones included (P50 02, and the notifications that took the bank data, P50 04)', () => {
-    expect(importLine({ households: 1, refs: 3, drafts: 2, transferDrafts: 1, yieldDrafts: 4, blocked: [], cardDrafts: 5, cardRefs: 6, cardMerged: 7, accountMerged: 8, skipped: 0, connections: [], fixedIncome: noFixedIncome })).toBe(
-      '[OpenFinanceJob] households: 1, references: 3, drafts: 2, transfer drafts: 1, yield drafts: 4, card drafts: 5, card references: 6, card merged into notifications: 7, account merged into notifications: 8, skipped (bank data unchanged): 0, new lines: 36',
+    expect(importLine({ households: 1, refs: 3, drafts: 2, transferDrafts: 1, yieldDrafts: 4, blocked: [], cardDrafts: 5, cardRefs: 6, cardMerged: 7, accountMerged: 8, cardPending: 9, cardPosted: 10, skipped: 0, connections: [], fixedIncome: noFixedIncome })).toBe(
+      '[OpenFinanceJob] households: 1, references: 3, drafts: 2, transfer drafts: 1, yield drafts: 4, card drafts: 5, card references: 6, card merged into notifications: 7, account merged into notifications: 8, card lines pending: 9, card lines posted: 10, skipped (bank data unchanged): 0, new lines: 36',
     );
   });
 });

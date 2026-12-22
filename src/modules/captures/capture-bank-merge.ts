@@ -31,7 +31,7 @@ export interface BankFacts {
   installmentAmountCents?: number;
   /** 'YYYY-MM' of the bill the bank puts installment 1 in. */
   billMonth?: string;
-  /** The bank line was not posted yet: its id may change, so it gives no reference on confirm (P50 02). */
+  /** The bank line was not posted yet (the open bill): another line may take the notification if this one is gone (P50 15). */
   pending?: true;
 }
 
@@ -148,15 +148,14 @@ export function mergedIntoOf(parsed: unknown): string | null {
 
 /**
  * The bank line whose reference (`pluggy:<id>`) the transaction of a confirmed capture gets: the line of a bank draft
- * (P50 02), or the posted line whose data a notification took (P50 04). A pending line gives none (its id may change).
+ * (P50 02), or the line whose data a notification took (P50 04), pending or posted (P50 15: the id stays).
  */
 export function bankLineToReference(capture: { package: string; parsed: unknown }): string | null {
   if (capture.package === OPEN_FINANCE_PACKAGE) {
     const id = (capture.parsed as { pluggyTransactionId?: unknown } | null)?.pluggyTransactionId;
     return typeof id === 'string' && id.length > 0 && id.length <= 112 ? id : null;
   }
-  const bank = bankOf(capture.parsed);
-  return bank && !bank.pending ? bank.pluggyTransactionId : null;
+  return bankOf(capture.parsed)?.pluggyTransactionId ?? null;
 }
 
 const ACCOUNT_KINDS: ReadonlySet<string> = new Set(['PIX_OUT', 'PIX_IN']);

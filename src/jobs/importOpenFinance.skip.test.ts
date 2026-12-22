@@ -11,7 +11,7 @@ import type { PluggyItem } from '../modules/open-finance/pluggy.client.js';
 const HH = 'eeeeeeee-0000-4000-8000-00000000000e';
 const ITEM = 'aaaaaaaa-0000-4000-8000-00000000000a';
 const PLUGGY_ACCOUNT = 'bbbbbbbb-0000-4000-8000-0000000000a1';
-const ok: ImportResult = { refs: 0, drafts: 1, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 0, cardRefs: 0, cardAdjusts: 0, cardFailed: [], cardMerged: 0, accountMerged: 0 };
+const ok: ImportResult = { refs: 0, drafts: 1, transferDrafts: 0, yieldDrafts: 0, blocked: [], cardDrafts: 0, cardRefs: 0, cardAdjusts: 0, cardFailed: [], cardMerged: 0, accountMerged: 0, cardPending: 0, cardPosted: 0 };
 
 type Row = { householdId: string; pluggyItemId: string; bankUpdatedAt: Date | null; lastSyncAt: Date | null; lastError: string | null };
 
@@ -134,7 +134,7 @@ describe('report lines (P50 08)', () => {
   it('the import line says how many connections were skipped and how many new lines came', () => {
     expect(
       importLine({
-        households: 1, refs: 3, drafts: 2, transferDrafts: 1, yieldDrafts: 4, blocked: [], cardDrafts: 5, cardRefs: 6, cardMerged: 7, accountMerged: 8, skipped: 2, connections: [],
+        households: 1, refs: 3, drafts: 2, transferDrafts: 1, yieldDrafts: 4, blocked: [], cardDrafts: 5, cardRefs: 6, cardMerged: 7, accountMerged: 8, cardPending: 9, cardPosted: 10, skipped: 2, connections: [],
         fixedIncome: { accounts: 0, positions: 0, written: 0, unchanged: 0, warnings: {} },
       }),
     ).toContain('skipped (bank data unchanged): 2, new lines: 36');

@@ -86,7 +86,7 @@ function fakeDb(options: { importFrom?: string | null; prumo?: Row[]; refs?: Row
     capturedNotification: {
       findMany: vi.fn(async () => state.captures),
       createMany: vi.fn(async ({ data }: Row) => {
-        for (const c of data) if (!state.captures.some((x) => x.dedupKey === c.dedupKey)) state.captures.push(c);
+        for (const c of data) if (!state.captures.some((x) => x.dedupKey === c.dedupKey)) state.captures.push({ id: `cap-${c.dedupKey}`, ...c });
         return { count: data.length };
       }),
       // P50 04: the merge writes the bank data into a notification only while it is still PENDING.
@@ -226,24 +226,23 @@ describe('importOpenFinance: card purchases only the bank saw (P50 02)', () => {
       prumo: [prumoExpense('p-taken', '2026-12-08', '50.31'), prumoExpense('p-inst', '2026-12-08', '50.31', { totalInstallments: 3 })],
     });
 
-    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line] }), now: NOW });
+    // The other line is still listed (P50 15: a transaction is only released when its line is gone from the bank).
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [line, buy('2026-12-08', 50.31, 'Loja Exemplo', { id: 'outra-linha' })] }), now: NOW });
 
     expect(state.refs).toHaveLength(1);
     expect(cardCaptures(state)).toHaveLength(1);
   });
 
-  it('a PENDING line, a payment received and an installment 2 of N do not become captures here (refunds: P50 07)', async () => {
+  it('a payment received and an installment 2 of N do not become captures here (refunds: P50 07)', async () => {
     const lines = [
-      buy('2026-12-08', 18.37, 'Cafe Exemplo', { status: 'PENDING' }),
       buy('2026-12-08', 900.43, 'Pagamento recebido', { type: 'CREDIT' }),
       buy('2026-12-08', 100.47, 'Loja Parcelada', { installment: { number: 2, total: 3, billMonth: '2027-02' } }),
     ];
-    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [prumoExpense('p-1', '2026-12-08', '18.37')] });
+    const { db, state } = fakeDb({ importFrom: '2026-12-01' });
 
     const result = await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: lines }), now: NOW });
 
     expect(cardCaptures(state)).toEqual([]);
-    // The PENDING line may change its id when the bank posts it: it does not take the transaction either.
     expect(state.refs).toEqual([]);
     expect(result).toMatchObject({ cardDrafts: 0, cardRefs: 0 });
   });
@@ -515,7 +514,7 @@ describe('importOpenFinance: the notification and the bank line of the same purc
     expect(state.captures[0]!.parsed).not.toHaveProperty('warning');
   });
 
-  it('a PENDING line also completes the notification (marked as pending), and never becomes a capture', async () => {
+  it('a PENDING line also completes the notification (marked as pending): no second capture', async () => {
     const bank = buy('2026-12-08', 59.9, 'FARMACIA EXEMPLO', { status: 'PENDING' });
     const { db, state } = fakeDb({ importFrom: '2026-12-01', captures: [notification(5990)], rules });
 
@@ -645,11 +644,10 @@ describe('importOpenFinance: a refund the bank lists on the card comes linked to
     expect(result).toMatchObject({ cardDrafts: 0, cardRefs: 1 });
   });
 
-  it('"Pagamento recebido", the discount of an early payment and a PENDING credit never become refund captures', async () => {
+  it('"Pagamento recebido" and the discount of an early payment never become refund captures', async () => {
     const lines = [
       credit('2026-12-08', 900.43, 'Pagamento recebido'),
       credit('2026-12-08', 4.12, 'Desconto Antecipação Loja Exemplo'),
-      credit('2026-12-08', 39.9, 'Estorno de Streaming Exemplo', { status: 'PENDING' }),
     ];
     const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [streaming('p-s', '2026-11-28')] });
 
@@ -856,7 +854,203 @@ describe('importOpenFinance: a purchase Prumo already has that the bank shows ot
       refs: [{ householdId: HH, transactionId: 'p-50', ref: 'pluggy:outra-linha' }],
       prumo: [fromNotification('p-50', '50.00')],
     });
-    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [buy('2026-12-08', 53.7, 'Loja Exemplo')] }), now: NOW });
+    const other = buy('2026-12-08', 50, 'Loja Exemplo', { id: 'outra-linha' });
+    await importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: [buy('2026-12-08', 53.7, 'Loja Exemplo'), other] }), now: NOW });
     expect(adjusts(state)).toEqual([]);
+  });
+});
+
+describe('importOpenFinance: the open bill comes PENDING (P50 15)', () => {
+  const PENDING = { status: 'PENDING' } as const;
+  const run = (db: ImportDb, lines: PluggyTransaction[]) => importOpenFinance({ householdId: HH, db, client: fakeClient({ [PC]: lines }), now: NOW });
+  const inBox = (state: { captures: Row[] }) => state.captures.filter((c) => c.package === 'open-finance' && c.status === 'PENDING');
+  const purchase = (extra: Partial<PluggyTransaction> = {}) => buy('2026-12-08', 84.9, 'Padaria Exemplo', { ...PENDING, ...extra });
+  /** What confirming a capture leaves: the transaction (returned) and its reference. */
+  const confirm = (state: { captures: Row[]; refs: Row[] }, capture: Row, id: string, over: Row = {}) => {
+    Object.assign(capture, { status: 'CONFIRMED', transactionId: id });
+    state.refs.push({ householdId: HH, transactionId: id, ref: `pluggy:${capture.parsed.pluggyTransactionId}` });
+    return prumoExpense(id, '2026-12-08', String(capture.parsed.amount), { description: capture.text, sourceRef: `notif:${capture.dedupKey}`, ...over });
+  };
+
+  it('a PENDING purchase Prumo does not have becomes a capture; the same line POSTED later brings nothing new', async () => {
+    const line = purchase();
+    const { db, state } = fakeDb({ importFrom: '2026-12-01' });
+
+    expect(await run(db, [line])).toMatchObject({ cardDrafts: 1 });
+    expect(inBox(state)).toMatchObject([{ dedupKey: `of:${line.id}`, parsed: { kind: 'CARD_PURCHASE', amountCents: 8490, accountId: CARD } }]);
+
+    expect(await run(db, [{ ...line, status: 'POSTED' }])).toMatchObject({ cardDrafts: 0, cardAdjusts: 0, cardRefs: 0 });
+    expect(state.captures).toHaveLength(1);
+  });
+
+  it('PENDING installment 1 of 2 of a purchase Prumo has in cash: one item INSTALLMENTS, also before the start of the import; none again when POSTED', async () => {
+    const line = buy('2026-11-20', 120, 'Loja Exemplo', { ...PENDING, installment: { number: 1, total: 2, billMonth: '2026-12' } });
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [prumoExpense('p-cash', '2026-11-20', '240.00', { description: 'Loja Exemplo' })] });
+
+    expect(await run(db, [line])).toMatchObject({ cardAdjusts: 1, cardDrafts: 0 });
+    expect(inBox(state)[0]!.parsed.adjust).toMatchObject({ transactionId: 'p-cash', kind: 'INSTALLMENTS', installments: 2 });
+
+    expect(await run(db, [{ ...line, status: 'POSTED' }])).toMatchObject({ cardAdjusts: 0, cardDrafts: 0 });
+    expect(await run(db, [{ ...line, id: tid(), status: 'POSTED' }])).toMatchObject({ cardAdjusts: 0, cardDrafts: 0 });
+    expect(state.captures).toHaveLength(1);
+  });
+
+  it('a PENDING purchase of another value at the same store on the same day: one item AMOUNT', async () => {
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [prumoExpense('p-50', '2026-12-08', '50.00', { description: 'Loja Exemplo' })] });
+    expect(await run(db, [buy('2026-12-08', 53.7, 'Loja Exemplo', PENDING)])).toMatchObject({ cardAdjusts: 1, cardDrafts: 0 });
+    expect(inBox(state)[0]!.parsed.adjust).toMatchObject({ transactionId: 'p-50', kind: 'AMOUNT', bankAmountCents: 5370 });
+  });
+
+  it('a PENDING refund becomes a capture linked to its purchase, and only from the start of the import on', async () => {
+    const refund = buy('2026-12-08', 39.9, 'Estorno de Streaming Exemplo', { ...PENDING, type: 'CREDIT' });
+    const origin = prumoExpense('p-s', '2026-11-28', '39.90', { description: 'Streaming Exemplo', categoryName: 'SUBSCRIPTIONS', isRefund: false, paidByPersonId: null });
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [origin] });
+
+    expect(await run(db, [refund])).toMatchObject({ cardDrafts: 1 });
+    expect(inBox(state)[0]!.parsed).toMatchObject({ kind: 'REFUND', refundOf: { transactionId: 'p-s' } });
+    // The bank posts it under another id: the same capture, now of the new line.
+    const posted = { ...refund, id: tid(), status: 'POSTED' };
+    expect(await run(db, [posted])).toMatchObject({ cardDrafts: 0 });
+    expect(inBox(state).map((c) => c.dedupKey)).toEqual([`of:${posted.id}`]);
+
+    const late = fakeDb({ importFrom: '2026-12-09', prumo: [origin] });
+    await run(late.db, [{ ...refund, id: tid() }, purchase()]);
+    expect(late.state.captures).toEqual([]);
+  });
+
+  it('a future installment (a PENDING line after today, or 2 to N) and a PENDING line of a future day bring nothing, not even a reference', async () => {
+    const series = (number: number, date: string) => buy(date, 100, 'Loja Parcelada', { ...PENDING, installment: { number, total: 3, billMonth: null } });
+    const lines = [series(2, '2026-12-08'), series(3, '2027-01-08'), series(1, '2026-12-20'), buy('2026-12-20', 31.17, 'Hotel Exemplo', PENDING)];
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo: [prumoExpense('p-2', '2026-12-08', '100.00', { totalInstallments: 3, installmentNumber: 2 })] });
+
+    expect(await run(db, lines)).toMatchObject({ cardDrafts: 0, cardAdjusts: 0, cardRefs: 0 });
+    expect(state.captures).toEqual([]);
+    expect(state.refs).toEqual([]);
+  });
+
+  it('a PENDING purchase or refund Prumo already has gets the reference (the id is stable)', async () => {
+    const line = purchase();
+    const refund = buy('2026-12-08', 39.9, 'Estorno de Streaming Exemplo', { ...PENDING, type: 'CREDIT' });
+    const { db, state } = fakeDb({
+      importFrom: '2026-12-01',
+      prumo: [prumoExpense('p-1', '2026-12-07', '84.90'), prumoExpense('p-r', '2026-12-07', '39.90', { type: 'INCOME', isRefund: true })],
+    });
+
+    expect(await run(db, [line, refund])).toMatchObject({ cardRefs: 2, cardDrafts: 0 });
+    expect(state.refs.map((r) => [r.transactionId, r.ref]).sort()).toEqual([['p-1', `pluggy:${line.id}`], ['p-r', `pluggy:${refund.id}`]]);
+  });
+
+  it('another id for a capture still in the box: the capture follows the new line, also with another value at the same store on the same day', async () => {
+    const line = purchase();
+    const { db, state } = fakeDb({ importFrom: '2026-12-01' });
+    await run(db, [line]);
+    const same = { ...line, id: tid(), description: 'PADARIA EXEMPLO LTDA', status: 'POSTED' };
+
+    expect(await run(db, [same])).toMatchObject({ cardDrafts: 0 });
+    expect(state.captures).toHaveLength(1);
+    expect(state.captures[0]).toMatchObject({ dedupKey: `of:${same.id}`, status: 'PENDING', parsed: { pluggyTransactionId: same.id, amountCents: 8490 } });
+
+    const repriced = { ...same, id: tid(), amount: 86.1 };
+    expect(await run(db, [repriced])).toMatchObject({ cardDrafts: 0 });
+    expect(state.captures).toHaveLength(1);
+    expect(state.captures[0]).toMatchObject({ dedupKey: `of:${repriced.id}`, parsed: { amountCents: 8610 } });
+  });
+
+  it('another id for a dismissed capture: nothing comes back, and a second purchase of the same value still does', async () => {
+    const line = purchase();
+    const { db, state } = fakeDb({ importFrom: '2026-12-01' });
+    await run(db, [line]);
+    state.captures[0]!.status = 'DISMISSED';
+    const posted = { ...line, id: tid(), status: 'POSTED' };
+
+    expect(await run(db, [posted])).toMatchObject({ cardDrafts: 0 });
+    expect(inBox(state)).toEqual([]);
+
+    expect(await run(db, [posted, purchase({ date: '2026-12-09' })])).toMatchObject({ cardDrafts: 1 });
+  });
+
+  it('another id for a confirmed capture: the transaction gets the new reference, and a second purchase of the same value still becomes a capture', async () => {
+    const line = purchase();
+    const prumo: Row[] = [];
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo });
+    await run(db, [line]);
+    prumo.push(confirm(state, state.captures[0]!, 'p-1'));
+    const posted = { ...line, id: tid(), status: 'POSTED' };
+    const second = purchase({ date: '2026-12-09' });
+
+    expect(await run(db, [posted, second])).toMatchObject({ cardRefs: 1, cardDrafts: 1 });
+    expect(state.refs.at(-1)).toMatchObject({ transactionId: 'p-1', ref: `pluggy:${posted.id}` });
+    expect(inBox(state).map((c) => c.parsed.pluggyTransactionId)).toEqual([second.id]);
+  });
+
+  it('a third purchase of the same value after the new reference is a purchase of its own', async () => {
+    const line = purchase();
+    const prumo: Row[] = [];
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo });
+    await run(db, [line]);
+    prumo.push(confirm(state, state.captures[0]!, 'p-1'));
+    const posted = { ...line, id: tid(), status: 'POSTED' };
+    await run(db, [posted]);
+
+    expect(await run(db, [posted, purchase()])).toMatchObject({ cardRefs: 0, cardDrafts: 1 });
+  });
+
+  it('another id after the user edited the value of the confirmed purchase: still the same purchase', async () => {
+    const line = purchase();
+    const prumo: Row[] = [];
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo });
+    await run(db, [line]);
+    prumo.push(confirm(state, state.captures[0]!, 'p-1', { amount: '42.45', date: new Date('2026-12-06T00:00:00Z') }));
+    const posted = { ...line, id: tid(), status: 'POSTED' };
+
+    expect(await run(db, [posted])).toMatchObject({ cardRefs: 1, cardDrafts: 0, cardAdjusts: 0 });
+    expect(state.refs.at(-1)).toMatchObject({ transactionId: 'p-1', ref: `pluggy:${posted.id}` });
+  });
+
+  it('while the line is still listed, its transaction is never given to another line', async () => {
+    const line = purchase();
+    const prumo: Row[] = [];
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', prumo });
+    await run(db, [line]);
+    prumo.push(confirm(state, state.captures[0]!, 'p-1'));
+
+    expect(await run(db, [line, purchase()])).toMatchObject({ cardRefs: 0, cardDrafts: 1 });
+  });
+
+  it('a notification that took a PENDING line does not swallow a second purchase of the same value', async () => {
+    const NUBANK = 'com.nu.production';
+    const notification = {
+      id: 'n-1', householdId: HH, package: NUBANK, dedupKey: 'notif-1', status: 'PENDING', postedAt: new Date('2026-12-08T18:05:00.000Z'),
+      parsed: { kind: 'CARD_PURCHASE', type: 'EXPENSE', amountCents: 8490, amount: 84.9, merchant: 'Padaria Exemplo', description: 'Padaria Exemplo' },
+    };
+    const line = purchase();
+    const second = purchase();
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', captures: [notification], rules: [{ package: NUBANK, kind: 'CARD_PURCHASE', accountId: CARD }] });
+    await run(db, [line]);
+
+    expect(await run(db, [line, second])).toMatchObject({ cardMerged: 0, cardDrafts: 1 });
+    expect(state.captures[0]!.parsed.bank.pluggyTransactionId).toBe(line.id);
+    expect(inBox(state).map((c) => c.parsed.pluggyTransactionId)).toEqual([second.id]);
+  });
+
+  it('another id for a line a dismissed notification took: the purchase does not come back', async () => {
+    const NUBANK = 'com.nu.production';
+    const notification = {
+      id: 'n-1', householdId: HH, package: NUBANK, dedupKey: 'notif-1', status: 'PENDING', postedAt: new Date('2026-12-08T18:05:00.000Z'),
+      parsed: { kind: 'CARD_PURCHASE', type: 'EXPENSE', amountCents: 8490, amount: 84.9, merchant: 'Padaria Exemplo', description: 'Padaria Exemplo' },
+    };
+    const line = purchase();
+    const { db, state } = fakeDb({ importFrom: '2026-12-01', captures: [notification], rules: [{ package: NUBANK, kind: 'CARD_PURCHASE', accountId: CARD }] });
+    await run(db, [line]);
+    state.captures[0]!.status = 'DISMISSED';
+
+    expect(await run(db, [{ ...line, id: tid(), status: 'POSTED' }])).toMatchObject({ cardDrafts: 0 });
+    expect(inBox(state)).toEqual([]);
+  });
+
+  it('counts the card lines read, pending and posted', async () => {
+    const { db } = fakeDb({ importFrom: '2026-12-01' });
+    const lines = [purchase(), purchase(), buy('2026-12-08', 900.43, 'Pagamento recebido', { type: 'CREDIT' })];
+    expect(await run(db, lines)).toMatchObject({ cardPending: 2, cardPosted: 1 });
   });
 });

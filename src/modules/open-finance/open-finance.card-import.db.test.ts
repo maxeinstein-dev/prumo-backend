@@ -153,4 +153,32 @@ describe.skipIf(!adminUrl)('card purchase from Open Finance becomes a capture an
     expect(preview.proposals.map((p) => p.kind)).toEqual(['consume-future']);
     expect(preview.proposals[0]!.target).toMatchObject({ transactionId: rows[1]!.id });
   }, 60_000);
+
+  it('P50 15: a PENDING purchase -> a capture; another id -> the same capture on the new line; confirm, another id again -> only the reference', async () => {
+    const { importOpenFinance } = await import('./open-finance.import.js');
+    const { confirmCapture } = await import('../captures/captures.service.js');
+    const db = prisma as unknown as import('./open-finance.import.js').ImportDb;
+    const id = (n: number) => `eeeeeeee-0000-4000-8000-00000000005${n}`;
+    const run = (n: number, status: string) =>
+      importOpenFinance({
+        householdId, db, now: NOW,
+        client: { ...client, listTransactions: async (accountId) => (accountId === PC ? [{ id: id(n), accountId: PC, date: '2026-12-09', amount: 61.35, description: 'Papelaria Exemplo', type: 'DEBIT', status }] : []) },
+      });
+    const mine = () => prisma.capturedNotification.findMany({ where: { householdId, text: 'Papelaria Exemplo' } });
+
+    expect(await run(1, 'PENDING')).toMatchObject({ cardDrafts: 1, cardPending: 1, cardPosted: 0 });
+    const [first] = await mine();
+    expect(await run(2, 'PENDING')).toMatchObject({ cardDrafts: 0 });
+    expect(await mine()).toMatchObject([{ id: first!.id, dedupKey: `of:${id(2)}`, status: 'PENDING', parsed: { pluggyTransactionId: id(2) } }]);
+
+    const confirmed = await confirmCapture({ householdId, userId }, first!.id, {
+      type: 'EXPENSE', accountId: card, categoryName: 'SHOPPING', amount: 61.35, description: 'Papelaria Exemplo', date: new Date(2026, 11, 9), paid: true,
+    });
+    expect(await run(3, 'POSTED')).toMatchObject({ cardDrafts: 0, cardRefs: 1, cardPosted: 1 });
+    expect(await run(3, 'POSTED')).toMatchObject({ cardDrafts: 0, cardRefs: 0 });
+    const refs = await prisma.transactionExternalRef.findMany({ where: { householdId, transactionId: confirmed.transaction.id }, select: { ref: true } });
+    expect(refs.map((r) => r.ref).sort()).toEqual([`pluggy:${id(2)}`, `pluggy:${id(3)}`]);
+    expect(await mine()).toHaveLength(1);
+    expect(await prisma.transaction.count({ where: { householdId, description: 'Papelaria Exemplo' } })).toBe(1);
+  }, 60_000);
 });
