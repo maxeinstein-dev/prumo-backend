@@ -555,10 +555,13 @@ model HouseholdIncomeBase {
 }
 
 // RESERVE: money kept apart for a goal (move, wedding, emergency). PROVISION: a yearly expense (insurance, IPVA) saved
-// month by month up to `dueMonth`.
+// month by month up to `dueMonth`. RETIREMENT: a monthly income wanted at `targetDate`; its target comes from the income.
+// EMERGENCY: a reserve that has to be complete at all times, so it comes before every other goal, dated or not.
 enum SavingsGoalKind {
   RESERVE
+  EMERGENCY
   PROVISION
+  RETIREMENT
 }
 
 // A goal is money MARKED inside an account, not a separate account: the account balance (what matches the statement)
@@ -577,6 +580,12 @@ model SavingsGoal {
   monthlyContribution Decimal?        @map("monthly_contribution") @db.Decimal(15, 2)
   contributionDay     Int?            @map("contribution_day")
   dueMonth            String?         @map("due_month") @db.VarChar(7) // 'YYYY-MM'; PROVISION only
+  // RETIREMENT only (modules/savings-goals/savings-goals.retirement.ts): the income in the money of the month it was
+  // typed, the real rate a year (%), and the age at the target date (a label: no birth date is kept).
+  retirementIncome      Decimal?      @map("retirement_income") @db.Decimal(15, 2)
+  retirementRealRate    Decimal?      @map("retirement_real_rate") @db.Decimal(5, 2)
+  retirementIncomeMonth String?       @map("retirement_income_month") @db.VarChar(7)
+  retirementAge         Int?          @map("retirement_age")
   createdAt           DateTime        @default(now()) @map("created_at")
   updatedAt           DateTime        @updatedAt @map("updated_at")
 

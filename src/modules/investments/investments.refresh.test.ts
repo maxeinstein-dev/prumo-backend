@@ -37,6 +37,7 @@ const db = vi.hoisted(() => {
       }),
     },
     indexRate: { aggregate: vi.fn(), createMany: vi.fn() },
+    savingsGoal: { aggregate: vi.fn() },
   };
   return d;
 });
@@ -80,10 +81,18 @@ beforeEach(() => {
   // No movement anywhere unless a test says so: the CDI and the IBOV of the comparison (L14) are then not asked.
   db.investmentMovement.aggregate.mockResolvedValue({ _min: { date: null } });
   db.assetQuote.aggregate.mockResolvedValue({ _min: { date: null }, _max: { date: null } });
+  db.savingsGoal.aggregate.mockResolvedValue({ _min: { retirementIncomeMonth: null } });
   bcb = { fetchSeries: vi.fn(async () => ({ rates: [{ date: '2026-11-24', value: 0.05 }], warnings: [] })) };
 });
 
 describe('runInvestmentRefresh', () => {
+  it('a retirement goal asks the IPCA with no IPCA+ title held, from two months before its income was set', async () => {
+    // Two months before, so the answer always has a published month (the newest comes out with weeks of delay).
+    db.savingsGoal.aggregate.mockResolvedValue({ _min: { retirementIncomeMonth: '2026-11' } });
+    await run();
+    expect(bcb.fetchSeries).toHaveBeenCalledWith('IPCA', '2026-09-01', '2026-11-25');
+  });
+
   it('asks the quotes of the open stock positions with a single fetchQuotes call, each ticker once', async () => {
     await run();
     expect(brapi.fetchQuotes).toHaveBeenCalledTimes(1);

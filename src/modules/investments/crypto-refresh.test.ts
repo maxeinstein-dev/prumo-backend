@@ -31,6 +31,7 @@ const db = vi.hoisted(() => {
       }),
     },
     indexRate: { aggregate: vi.fn(), createMany: vi.fn() },
+    savingsGoal: { aggregate: vi.fn(async () => ({ _min: { retirementIncomeMonth: null } })) },
   };
   return d;
 });
