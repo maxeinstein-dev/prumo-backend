@@ -188,12 +188,13 @@ describe('loadRuleData', () => {
     const { db, state } = fakeDb([{ ticker: 'TEST11', cnpj: A, isin: 'BRTESTCTF000', startDate: new Date('2015-01-01T00:00:00Z'), quarterEnd: null, topPropertyRevenuePct: null, liquidityMonth: '2026-11', avgDailyLiquidity: '2000000.00', assetQuarterEnd: new Date('2026-09-30T00:00:00Z'), topAssetPct: '25.0000' }]);
     state.months.push({ ticker: 'TEST11', month: '2026-10', netWorth: '1300000000.00', holders: 12000, navPerShare: '100.00000000', dividendYield: '0.0080000000', equityReturn: null, adminFee: '0.0008000000' });
     const quotes = { findFirst: vi.fn(async () => ({ close: '95.000000', date: new Date('2026-12-04T00:00:00Z') })) };
-    const data = await loadRuleData(['TEST11', 'NONE11'], { ...(db as object), assetQuote: quotes } as never);
+    const data = await loadRuleData(['TEST11', 'NONE11'], { ...(db as object), assetQuote: quotes, treasuryRealRate: { findFirst: vi.fn(async () => ({ date: new Date('2026-12-04T00:00:00Z'), ratePct: '6.2500' })) } } as never);
     expect(data.get('TEST11')).toEqual({
       fund: { ticker: 'TEST11', cnpj: A, isin: 'BRTESTCTF000', startDate: '2015-01-01', quarterEnd: null, topPropertyRevenuePct: null, liquidityMonth: '2026-11', avgDailyLiquidity: 2_000_000, assetQuarterEnd: '2026-09-30', topAssetPct: 25 },
       months: [{ ticker: 'TEST11', month: '2026-10', netWorth: 1_300_000_000, holders: 12000, navPerShare: 100, dividendYield: 0.008, equityReturn: null, adminFee: 0.0008 }],
       quote: { close: 95, date: '2026-12-04' },
+      realRate: { date: '2026-12-04', ratePct: 6.25 },
     });
-    expect(data.get('NONE11')).toEqual({ fund: null, months: [], quote: { close: 95, date: '2026-12-04' } });
+    expect(data.get('NONE11')).toEqual({ fund: null, months: [], quote: { close: 95, date: '2026-12-04' }, realRate: { date: '2026-12-04', ratePct: 6.25 } });
   });
 });

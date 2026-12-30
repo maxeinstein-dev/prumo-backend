@@ -29,7 +29,32 @@ const itrZip = (year: number) =>
         [
           DRE_HEAD,
           `${A};${year}-09-30;1;EMPRESA;1;ITR;REAL;MIL;ÚLTIMO;${year}-01-01;${year}-09-30;3.11;Lucro/Prejuízo Consolidado do Período;90;S`,
+          ...[['3.11.01', 'Atribuído a Sócios da Empresa Controladora', 90, 80], ['3.99.01.01', 'ON', 0.09, 0.08]].flatMap(([code, desc, now, before]) => [
+            `${A};${year}-09-30;1;EMPRESA;1;ITR;REAL;MIL;ÚLTIMO;${year}-01-01;${year}-09-30;${code};${desc};${now};S`,
+            `${A};${year}-09-30;1;EMPRESA;1;ITR;REAL;MIL;PENÚLTIMO;${year - 1}-01-01;${year - 1}-09-30;${code};${desc};${before};S`,
+          ]),
           `${A};${year}-09-30;1;EMPRESA;1;ITR;REAL;MIL;PENÚLTIMO;${year - 1}-01-01;${year - 1}-09-30;3.11;Lucro/Prejuízo Consolidado do Período;80;S`,
+        ].join('\n'),
+        'latin1',
+      ),
+    },
+    {
+      name: `itr_cia_aberta_BPP_con_${year}.csv`,
+      data: Buffer.from(
+        [
+          DRE_HEAD.replace('DT_INI_EXERC;', ''),
+          `${A};${year}-09-30;1;EMPRESA;1;ITR;REAL;MIL;ÚLTIMO;${year}-09-30;2.03;Patrimônio Líquido Consolidado;9200;S`,
+          `${A};${year}-09-30;1;EMPRESA;1;ITR;REAL;MIL;ÚLTIMO;${year}-09-30;2.03.09;Participação dos Acionistas Não Controladores;1200;S`,
+        ].join('\n'),
+        'latin1',
+      ),
+    },
+    {
+      name: `itr_cia_aberta_composicao_capital_${year}.csv`,
+      data: Buffer.from(
+        [
+          'CNPJ_CIA;DT_REFER;VERSAO;DENOM_CIA;QT_ACAO_ORDIN_CAP_INTEGR;QT_ACAO_PREF_CAP_INTEGR;QT_ACAO_TOTAL_CAP_INTEGR;QT_ACAO_ORDIN_TESOURO;QT_ACAO_PREF_TESOURO;QT_ACAO_TOTAL_TESOURO',
+          `${A};${year}-09-30;1;EMPRESA;1050000;0;1050000;50000;0;50000`,
         ].join('\n'),
         'latin1',
       ),
@@ -37,7 +62,7 @@ const itrZip = (year: number) =>
   ]);
 const dfpZip = (year: number) =>
   buildZip([
-    { name: `dfp_cia_aberta_DRE_con_${year}.csv`, data: Buffer.from([DRE_HEAD, dre(year, '3.11', 'Lucro/Prejuízo Consolidado do Período', 100 + year - 2020, year), dre(year - 1, '3.11', 'Lucro/Prejuízo Consolidado do Período', 100 + year - 1 - 2020, year)].join('\n'), 'latin1') },
+    { name: `dfp_cia_aberta_DRE_con_${year}.csv`, data: Buffer.from([DRE_HEAD, dre(year, '3.11', 'Lucro/Prejuízo Consolidado do Período', 100 + year - 2020, year), dre(year, '3.11.01', 'Atribuído a Sócios da Empresa Controladora', 100 + year - 2020, year), dre(year, '3.99.01.01', 'ON', (100 + year - 2020) / 1000, year), dre(year - 1, '3.11', 'Lucro/Prejuízo Consolidado do Período', 100 + year - 1 - 2020, year)].join('\n'), 'latin1') },
     { name: `dfp_cia_aberta_DRE_ind_${year}.csv`, data: Buffer.from([DRE_HEAD].join('\n'), 'latin1') },
   ]);
 function cotahistZip(month: string): Buffer {
@@ -85,7 +110,7 @@ const fakeDb = (companies: Array<Record<string, unknown>> = []) => {
       return { count: data.length };
     }),
     aggregate: vi.fn(async () => ({
-      _count: { _all: state[key].length },
+      _count: { _all: state[key].length, bookPerShare: state[key].filter((r) => r.bookPerShare).length },
       _max: { updatedAt: state[key].length ? new Date(Math.max(...state[key].map((r) => (r.updatedAt as Date).getTime()))) : null },
     })),
     findMany: vi.fn(async ({ where }: { where: Record<string, { in: string[] }> }) => {
@@ -141,6 +166,17 @@ describe('refreshStockData', () => {
     expect(state.ttm).toEqual([expect.objectContaining({ cnpj: A, periodEnd: new Date('2026-09-30T00:00:00Z'), netIncome: 115 })]);
   });
 
+  it('keeps the book value of a share, from the shares in circulation of the same quarter (Graham e Gordon 04)', async () => {
+    const { db, state } = fakeDb();
+    const { fetch } = fakeFetch({ missing: ['dfp_cia_aberta_2026'] });
+    await refreshStockData({ fetch, db, today: () => '2026-12-08' });
+    // R$ 9.200 mil of equity less R$ 1.200 mil of the minorities, over 1.000.000 shares (the 50.000 in treasury are out).
+    expect(state.ttm[0]).toMatchObject({ controllersIncome: 115, bookPerShare: 8 });
+    expect(state.ttm[0]).not.toHaveProperty('controllersEquity');
+    expect(state.years.at(-1)).toMatchObject({ year: 2025, controllersIncome: 105 });
+    expect(state.years.at(-1)).not.toHaveProperty('controllersEquity');
+  });
+
   it('in the first months of the year, without the ITR of the year yet, reads the one of the year before', async () => {
     const { db } = fakeDb();
     const { fetch, calls } = fakeFetch({ missing: ['dfp_cia_aberta_2027', 'itr_cia_aberta_2027'] });
@@ -183,7 +219,7 @@ describe('startStockData', () => {
     const schedule = vi.fn();
     const weekly = ok();
     const filled = fakeDb([{ ticker: 'TEST3', updatedAt: new Date(NOW) }]);
-    filled.state.ttm.push({ cnpj: A, updatedAt: new Date(NOW) }); // fresh: nothing to load at boot
+    filled.state.ttm.push({ cnpj: A, bookPerShare: 8, updatedAt: new Date(NOW) }); // fresh: nothing to load at boot
     await startStockData({ schedule, refresh: weekly, db: filled.db, now: () => NOW });
     expect(STOCK_DATA_CRON).toBe('30 6 * * 3'); // Wednesdays at 06:30 UTC; the FIIs ride on Mondays
     expect(schedule).toHaveBeenCalledWith(STOCK_DATA_CRON, expect.any(Function));
@@ -197,9 +233,17 @@ describe('startStockData', () => {
     expect(empty).toHaveBeenCalledTimes(1);
     const fresh = ok();
     const withTtm = fakeDb([{ ticker: 'TEST3', updatedAt: new Date(NOW - 2 * 86_400_000) }]);
-    withTtm.state.ttm.push({ cnpj: A, updatedAt: new Date(NOW - 2 * 86_400_000) });
+    withTtm.state.ttm.push({ cnpj: A, bookPerShare: 8, updatedAt: new Date(NOW - 2 * 86_400_000) });
     await startStockData({ refresh: fresh, db: withTtm.db, now: () => NOW });
     expect(fresh).not.toHaveBeenCalled();
+  });
+
+  it('also fills them when no company has its book value yet (Graham e Gordon 04), as right after the deploy that adds it', async () => {
+    const refresh = ok();
+    const old = fakeDb([{ ticker: 'TEST3', updatedAt: new Date(NOW - 2 * 86_400_000) }]);
+    old.state.ttm.push({ cnpj: A, updatedAt: new Date(NOW - 2 * 86_400_000) });
+    await startStockData({ refresh, db: old.db, now: () => NOW });
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   it('also fills them when the twelve months (L21b) are still empty, as right after the deploy that adds them', async () => {
@@ -214,17 +258,17 @@ describe('startStockData', () => {
 describe('loadStockRuleData', () => {
   it('the company of each ticker, its years (numbers) and the latest quote', async () => {
     const { db, state } = fakeDb([
-      { ticker: 'TEST3', cnpj: A, shareClass: 'ON', segment: 'Novo Mercado', listingStart: new Date('2010-01-04T00:00:00Z'), fcaRef: new Date('2026-01-01T00:00:00Z'), liquidityMonth: '2026-11', avgDailyLiquidity: '12000000.00' },
+      { ticker: 'TEST3', cnpj: A, shareClass: 'ON', segment: 'Novo Mercado', listingStart: new Date('2010-01-04T00:00:00Z'), fcaRef: new Date('2026-01-01T00:00:00Z'), liquidityMonth: '2026-11', avgDailyLiquidity: '12000000.00', unitOn: null, unitPn: null },
     ]);
-    state.years.push({ cnpj: A, year: 2025, revenue: '1000.00', ebit: '200.00', netIncome: '150.00', equity: '1200.00', loans: null, cash: null, dividends: '-50.00', epsOn: '1.50000000', epsPn: null });
-    state.ttm.push({ cnpj: A, periodEnd: new Date('2026-09-30T00:00:00Z'), revenue: '1100.00', ebit: null, netIncome: '160.00', equity: '1300.00', loans: null, cash: null, epsOn: '1.6000000000', epsPn: null });
+    state.years.push({ cnpj: A, year: 2025, revenue: '1000.00', ebit: '200.00', netIncome: '150.00', equity: '1200.00', loans: null, cash: null, dividends: '-50.00', epsOn: '1.50000000', epsPn: null, controllersIncome: '140.00' });
+    state.ttm.push({ cnpj: A, periodEnd: new Date('2026-09-30T00:00:00Z'), revenue: '1100.00', ebit: null, netIncome: '160.00', equity: '1300.00', loans: null, cash: null, epsOn: '1.6000000000', epsPn: null, controllersIncome: '145.00', bookPerShare: '7.00000000' });
     const quotes = { findFirst: vi.fn(async () => ({ close: '18.000000', date: new Date('2026-12-04T00:00:00Z') })) };
     const data = await loadStockRuleData(['TEST3', 'NONE3'], { ...(db as object), assetQuote: quotes } as never);
     expect(data.get('TEST3')).toEqual({
       kind: 'stock',
-      company: { ticker: 'TEST3', cnpj: A, shareClass: 'ON', segment: 'Novo Mercado', listingStart: '2010-01-04', fcaRef: '2026-01-01', liquidityMonth: '2026-11', avgDailyLiquidity: 12_000_000 },
-      years: [{ cnpj: A, year: 2025, revenue: 1000, ebit: 200, netIncome: 150, equity: 1200, loans: null, cash: null, dividends: -50, epsOn: 1.5, epsPn: null }],
-      ttm: { cnpj: A, periodEnd: '2026-09-30', revenue: 1100, ebit: null, netIncome: 160, equity: 1300, loans: null, cash: null, epsOn: 1.6, epsPn: null },
+      company: { ticker: 'TEST3', cnpj: A, shareClass: 'ON', segment: 'Novo Mercado', listingStart: '2010-01-04', fcaRef: '2026-01-01', liquidityMonth: '2026-11', avgDailyLiquidity: 12_000_000, unitOn: null, unitPn: null },
+      years: [{ cnpj: A, year: 2025, revenue: 1000, ebit: 200, netIncome: 150, equity: 1200, loans: null, cash: null, dividends: -50, epsOn: 1.5, epsPn: null, controllersIncome: 140 }],
+      ttm: { cnpj: A, periodEnd: '2026-09-30', revenue: 1100, ebit: null, netIncome: 160, equity: 1300, loans: null, cash: null, epsOn: 1.6, epsPn: null, controllersIncome: 145, bookPerShare: 7 },
       quote: { close: 18, date: '2026-12-04' },
     });
     expect(data.get('NONE3')).toMatchObject({ kind: 'stock', company: null, years: [], ttm: null });

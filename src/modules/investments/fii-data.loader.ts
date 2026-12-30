@@ -3,6 +3,7 @@ import { createInflateRaw } from 'node:zlib';
 import { prisma } from '../../shared/db/prisma.js';
 import { openZip, type ZipArchive } from '../../shared/xlsx/zip.js';
 import { cotahistReader, fiiDataFromCvm, type CotahistLiquidity, type FiiFund, type FiiMonth } from './fii-data.js';
+import { loadRealRate } from './treasury-rate.js';
 import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
 /**
@@ -220,20 +221,22 @@ export interface LoadedRuleData {
   fund: FiiFund | null;
   months: FiiMonth[];
   quote: { close: number; date: string } | null;
+  realRate: { date: string; ratePct: number } | null;
 }
 
 const n = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 const day = (v: unknown): string | null => (v instanceof Date ? v.toISOString().slice(0, 10) : null);
 
 /** What the rules need for each ticker: its fund, its informes and the latest quote the app has. */
-export async function loadRuleData(tickers: readonly string[], db: Pick<typeof prisma, 'fiiFund' | 'fiiMonthly' | 'assetQuote'> = prisma): Promise<Map<string, LoadedRuleData>> {
+export async function loadRuleData(tickers: readonly string[], db: Pick<typeof prisma, 'fiiFund' | 'fiiMonthly' | 'assetQuote' | 'treasuryRealRate'> = prisma): Promise<Map<string, LoadedRuleData>> {
   const out = new Map<string, LoadedRuleData>();
   const list = [...new Set(tickers.map((t) => t.trim().toUpperCase()).filter(Boolean))];
   if (list.length === 0) return out;
-  const [funds, months, quotes] = await Promise.all([
+  const [funds, months, quotes, realRate] = await Promise.all([
     db.fiiFund.findMany({ where: { ticker: { in: list } } }),
     db.fiiMonthly.findMany({ where: { ticker: { in: list } } }),
     Promise.all(list.map((ticker) => db.assetQuote.findFirst({ where: { ticker }, orderBy: { date: 'desc' }, select: { close: true, date: true } }))),
+    loadRealRate(db),
   ]);
   list.forEach((ticker, i) => {
     const f = (funds as Array<Record<string, unknown>>).find((x) => x.ticker === ticker);
@@ -266,6 +269,7 @@ export async function loadRuleData(tickers: readonly string[], db: Pick<typeof p
           adminFee: n(m.adminFee),
         })),
       quote: q ? { close: Number(q.close), date: day(q.date)! } : null,
+      realRate,
     });
   });
   return out;

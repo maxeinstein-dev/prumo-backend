@@ -108,7 +108,7 @@ describe.skipIf(!adminUrl)('industry and analysis type, on a real database', () 
 
   it('fixed income has no industry, no type and nothing to look at', async () => {
     expect(await analysis.positionAnalysis(await service.loadPosition(cdb))).toEqual({
-      positionId: cdb, assetClass: 'FIXED_INCOME', industry: null, sameIndustry: { held: 0, studied: 0 }, type: null, types: [], focus: [], profitFalling: null,
+      positionId: cdb, assetClass: 'FIXED_INCOME', industry: null, sameIndustry: { held: 0, studied: 0 }, type: null, types: [], focus: [], profitFalling: null, gordon: null, premises: null,
     });
   });
 
@@ -125,13 +125,34 @@ describe.skipIf(!adminUrl)('industry and analysis type, on a real database', () 
   it('what to look at first comes with its number, or why there is none', async () => {
     await prisma.stockCompany.create({ data: { ticker: 'BAZU4', cnpj: '11.111.111/0001-01', shareClass: 'PN', fcaRef: new Date('2026-01-01') } });
     await prisma.stockYear.create({ data: { cnpj: '11.111.111/0001-01', year: 2025, netIncome: 1000, equity: 8000 } });
-    await prisma.stockTtm.create({ data: { cnpj: '11.111.111/0001-01', periodEnd: new Date('2026-09-30'), netIncome: 800, equity: 8000 } });
+    await prisma.stockTtm.create({ data: { cnpj: '11.111.111/0001-01', periodEnd: new Date('2026-09-30'), netIncome: 800, equity: 8000, epsPn: 2, bookPerShare: 20 } });
+    await prisma.assetQuote.create({ data: { ticker: 'BAZU4', date: new Date('2026-12-01T00:00:00Z'), close: 30, source: 'brapi' } });
     const a = await analysis.positionAnalysis(await service.loadPosition(bank));
     expect(a.focus).toEqual([
       { indicator: 'ROE_12M', value: 10, ref: '2026-09-30', missing: null },
-      { indicator: 'STOCK_PRICE_TO_BOOK', value: null, ref: null, missing: 'no_source' },
+      { indicator: 'STOCK_PRICE_TO_BOOK', value: 1.5, ref: '2026-09-30', missing: null },
     ]);
     expect(a.profitFalling).toEqual({ year: 2025, periodEnd: '2026-09-30', changePct: -20 });
+  });
+
+  it('a warehouse FII: its DY less the Tesouro IPCA+, and the range of Gordon once its owner types the premises', async () => {
+    const month = (i: number) => {
+      const d = new Date();
+      return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1 - i, 1)).toISOString().slice(0, 7);
+    };
+    // 12 x 1% x R$ 10 = R$ 1.20 a quota, at R$ 10: 12%.
+    await prisma.fiiMonthly.createMany({ data: Array.from({ length: 12 }, (_, i) => ({ ticker: 'GALP11', month: month(i), dividendYield: 0.01, navPerShare: 10 })) });
+    await prisma.assetQuote.create({ data: { ticker: 'GALP11', date: new Date(), close: 10, source: 'brapi' } });
+    await prisma.treasuryRealRate.create({ data: { date: new Date(Date.now() - 2 * 86_400_000), maturity: new Date('2035-05-15'), ratePct: 6 } });
+    const of = async () => analysis.positionAnalysis(await service.loadPosition(warehouse));
+    expect(await of()).toMatchObject({ focus: [{ indicator: 'DY_MINUS_IPCA', value: 6, missing: null }], gordon: null, premises: null });
+
+    await analysis.savePremises(householdId, me, { riskPoints: 3, growthPct: 1 });
+    // 1.20 x 1.01 / (10% - 1%) = 13.47; / (8% - 1%) = 17.31.
+    expect(await of()).toMatchObject({ premises: { riskPoints: 3, growthPct: 1 }, gordon: { requiredPct: 9, ipcaPct: null, lowCents: 1347, highCents: 1731 } });
+    expect(await analysis.getPremises(householdId, other)).toBeNull();
+    await expect(analysis.savePremises(householdId, me, { riskPoints: 99, growthPct: 1 })).rejects.toThrow(/0 to 30/);
+    await expect(analysis.savePremises(householdId, '00000000-0000-4000-8000-000000000000', { riskPoints: 3, growthPct: 1 })).rejects.toThrow(/member/);
   });
 
   it('a question that does not serve the type leaves the rating: 1 yes of 1, not of 2', async () => {
