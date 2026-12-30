@@ -14,6 +14,8 @@ vi.mock('../../shared/db/prisma.js', async () => {
   const { PrismaClient } = await import('../../generated/prisma/client.js');
   const { PrismaPg } = await import('@prisma/adapter-pg');
   const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+  // Dropping the scratch database WITH (FORCE) ends the pool's connections (57P01): expected there, not an error of the run
+  pool.on('error', () => undefined);
   return { prisma: new PrismaClient({ adapter: new PrismaPg(pool) }), testPool: pool };
 });
 
