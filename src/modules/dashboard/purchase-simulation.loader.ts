@@ -2,9 +2,8 @@ import { prisma } from '../../shared/db/prisma.js';
 import { AppError, CodedError, NotFoundError } from '../../shared/errors/index.js';
 import { addMonths, effectiveMonth, effectiveMonthRangeWhere, monthDistance } from '../../shared/utils/competence.js';
 import { effectiveClosingDay } from '../accounts/closing-day.js';
-import { isCashAccountType } from '../accounts/money-definitions.js';
 import { INVESTMENT_CONTRIBUTION_WHERE, NOT_INVOICE_PAYMENT } from '../budgets/budget-spending.js';
-import { deductionCents, loadTheirShares, type TheirShare } from '../people/own-share.js';
+import { deductionCents, loadTheirShares } from '../people/own-share.js';
 import { defaultSplitParts } from '../recurring-transactions/default-split.js';
 import { dayString } from '../recurring-transactions/recurring-dates.js';
 import { pickEffectiveBudgets, monthStartOf } from '../budgets/budget-effective.js';
@@ -17,6 +16,7 @@ import { compareOffers } from '../investments/fixed-income-rates.js';
 import { readMarketLevels, readTaxRates } from '../investments/portfolio.loader.js';
 import { collectCashFlowEvents, recurrenceEvents } from './cash-flow.loader.js';
 import { checkEnd, comparePurchase, installmentDueDates, type ComparisonInput } from './purchase-comparison.js';
+import { usualSpending } from './usual-spending.js';
 import { AVERAGE_MONTHS, buildPurchaseSimulation, splitInstallmentCents, type PurchaseSimulation, type PurchaseYield } from './purchase-simulation.js';
 import { NOT_BALANCE_ADJUSTMENT_WHERE } from '../transactions/balance-adjustment.js';
 
@@ -71,44 +71,6 @@ async function loadAccount(householdId: string, today: string, end: string): Pro
     if (error instanceof AppError && error.code === 'CASH_FLOW_CURRENCIES_DIFFER') return null;
     throw error;
   }
-}
-
-interface PastRow {
-  id: string;
-  type: string;
-  amount: { toNumber(): number };
-  date: Date;
-  competenceMonth: string | null;
-  recurringTransactionId: string | null;
-  installmentId: string | null;
-  totalInstallments: number | null;
-  refundOfTransactionId: string | null;
-  account: { type: string } | null;
-}
-
-/**
- * The usual spending of a month that the cash flow does not know: my part of the past purchases on a cash account or a
- * card, refunds taken off. Out: what a recurrence or an installment series brings (the cash flow already has its next
- * ones) and the refunds of those. The average starts at the first past month with an expense, so a new household is not
- * divided by months it did not use the app.
- */
-function everydaySpending(past: readonly PastRow[], theirShares: ReadonlyMap<string, TheirShare>, lastMonth: string): { monthlyCents: number; months: number } {
-  const expenses = past.filter((r) => r.type === 'EXPENSE');
-  if (expenses.length === 0) return { monthlyCents: 0, months: 0 };
-  const known = (r: PastRow): boolean => Boolean(r.recurringTransactionId || r.installmentId || r.totalInstallments);
-  const knownIds = new Set(expenses.filter(known).map((r) => r.id));
-  let total = 0;
-  for (const row of past) {
-    if (row.type !== 'EXPENSE' && row.type !== 'INCOME') continue; // an aporte is not everyday spending
-    if (!row.account || !(isCashAccountType(row.account.type) || row.account.type === 'CREDIT')) continue;
-    if (known(row) || (row.refundOfTransactionId && knownIds.has(row.refundOfTransactionId))) continue;
-    const share = theirShares.get(row.id);
-    const mine = cents(row.amount) - (share ? deductionCents(share) : 0);
-    total += row.type === 'INCOME' ? -mine : mine;
-  }
-  const firstMonth = expenses.map((r) => effectiveMonth(r)).reduce((a, b) => (a < b ? a : b));
-  const months = monthDistance(firstMonth, lastMonth) + 1;
-  return { monthlyCents: Math.max(0, Math.round(total / months)), months };
 }
 
 /** Last day of a 'YYYY-MM' month, 'YYYY-MM-DD'. */
@@ -192,7 +154,7 @@ export async function loadPurchaseSimulation(params: PurchaseSimulationParams): 
     }
   }
 
-  const everyday = everydaySpending(rows.filter((row) => effectiveMonth(row) <= averageTo), theirShares, averageTo);
+  const everyday = usualSpending(rows.filter((row) => effectiveMonth(row) <= averageTo), theirShares, averageTo, { everydayOnly: true });
 
   // What the recurrences have not generated yet, from today to the last month shown
   const forecastByMonth = new Map<string, Map<string, number>>();

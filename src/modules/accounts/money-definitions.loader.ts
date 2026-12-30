@@ -2,7 +2,7 @@ import { prisma } from '../../shared/db/prisma.js';
 import { AccountType } from '../../shared/enums/index.js';
 import type { InvoiceAllocation } from '../transactions/credit-card-invoice.service.js';
 import { getCardDebt } from '../transactions/credit-card-commitment.js';
-import { goalIdsWithOpenPositions } from '../investments/investments.goals.js';
+import { goalIdsWithOwnValue } from '../savings-goals/savings-goals.values.js';
 import { buildCardDebtSummary, goalInInvestments, goalsHeldCents, moneyInAccountsCents, type CardDebtSummary } from './money-definitions.js';
 
 const cents = (d: { toNumber(): number }): number => Math.round(d.toNumber() * 100);
@@ -33,7 +33,8 @@ export async function loadCardDebtSummary(householdId: string, today: string): P
  */
 export async function loadGoalsHeld(householdId: string): Promise<{ cents: number; count: number; inInvestmentsCount: number }> {
   const rows = await prisma.savingsGoal.findMany({ where: { householdId }, select: { id: true, accountId: true, currentAmount: true } });
-  const withPositions = await goalIdsWithOpenPositions(rows.map((g) => g.id));
+  // A savings of the bank linked to a goal is counted by the net worth as a reserve, never here too
+  const withPositions = await goalIdsWithOwnValue(rows.map((g) => g.id));
   // the investment accounts are the ones the investments of the accumulated already hold (net worth: every active one)
   const investmentAccounts = await prisma.account.findMany({ where: { householdId, isActive: true, type: AccountType.INVESTMENT }, select: { id: true } });
   const investmentIds = new Set(investmentAccounts.map((a) => a.id));

@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 const EXCEPTIONS: Record<string, string> = {
   'modules/categories/categories.merge.service.ts::run': 'the merge itself: it holds the category rows FOR UPDATE and re-points the references',
   'modules/accounts/accounts.service.ts::transferBetweenAccounts': 'writes the fixed system names TRANSFER/ALLOCATION, never a custom id',
+  'modules/captures/captures.savings.ts::confirmSavingsMove': 'writes the fixed system name TRANSFER, never a custom id',
   'modules/accounts/accounts.service.ts::adjustBalance': 'writes the system names OTHER_INCOME/OTHER_EXPENSES by sign, never a custom id',
   'modules/transactions/credit-card-invoice.service.ts::payCreditCardInvoice': 'writes the fixed system name OTHER_EXPENSES',
   'modules/transactions/transactions.service.ts::createTransfer': 'writes the fixed system name TRANSFER',

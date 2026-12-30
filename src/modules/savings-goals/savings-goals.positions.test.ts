@@ -7,7 +7,7 @@ const db = vi.hoisted(() => {
     savingsGoal: { findUnique: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() },
     savingsGoalContribution: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), delete: vi.fn() },
     account: { findFirst: vi.fn(), findMany: vi.fn() },
-    investmentPosition: { findMany: vi.fn() },
+    investmentPosition: { findMany: vi.fn() }, openFinanceSavings: { findMany: async () => [] },
     investmentMovement: { findMany: vi.fn() },
     assetQuote: { findMany: vi.fn() },
     indexRate: { findMany: vi.fn() },

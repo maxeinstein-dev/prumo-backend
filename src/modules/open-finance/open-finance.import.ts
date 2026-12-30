@@ -10,6 +10,8 @@
  *   them together, see capture-transfer).
  * - The savings' yield becomes one income draft per day it comes in, with Prumo's share only (open-finance.savings),
  *   from the start of the import on; none when the share is unknown or rounds to zero.
+ * - A move into (or out of) a savings of a goal becomes a draft of its own (kind SAVINGS_MOVE, captures.savings.ts), and
+ *   each reading stores the estimate of every savings; a connection that is not read leaves the last one as it was.
  * - An item whose authorization expired is not read; its links keep the reason in `last_error`.
  *
  * - A Pix of a bank account whose notification (or Mercado Pago e-mail) is still waiting in the box completes that
@@ -35,7 +37,7 @@ import { effectiveAccountRules } from '../captures/capture-bank-accounts.js';
 import { bankMergePairs, bankOf, mergedReading, outsideAccountMerge, type MergeBankLine } from '../captures/capture-bank-merge.js';
 import { readingOf } from '../captures/capture-pairing.js';
 import { adjustOf } from '../captures/capture-adjust.js';
-import { estimatedSavingsBalance, splitYieldsByDay, type SavingsConfig } from './open-finance.savings.js';
+import { ANCHOR_LAG_DAYS, estimatedSavingsBalance, savingsMovesOfGoals, splitYieldsByDay, type SavingsConfig } from './open-finance.savings.js';
 import type { PluggyClient } from './pluggy.client.js';
 
 export const IMPORT_DAYS = 30;
@@ -45,6 +47,7 @@ const DRAFT_TITLE = 'Open Finance';
 
 export interface ImportDb extends AnalyzeDb {
   openFinanceLink: AnalyzeDb['openFinanceLink'] & { update(args: unknown): Promise<unknown> };
+  openFinanceSavings: AnalyzeDb['openFinanceSavings'] & { update(args: unknown): Promise<unknown> };
   transactionExternalRef: {
     findMany(args: unknown): Promise<Array<{ ref: string; transactionId: string }>>;
     createMany(args: { data: Array<Record<string, unknown>>; skipDuplicates?: boolean }): Promise<unknown>;
@@ -146,6 +149,7 @@ export async function importOpenFinance(input: {
     client: input.client,
     from,
     to: today,
+    coverSavings: true,
     handled: (line) => referencedLines.has(line.id) || knownDrafts.has(draftKey(line.id)),
     takenTransactionIds: new Set(knownRefs.map((r) => r.transactionId)),
   });
@@ -265,13 +269,25 @@ export async function importOpenFinance(input: {
     });
     transferDrafts++;
   }
+  // Money put into, or taken out of, a savings of a goal: it changes the account and is neither spending nor income.
+  for (const { line, savings: config } of savingsMovesOfGoals(analysis.lines, savings)) {
+    if (!draftable(line) || referencedLines.has(line.id) || knownDrafts.has(draftKey(line.id))) continue;
+    const description = `${line.cents < 0 ? 'Guardado em' : 'Retirado de'} ${config.name}`;
+    captures.push({
+      dedupKey: draftKey(line.id),
+      text: line.description,
+      postedAt: postedAt(line.date),
+      parsed: reading(line, { kind: 'SAVINGS_MOVE', description, savingsName: config.name, savingsId: config.id }),
+    });
+    drafts++;
+  }
   // The savings' yield: one income draft per day it comes in, with Prumo's share (decision of 27/11/2026), from the
   // start of the import on. None when the share is unknown or rounds to zero.
   for (const link of analysis.readLinks) {
     const start = startOf.get(link.pluggyAccountId)!;
-    const mine = analysis.lines.filter((l) => l.pluggyAccountId === link.pluggyAccountId);
+    const mine = analysis.savingsLines.filter((l) => l.pluggyAccountId === link.pluggyAccountId);
     for (const day of splitYieldsByDay(mine, savings)) {
-      if (day.date < start || !day.prumoCents || day.prumoCents <= 0) continue;
+      if (day.date < start || day.date < from || !day.prumoCents || day.prumoCents <= 0) continue;
       const key = yieldKey(link.accountId, day.date);
       if (knownDrafts.has(key)) continue;
       const [y, m, d] = day.date.split('-');
@@ -373,18 +389,36 @@ export async function importOpenFinance(input: {
   const bankBalances = new Map<string, { balance: number; estimated: boolean }>();
   const named = (config: SavingsConfig, pluggyAccountId: string) => {
     const names = new Set([config.name, ...config.aliases].map(foldName));
-    return analysis.lines.some((l) => l.pluggyAccountId === pluggyAccountId && l.kind === 'savings' && l.savingsName && names.has(foldName(l.savingsName)));
+    return analysis.savingsLines.some((l) => l.pluggyAccountId === pluggyAccountId && l.kind === 'savings' && l.savingsName && names.has(foldName(l.savingsName)));
   };
-  const withSavings = [...new Set(analysis.lines.filter((l) => l.kind === 'savings').map((l) => l.pluggyAccountId))];
+  // (their yield counts as one: a savings nobody touches for weeks still yields)
+  const withSavings = [...new Set(analysis.savingsLines.filter((l) => l.kind === 'savings' || l.kind === 'yield').map((l) => l.pluggyAccountId))];
+  const livesIn = (config: SavingsConfig, pluggyAccountId: string): boolean =>
+    named(config, pluggyAccountId) || (withSavings.length === 1 && withSavings[0] === pluggyAccountId && !analysis.readLinks.some((other) => named(config, other.pluggyAccountId)));
+
+  // The estimate of each savings read now, and the support balance the next readings start from.
+  const lagged = ymd(new Date(now.getTime() - ANCHOR_LAG_DAYS * DAY_MS));
+  for (const config of savings) {
+    const link = analysis.readLinks.find((l) => livesIn(config, l.pluggyAccountId));
+    if (!config.id || !link) continue;
+    const mine = analysis.savingsLines.filter((l) => l.pluggyAccountId === link.pluggyAccountId);
+    const estimate = estimatedSavingsBalance(config, today, mine, savings);
+    if (estimate === null) continue;
+    const support = config.asOf && config.asOf < lagged ? estimatedSavingsBalance(config, lagged, mine, savings) : null;
+    await db.openFinanceSavings.update({
+      where: { id: config.id },
+      data: { estimatedBalance: estimate / 100, estimatedAt: now, ...(support !== null && { anchorBalance: support / 100, anchorDate: new Date(`${lagged}T00:00:00Z`) }) },
+    });
+  }
+
   for (const link of analysis.readLinks) {
     const accountBalance = analysis.accountBalances.get(link.pluggyAccountId);
     if (accountBalance === null || accountBalance === undefined) continue;
-    const mine = analysis.lines.filter((l) => l.pluggyAccountId === link.pluggyAccountId);
+    const mine = analysis.savingsLines.filter((l) => l.pluggyAccountId === link.pluggyAccountId);
     let cents = Math.round(accountBalance * 100);
     let estimated = false;
     for (const config of savings.filter((c) => c.inPrumo)) {
-      const lives = named(config, link.pluggyAccountId) || (withSavings.length === 1 && withSavings[0] === link.pluggyAccountId && !analysis.readLinks.some((other) => named(config, other.pluggyAccountId)));
-      if (!lives) continue;
+      if (!livesIn(config, link.pluggyAccountId)) continue;
       const estimate = estimatedSavingsBalance(config, today, mine, savings);
       if (estimate === null) continue;
       cents += estimate;

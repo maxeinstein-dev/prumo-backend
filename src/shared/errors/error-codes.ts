@@ -112,6 +112,8 @@ export const ERROR_CODES = {
   TRANSACTION_COMPETENCE_TYPE: { status: 400 },
   TRANSACTION_COMPETENCE_OUT_OF_RANGE: { status: 400, params: ['months'] },
   TRANSACTION_TYPE_CHANGE_NOT_ALLOWED: { status: 400 },
+  // Money moved to or from a savings: its amount and account are the bank's (delete it and confirm the draft again)
+  TRANSACTION_SAVINGS_MOVE_LOCKED: { status: 400 },
   TRANSACTION_BATCH_UNKNOWN_ACCOUNT: { status: 400 },
   TRANSACTION_NOT_SPLIT: { status: 400 },
   TRANSACTION_BUSY: { status: 409 },
@@ -205,6 +207,11 @@ export const ERROR_CODES = {
   CAPTURE_CONFIRMED_AS_OTHER: { status: 409 },
   CAPTURE_TRANSACTION_REMOVED: { status: 409 },
   CAPTURE_IS_XP: { status: 400 },
+  // Money put into a savings of a goal: never an expense nor an income (POST /captures/:id/confirm-savings)
+  CAPTURE_IS_SAVINGS_MOVE: { status: 400 },
+  CAPTURE_NOT_SAVINGS_MOVE: { status: 400 },
+  // The savings of the draft was removed, or its money is in the account balance again
+  CAPTURE_SAVINGS_GONE: { status: 409 },
   CAPTURE_REFUND_NOT_SETTLEMENT: { status: 400 },
   CAPTURE_SETTLEMENT_PERSON_INACTIVE: { status: 400, params: ['name'] },
   CAPTURE_INSTALLMENTS_ONLY_EXPENSE: { status: 400 },
@@ -523,6 +530,9 @@ export const ERROR_CODES = {
   OPEN_FINANCE_LINK_TAKEN: { status: 409 },
   OPEN_FINANCE_LINK_REPEATED: { status: 400 },
   OPEN_FINANCE_SAVINGS_NAME_REPEATED: { status: 400, params: ['name'] },
+  // A savings of a goal is kept apart from the account balance, and its estimate needs a balance to start from
+  OPEN_FINANCE_SAVINGS_GOAL_IN_ACCOUNT: { status: 400, params: ['name'] },
+  OPEN_FINANCE_SAVINGS_GOAL_NEEDS_BALANCE: { status: 400, params: ['name'] },
   OPEN_FINANCE_ITEM_NOT_FOUND: { status: 404 },
   // P49 ticket 21: why the last import could not read a connection, sent as items[].lastErrorCode in the 200 of
   // GET /open-finance/links (open-finance.links.ts › lastErrorCode), never thrown; the status is the one it would have.

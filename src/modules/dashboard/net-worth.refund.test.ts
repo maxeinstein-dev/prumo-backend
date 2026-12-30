@@ -9,6 +9,7 @@ vi.mock('../../shared/db/prisma.js', () => ({
     account: { findMany: vi.fn(async () => []) },
     accountValuation: { findMany: vi.fn(async () => []) },
     employment: { findMany: vi.fn(async () => []) },
+    openFinanceSavings: { findMany: vi.fn(async () => []) },
     transaction: {
       findMany: vi.fn(async () =>
         store.rows.map((r) => ({

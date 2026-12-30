@@ -445,6 +445,9 @@ model Transaction {
   // cash flow whatever the date or the amount of this row; deleting the employment keeps the row (SetNull). One row per event.
   payrollEmploymentId     String?         @map("payroll_employment_id") @db.Uuid
   payrollEventKey         String?         @map("payroll_event_key") @db.VarChar(80)
+  // Money put into (or taken out of) a savings linked to a goal: a TRANSFER with only the account side (fromAccountId, or
+  // toAccountId when taken back). The other side is not an account: its value comes from the bank reading.
+  openFinanceSavingsId    String?         @map("open_finance_savings_id") @db.Uuid
   createdAt               DateTime        @default(now()) @map("created_at")
   updatedAt               DateTime        @updatedAt @map("updated_at")
 
@@ -457,6 +460,7 @@ model Transaction {
   relatedAccount        Account?                 @relation("TransactionRelatedAccount", fields: [relatedEntityId], references: [id], onDelete: SetNull)
   recurringTransaction  RecurringTransaction?    @relation(fields: [recurringTransactionId], references: [id], onDelete: SetNull)
   payrollEmployment     Employment?              @relation(fields: [payrollEmploymentId], references: [id], onDelete: SetNull)
+  openFinanceSavings    OpenFinanceSavings?      @relation(fields: [openFinanceSavingsId], references: [id], onDelete: SetNull)
   linkMarks             RecurringLinkMark[]
   splits                TransactionSplit[] // Divisões da transação entre membros
   externalRefs          TransactionExternalRef[] // Linhas externas (ex.: OFX da fatura) que esta transação já representa
@@ -486,6 +490,7 @@ model Transaction {
   @@index([recurringTransactionId])
   @@index([installmentId])
   @@index([refundOfTransactionId])
+  @@index([openFinanceSavingsId])
   @@map("transactions")
 }
 
@@ -571,31 +576,32 @@ enum SavingsGoalKind {
 // `currentAmount` is what is kept; `monthlyContribution` (+ `contributionDay`) is the planned contribution of each month
 // (a PROVISION without it saves the rest evenly up to `dueMonth`, see modules/savings-goals/savings-goals.planning.ts).
 model SavingsGoal {
-  id                  String          @id @default(uuid()) @db.Uuid
-  householdId         String          @map("household_id") @db.Uuid
-  accountId           String?         @map("account_id") @db.Uuid
-  name                String
-  targetAmount        Decimal         @map("target_amount") @db.Decimal(15, 2)
-  currentAmount       Decimal         @default(0) @map("current_amount") @db.Decimal(15, 2)
-  targetDate          DateTime?       @map("target_date") @db.Date
-  kind                SavingsGoalKind @default(RESERVE)
-  monthlyContribution Decimal?        @map("monthly_contribution") @db.Decimal(15, 2)
-  contributionDay     Int?            @map("contribution_day")
-  dueMonth            String?         @map("due_month") @db.VarChar(7) // 'YYYY-MM'; PROVISION only
+  id                    String          @id @default(uuid()) @db.Uuid
+  householdId           String          @map("household_id") @db.Uuid
+  accountId             String?         @map("account_id") @db.Uuid
+  name                  String
+  targetAmount          Decimal         @map("target_amount") @db.Decimal(15, 2)
+  currentAmount         Decimal         @default(0) @map("current_amount") @db.Decimal(15, 2)
+  targetDate            DateTime?       @map("target_date") @db.Date
+  kind                  SavingsGoalKind @default(RESERVE)
+  monthlyContribution   Decimal?        @map("monthly_contribution") @db.Decimal(15, 2)
+  contributionDay       Int?            @map("contribution_day")
+  dueMonth              String?         @map("due_month") @db.VarChar(7) // 'YYYY-MM'; PROVISION only
   // RETIREMENT only (modules/savings-goals/savings-goals.retirement.ts): the income in the money of the month it was
   // typed, the real rate a year (%), and the age at the target date (a label: no birth date is kept).
-  retirementIncome      Decimal?      @map("retirement_income") @db.Decimal(15, 2)
-  retirementRealRate    Decimal?      @map("retirement_real_rate") @db.Decimal(5, 2)
-  retirementIncomeMonth String?       @map("retirement_income_month") @db.VarChar(7)
-  retirementAge         Int?          @map("retirement_age")
-  createdAt           DateTime        @default(now()) @map("created_at")
-  updatedAt           DateTime        @updatedAt @map("updated_at")
+  retirementIncome      Decimal?        @map("retirement_income") @db.Decimal(15, 2)
+  retirementRealRate    Decimal?        @map("retirement_real_rate") @db.Decimal(5, 2)
+  retirementIncomeMonth String?         @map("retirement_income_month") @db.VarChar(7)
+  retirementAge         Int?            @map("retirement_age")
+  createdAt             DateTime        @default(now()) @map("created_at")
+  updatedAt             DateTime        @updatedAt @map("updated_at")
 
   // Relations
   household           Household                 @relation(fields: [householdId], references: [id], onDelete: Cascade)
   account             Account?                  @relation(fields: [accountId], references: [id], onDelete: SetNull)
   contributions       SavingsGoalContribution[]
   investmentPositions InvestmentPosition[]
+  openFinanceSavings  OpenFinanceSavings[]
 
   // Indexes
   @@index([householdId])
@@ -1851,19 +1857,34 @@ model OpenFinanceLink {
 // they come from; each one keeps an approximate balance (registered by the user on a day, kept up to date by its named
 // moves) so the yield can be split. inPrumo = false: money outside Prumo (payments from it are ignored).
 model OpenFinanceSavings {
-  id            String    @id @default(uuid()) @db.Uuid
-  householdId   String    @map("household_id") @db.Uuid
-  name          String    @db.VarChar(80)
-  aliases       String[]  @default([])
-  inPrumo       Boolean   @default(true) @map("in_prumo")
-  approxBalance Decimal?  @map("approx_balance") @db.Decimal(15, 2)
-  balanceAsOf   DateTime? @map("balance_as_of") @db.Date
-  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id               String    @id @default(uuid()) @db.Uuid
+  householdId      String    @map("household_id") @db.Uuid
+  name             String    @db.VarChar(80)
+  aliases          String[]  @default([])
+  inPrumo          Boolean   @default(true) @map("in_prumo")
+  approxBalance    Decimal?  @map("approx_balance") @db.Decimal(15, 2)
+  balanceAsOf      DateTime? @map("balance_as_of") @db.Date
+  // Percent of the CDI it yields; null counts as 100 in the split of the bank's single yield line.
+  ratePercent      Decimal?  @map("rate_percent") @db.Decimal(6, 2)
+  // The goal it is part of (specs cofrinho-na-reserva). goalSince = the day it became the reserve: moves up to that day
+  // are of the account, later ones of the goal. It stays when the goal is deleted (the money is still the user's).
+  savingsGoalId    String?   @map("savings_goal_id") @db.Uuid
+  goalSince        DateTime? @map("goal_since") @db.Date
+  // Written by each reading of the bank: the estimate and when it was read, and a support balance some days behind, which
+  // the next estimates start from (the bank only lists the last weeks). Cleared when the registered balance changes.
+  estimatedBalance Decimal?  @map("estimated_balance") @db.Decimal(15, 2)
+  estimatedAt      DateTime? @map("estimated_at") @db.Timestamptz(3)
+  anchorBalance    Decimal?  @map("anchor_balance") @db.Decimal(15, 2)
+  anchorDate       DateTime? @map("anchor_date") @db.Date
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  household    Household     @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  savingsGoal  SavingsGoal?  @relation(fields: [savingsGoalId], references: [id], onDelete: SetNull)
+  transactions Transaction[]
 
   @@unique([householdId, name])
+  @@index([savingsGoalId])
   @@map("open_finance_savings")
 }
 

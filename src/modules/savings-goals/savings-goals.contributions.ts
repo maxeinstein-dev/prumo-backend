@@ -2,7 +2,7 @@ import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { CodedError, NotFoundError } from '../../shared/errors/index.js';
 import { plannedCentsFor, type GoalKind, type PlanGoal } from './savings-goals.planning.js';
-import { goalIdsWithOpenPositions } from '../investments/investments.goals.js';
+import { goalIdsWithOwnValue } from './savings-goals.values.js';
 
 /** A goal row as the planning code needs it (Decimal fields as Prisma returns them). */
 export interface GoalRow {
@@ -17,12 +17,12 @@ export interface GoalRow {
   dueMonth: string | null;
 }
 
-/** A goal with open investment positions linked is worth them (P21 L4): its kept amount is not edited by hand. */
+/** A goal with open investment positions or savings of the bank linked is worth them (P21 L4): its kept amount is not edited by hand. */
 export const POSITIONS_GOAL_MESSAGE =
   'This goal takes its value from the investment positions linked to it: it cannot receive contributions or have its current amount edited by hand';
 
-export async function assertNoLinkedPositions(db: Pick<Prisma.TransactionClient, 'investmentPosition'>, goalId: string): Promise<void> {
-  if ((await goalIdsWithOpenPositions([goalId], db as never)).size > 0) throw new CodedError('GOAL_HELD_IN_POSITIONS', POSITIONS_GOAL_MESSAGE);
+export async function assertNoLinkedPositions(db: Pick<Prisma.TransactionClient, 'investmentPosition' | 'openFinanceSavings'>, goalId: string): Promise<void> {
+  if ((await goalIdsWithOwnValue([goalId], db as never)).size > 0) throw new CodedError('GOAL_HELD_IN_POSITIONS', POSITIONS_GOAL_MESSAGE);
 }
 
 export const toCents = (n: number): number => Math.round(n * 100);

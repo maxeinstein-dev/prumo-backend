@@ -36,6 +36,9 @@ const replaceSavingsSchema = z.object({
           inPrumo: z.boolean(),
           approxBalance: z.number().finite().min(0).max(1e12).nullable().optional(),
           balanceAsOf: z.string().regex(YMD).nullable().optional(),
+          // Absent = an older screen: the savings keeps the goal and the rate it has
+          ratePercent: z.number().finite().positive().max(1000).nullable().optional(),
+          savingsGoalId: z.string().uuid().nullable().optional(),
         })
         .refine((s) => (s.approxBalance ?? null) === null === ((s.balanceAsOf ?? null) === null), {
           message: 'approxBalance and balanceAsOf go together',
@@ -256,7 +259,7 @@ export async function openFinanceRoutes(app: FastifyInstance) {
   /** GET /open-finance/savings : the household's savings (cofrinhos) register. */
   app.get('/savings', {
     schema: {
-      description: 'The savings (cofrinhos) of the household: name, aliases, whether it is Prumo money, approximate balance and its day',
+      description: 'The savings (cofrinhos) of the household: name, aliases, whether it is in the account balance, registered balance and its day, rate, the goal it is part of and the last estimate read from the bank',
       tags: ['Open Finance'],
       security: [{ bearerAuth: [] }],
       response: objectResponse,
@@ -271,7 +274,7 @@ export async function openFinanceRoutes(app: FastifyInstance) {
   /** PUT /open-finance/savings : replace the savings register (EDITOR+). A repeated name or alias is a 400. */
   app.put('/savings', {
     schema: {
-      description: 'Replace the savings (cofrinhos) register of the household (EDITOR+); approxBalance and balanceAsOf go together',
+      description: 'Replace the savings (cofrinhos) register of the household (EDITOR+); approxBalance and balanceAsOf go together. savingsGoalId makes it part of a goal (null takes it out, absent keeps it): it needs a balance and cannot be in the account balance',
       tags: ['Open Finance'],
       security: [{ bearerAuth: [] }],
       response: objectResponse,

@@ -12,7 +12,8 @@ import { assertNoLinkedPositions, planGoalOf, toCents, type GoalRow } from './sa
 import { retirementTargetCents } from './savings-goals.retirement.js';
 import { loadRetirementViews, type RetirementGoalRow, type RetirementView } from './savings-goals.retirement.loader.js';
 import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
-import { goalIdsWithOpenPositions, loadGoalPositionValues, type GoalPositionsValue } from '../investments/investments.goals.js';
+import { goalIdsWithOwnValue, loadGoalValues, type GoalValue } from './savings-goals.values.js';
+import { coverageOf, loadUsualSpending } from './savings-goals.coverage.js';
 
 const dayOf = (d: Date): string => d.toISOString().slice(0, 10);
 
@@ -90,9 +91,11 @@ export function thisMonthOf(goal: GoalRow, month: string, contributedCents: numb
  * stored `current_amount` is left alone and hidden): `remaining` never goes below zero and `percentage` is NOT capped,
  * since the market can take the goal past its target (the screen clamps the bar). Without it, nothing changes.
  *
+ * The savings of the bank linked to it are part of that value and come one by one in `savings`, always estimates.
+ *
  * With `retirement` (savings-goals.retirement.loader.ts) the target is the one of today, corrected by the inflation.
  */
-export function serializeGoal(goal: GoalWithPlan & Record<string, unknown>, positions: GoalPositionsValue | null = null, retirement: { targetCents: number; view: RetirementView } | null = null) {
+export function serializeGoal(goal: GoalWithPlan & Record<string, unknown>, positions: GoalValue | null = null, retirement: { targetCents: number; view: RetirementView } | null = null) {
   const target = retirement ? retirement.targetCents / 100 : goal.targetAmount.toNumber();
   const current = positions ? positions.valueCents / 100 : goal.currentAmount.toNumber();
   const percentage = target > 0 ? (current / target) * 100 : 0;
@@ -112,6 +115,7 @@ export function serializeGoal(goal: GoalWithPlan & Record<string, unknown>, posi
     valueDate: positions?.valueDate ?? null,
     estimated: positions?.estimated ?? false,
     noQuote: positions?.noQuote ?? false,
+    savings: (positions?.savings ?? []).map((s) => ({ id: s.id, name: s.name, balance: s.cents / 100, date: s.date, estimated: true })),
   };
 }
 
@@ -193,7 +197,7 @@ export async function getSavingsGoal(goalId: string, opts: { valued?: boolean } 
 
   // `valued: false` is for the routes that only need the household (permission check): no position is read
   if (opts.valued === false) return serializeGoal(goal as never);
-  return serializeGoal(goal as never, (await loadGoalPositionValues([goal.id])).get(goal.id) ?? null);
+  return serializeGoal(goal as never, (await loadGoalValues([goal.id])).get(goal.id) ?? null);
 }
 
 /**
@@ -223,15 +227,18 @@ export async function listSavingsGoals(query: ListSavingsGoalsQuery & { today?: 
   }
 
   const day = query.today ? dayOf(query.today) : saoPauloToday();
-  const values = await loadGoalPositionValues(goals.map((g) => g.id), day);
+  const values = await loadGoalValues(goals.map((g) => g.id), day);
   const retirements = await loadRetirementViews(goals as unknown as RetirementGoalRow[], values, day);
+
+  const spending = goals.some((g) => g.kind === 'EMERGENCY') ? await loadUsualSpending(householdId!, day.slice(0, 7)) : null;
 
   // The emergency reserve comes first: it has to be complete before any other goal
   const first = (g: { kind: string }): number => (g.kind === 'EMERGENCY' ? 0 : 1);
   return [...goals].sort((a, b) => first(a) - first(b)).map((goal) => {
     const e = inMonth.get(goal.id);
     const positions = values.get(goal.id) ?? null;
-    return { ...serializeGoal(goal as never, positions, retirements.get(goal.id) ?? null), thisMonth: thisMonthOf(goal as unknown as GoalRow, month, e?.cents ?? 0, e?.count ?? 0, positions !== null) };
+    const view = serializeGoal(goal as never, positions, retirements.get(goal.id) ?? null);
+    return { ...view, ...(spending && goal.kind === 'EMERGENCY' && { coverage: coverageOf(view, spending) }), thisMonth: thisMonthOf(goal as unknown as GoalRow, month, e?.cents ?? 0, e?.count ?? 0, positions !== null) };
   });
 }
 
@@ -242,8 +249,8 @@ export async function listSavingsGoals(query: ListSavingsGoalsQuery & { today?: 
  */
 export async function savingsSummary(householdId: string) {
   const goals = await prisma.savingsGoal.findMany({ where: { householdId, accountId: { not: null } } });
-  // A goal worth its investment positions marks no money inside an account balance: its value lives in the positions
-  const withPositions = await goalIdsWithOpenPositions(goals.map((g) => g.id));
+  // A goal worth its investment positions or savings marks no money inside an account balance: its value lives in the positions
+  const withPositions = await goalIdsWithOwnValue(goals.map((g) => g.id));
   const kept = allocatedCentsByAccount(goals.filter((g) => !withPositions.has(g.id)).map((g) => planGoalOf(g as unknown as GoalRow)));
   if (kept.size === 0) return { accounts: [] as Array<Record<string, unknown>>, totalAllocated: 0 };
   const accounts = await prisma.account.findMany({ where: { householdId, id: { in: [...kept.keys()] } }, orderBy: { name: 'asc' } });
@@ -275,7 +282,7 @@ export async function updateSavingsGoal(goalId: string, input: UpdateSavingsGoal
   }
 
   // A goal worth its positions has no current amount to edit, and the stored one (hidden) is not checked against the target
-  const fromPositions = (await goalIdsWithOpenPositions([goalId])).size > 0;
+  const fromPositions = (await goalIdsWithOwnValue([goalId])).size > 0;
   if (fromPositions && input.currentAmount !== undefined) await assertNoLinkedPositions(prisma, goalId);
 
   // Validate current amount doesn't exceed new target if both are being updated
@@ -341,7 +348,7 @@ export async function updateSavingsGoal(goalId: string, input: UpdateSavingsGoal
     },
   });
 
-  return serializeGoal(goal as never, (await loadGoalPositionValues([goalId])).get(goalId) ?? null);
+  return serializeGoal(goal as never, (await loadGoalValues([goalId])).get(goalId) ?? null);
 }
 
 /**

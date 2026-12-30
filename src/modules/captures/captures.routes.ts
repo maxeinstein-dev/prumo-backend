@@ -27,6 +27,7 @@ import {
   replaceAccountRulesSchema,
   replaceCardRulesSchema,
 } from './captures.schema.js';
+import { confirmSavingsMove } from './captures.savings.js';
 import * as capturesService from './captures.service.js';
 import * as xp from './captures.xp.js';
 import * as capturePayment from './captures.payment.js';
@@ -452,6 +453,24 @@ export async function captureRoutes(app: FastifyInstance) {
     await requireEditor(request, householdId);
 
     const result = await capturePayment.confirmCapturePayment({ householdId, userId: user.id }, id, input);
+    return reply.status(result.created ? 201 : 200).send({ success: true, data: result });
+  });
+
+  /** POST /captures/:id/confirm-savings : money put into, or taken out of, a savings of a goal. No body: all comes from the bank line. */
+  app.post('/:id/confirm-savings', {
+    ...jwt,
+    schema: {
+      ...jwtRoute,
+      description: 'Confirm the draft of money moved between an account and a savings linked to a goal (EDITOR+): a TRANSFER with only the account side, neither an expense nor an income. Idempotent: answers 200 with the transaction when it was already confirmed. 400 for any other capture; 409 when the savings is gone or its money is in the account balance.',
+      response: { 200: objectResponse, 201: objectResponse },
+    },
+  }, async (request, reply) => {
+    const { id } = captureIdParamSchema.parse(request.params);
+    const query = captureActionQuerySchema.parse(request.query);
+    const householdId = await resolveHousehold(request, query.householdId);
+    await requireEditor(request, householdId);
+
+    const result = await confirmSavingsMove(householdId, id);
     return reply.status(result.created ? 201 : 200).send({ success: true, data: result });
   });
 

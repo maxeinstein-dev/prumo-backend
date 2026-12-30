@@ -235,6 +235,11 @@
     "params": []
   },
   {
+    "code": "CAPTURE_IS_SAVINGS_MOVE",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "CAPTURE_IS_XP",
     "status": 400,
     "params": []
@@ -294,6 +299,11 @@
     ]
   },
   {
+    "code": "CAPTURE_NOT_SAVINGS_MOVE",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "CAPTURE_OVER_LIMIT",
     "status": 409,
     "params": []
@@ -321,6 +331,11 @@
   {
     "code": "CAPTURE_REFUND_NOT_SETTLEMENT",
     "status": 400,
+    "params": []
+  },
+  {
+    "code": "CAPTURE_SAVINGS_GONE",
+    "status": 409,
     "params": []
   },
   {
@@ -1065,6 +1080,20 @@
     "code": "OPEN_FINANCE_NOT_CONFIGURED",
     "status": 503,
     "params": []
+  },
+  {
+    "code": "OPEN_FINANCE_SAVINGS_GOAL_IN_ACCOUNT",
+    "status": 400,
+    "params": [
+      "name"
+    ]
+  },
+  {
+    "code": "OPEN_FINANCE_SAVINGS_GOAL_NEEDS_BALANCE",
+    "status": 400,
+    "params": [
+      "name"
+    ]
   },
   {
     "code": "OPEN_FINANCE_SAVINGS_NAME_REPEATED",
@@ -2182,6 +2211,11 @@
   },
   {
     "code": "TRANSACTION_REFUND_TARGET_NOT_PURCHASE",
+    "status": 400,
+    "params": []
+  },
+  {
+    "code": "TRANSACTION_SAVINGS_MOVE_LOCKED",
     "status": 400,
     "params": []
   },

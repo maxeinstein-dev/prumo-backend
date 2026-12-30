@@ -84,6 +84,19 @@ describe('computeAccountBalances', () => {
     });
   });
 
+  it('dinheiro guardado ou retirado de um cofrinho tem só o lado da conta', () => {
+    const result = computeAccountBalances(
+      accounts,
+      [
+        tx({ type: TransactionType.INCOME, amount: 500, accountId: BANK }),
+        tx({ type: TransactionType.TRANSFER, amount: 50, fromAccountId: BANK }),
+        tx({ type: TransactionType.TRANSFER, amount: 20, toAccountId: BANK }),
+      ],
+      [BANK]
+    );
+    expect(result.get(BANK)).toMatchObject({ totalBalance: 470, balance: 470 });
+  });
+
   it('não mexe em conta fora da lista de afetadas', () => {
     const result = computeAccountBalances(
       accounts,

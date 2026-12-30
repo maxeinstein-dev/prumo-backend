@@ -23,6 +23,10 @@ describe('canBeInvoicePayment', () => {
     expect(canBeInvoicePayment({ kind: 'PIX_OUT', type: 'EXPENSE', amountCents: null })).toBe(false);
     expect(canBeInvoicePayment(null)).toBe(false);
   });
+
+  it('money put into a savings of a goal cannot: it stays with the user', () => {
+    expect(canBeInvoicePayment({ ...reading('SAVINGS_MOVE', 12345), savingsId: 's1' })).toBe(false);
+  });
 });
 
 describe('invoiceMonthsAround', () => {

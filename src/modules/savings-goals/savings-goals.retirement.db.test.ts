@@ -154,6 +154,15 @@ describe.skipIf(!adminUrl)('retirement goal, on a real database', () => {
       expect(r.pace).toMatchObject({ months: 2, average: 5950 });
     });
 
+    it('a goal that had a typed target and no date becomes a retirement: the target comes from the income and the positions stay', async () => {
+      const g = await create({ kind: 'RESERVE', name: 'Futuro', targetAmount: 5000, targetDate: undefined, monthlyIncome: undefined, realRatePct: undefined, targetAge: undefined });
+      const p = await position(g.id);
+      await move(p.id, 'BUY', '2030-01-10', 10, 1000);
+      await goals.updateSavingsGoal(g.id, { kind: 'RETIREMENT', monthlyIncome: 1000, realRatePct: 5, targetDate: day('2050-03-01') }, TODAY);
+      expect(await only(g.id)).toMatchObject({ kind: 'RETIREMENT', targetAmount: 240000, currentAmount: 1000, positionsCount: 1, retirement: { status: 'contribute' } });
+      expect((await prisma.investmentPosition.findUniqueOrThrow({ where: { id: p.id } })).savingsGoalId).toBe(g.id);
+    });
+
     it('a study position linked to the goal is worth nothing and counts in nothing', async () => {
       const g = await create();
       await position(g.id, { study: true });

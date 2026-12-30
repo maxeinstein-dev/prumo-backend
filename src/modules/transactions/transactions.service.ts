@@ -1100,6 +1100,14 @@ async function updateTransactionOnce(
     throw new CodedError('INVOICE_PAYMENT_BY_PAY_ROUTE', PAYMENT_ONLY_BY_PAY_ROUTE);
   }
 
+  // Money moved to or from a savings of a goal: the amount and the account come from the bank line
+  if (isSavingsTransfer(existingTransaction)) {
+    const newAmount = input.amount !== undefined && input.amount !== existingTransaction.amount.toNumber();
+    if (newAmount || input.accountId || input.paid === false) {
+      throw new CodedError('TRANSACTION_SAVINGS_MOVE_LOCKED', 'The amount and the account of a savings move cannot be edited');
+    }
+  }
+
   // Validate new account if provided (and different from current)
   if (input.accountId && input.accountId !== existingTransaction.accountId) {
     const account = await prisma.account.findFirst({
@@ -1545,6 +1553,11 @@ async function deleteTransactionRow(transactionId: string, householdId: string, 
   }
 }
 
+/** A transfer with only one account: the other side is a savings of the bank (captures.savings.ts), maybe already removed. */
+function isSavingsTransfer(t: { type: string; fromAccountId: string | null; toAccountId: string | null }): boolean {
+  return t.type === TransactionType.TRANSFER && !t.fromAccountId !== !t.toAccountId;
+}
+
 /**
  * The whole delete, in one database transaction. Same lock order as updateTransaction: the row first (SELECT ... FOR
  * UPDATE, then read under the lock, so the balance math uses what is stored now), then the accounts, several of them
@@ -1599,7 +1612,16 @@ async function deleteLockedRow(tx: Prisma.TransactionClient, transactionId: stri
   const isSplit = transaction.isSplit === true && transaction.splits && transaction.splits.length > 0;
   
   if (wasPaid) {
-    if (transactionType === TransactionType.TRANSFER && transaction.fromAccountId && transaction.toAccountId) {
+    if (isSavingsTransfer(transaction)) {
+      // Money moved to or from a savings (captures.savings.ts): the account gets it back and the draft waits again
+      const accountId = transaction.fromAccountId ?? transaction.toAccountId;
+      if (accountId) {
+        await lockAccountsInOrder(tx, [accountId]);
+        await updateBalanceForNormalTransaction(tx, accountId, (transaction.fromAccountId ? 1 : -1) * transaction.amount.toNumber());
+      }
+      await tx.capturedNotification.updateMany({ where: { householdId, transactionId }, data: { status: 'PENDING', transactionId: null } });
+      await tx.transaction.delete({ where: { id: transactionId } });
+    } else if (transactionType === TransactionType.TRANSFER && transaction.fromAccountId && transaction.toAccountId) {
       // Reverse transfer: move balance back. Two crossed transfers deleted together: the two accounts in id order
       await lockAccountsInOrder(tx, [transaction.fromAccountId, transaction.toAccountId]);
       await applyTransfer(tx, transaction.toAccountId!, transaction.fromAccountId!, transaction.amount.toNumber());

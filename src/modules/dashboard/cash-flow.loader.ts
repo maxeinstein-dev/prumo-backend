@@ -15,7 +15,7 @@ import { benefitEvents, benefitPaidInMonth, extraPayrollEvents, salaryPaidInMont
 import { loadPayrollLinks, type PayrollLink } from '../payroll/payroll.links.js';
 import { allocatedCentsByAccount, plannedContributions } from '../savings-goals/savings-goals.planning.js';
 import { planGoalOf, type GoalRow } from '../savings-goals/savings-goals.contributions.js';
-import { goalIdsWithOpenPositions } from '../investments/investments.goals.js';
+import { goalIdsWithOwnValue } from '../savings-goals/savings-goals.values.js';
 import { addDays, buildCashFlow, type CashFlowEventInput, type CashFlowLaunch, type CashFlowProjection, type UnassignedInvoiceInput } from './cash-flow.js';
 import type { AppLocale } from '../../shared/i18n/locale.js';
 
@@ -184,10 +184,10 @@ export async function collectCashFlowEvents(params: { householdId: string; accou
 
   // Savings goals kept inside these accounts: the projection runs on the FREE balance (what the account holds minus what
   // the goals keep), and each goal's planned contribution not yet made this month leaves it on its day.
-  // A goal worth its investment positions (P21 L4) keeps nothing inside these accounts and takes no manual contribution:
+  // A goal worth its investment positions (P21 L4) or the savings linked to it keeps nothing inside these accounts and takes no manual contribution:
   // it neither lowers the free balance nor plans a contribution.
   const goalRows = scope.length > 0 ? await prisma.savingsGoal.findMany({ where: { householdId, accountId: { in: [...scopeIds] } } }) : [];
-  const withPositions = await goalIdsWithOpenPositions(goalRows.map((g) => g.id));
+  const withPositions = await goalIdsWithOwnValue(goalRows.map((g) => g.id));
   const goals = goalRows.filter((g) => !withPositions.has(g.id)).map((g) => planGoalOf(g as unknown as GoalRow));
   const allocatedCents = [...allocatedCentsByAccount(goals).values()].reduce((sum, c) => sum + c, 0);
   const startingBalanceCents = totalBalanceCents - allocatedCents;

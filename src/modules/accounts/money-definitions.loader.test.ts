@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // P36 L1: the loader reads the rows and hands them to the pure definitions. Invented values only.
-const db = vi.hoisted(() => ({ account: { findMany: vi.fn() }, savingsGoal: { findMany: vi.fn() }, investmentPosition: { findMany: vi.fn() } }));
+const db = vi.hoisted(() => ({ account: { findMany: vi.fn() }, savingsGoal: { findMany: vi.fn() }, investmentPosition: { findMany: vi.fn() }, openFinanceSavings: { findMany: async () => [] } }));
 vi.mock('../../shared/db/prisma.js', () => ({ prisma: db }));
 vi.mock('../transactions/credit-card-commitment.js', () => ({ getCardDebt: vi.fn() }));
 
