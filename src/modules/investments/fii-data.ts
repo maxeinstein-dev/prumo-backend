@@ -31,6 +31,8 @@ export const INDICATORS = [
   // Carteira L20: Σ (DY do mês × valor patrimonial da cota do mês) nos 12 últimos informes ÷ cotação do app, %. O DY da
   // CVM é sobre o valor patrimonial (conferido em 08/12/2026); este é o DY sobre o preço, o dos sites de FIIs.
   'DY_12M_ON_PRICE',
+  // Graham e Gordon 05: esse DY menos o juro do Tesouro IPCA+ de cerca de 10 anos, em pontos.
+  'DY_MINUS_IPCA',
 ] as const;
 export type Indicator = (typeof INDICATORS)[number];
 export const OPS = ['>=', '<=', '>', '<'] as const;
@@ -78,7 +80,7 @@ export interface FiiMonth {
   adminFee: number | null;
 }
 
-export type Missing = 'no_data' | 'not_filled' | 'missing_months' | 'no_quote' | 'split' | 'missing_years' | 'not_applicable' | 'not_for_type' | 'no_source';
+export type Missing = 'no_data' | 'not_filled' | 'missing_months' | 'no_quote' | 'split' | 'missing_years' | 'not_applicable' | 'not_for_type' | 'no_source' | 'no_rate';
 export interface AutoAnswer {
   yes: boolean | null;
   value: number | null;
@@ -358,9 +360,17 @@ export interface RuleData {
   months: readonly FiiMonth[];
   /** The latest quote the app has for the ticker. */
   quote: { close: number; date: string } | null;
+  /** The latest rate of the Tesouro IPCA+ the app has (treasury-rate.ts). */
+  realRate?: { date: string; ratePct: number } | null;
   /** 'YYYY-MM-DD' */
   today: string;
 }
+
+/** A rate older than this does not compare with the quote of today. */
+const RATE_MAX_AGE_DAYS = 10;
+/** The rate when it is recent enough, else null. */
+export const freshRate = (rate: { date: string; ratePct: number } | null | undefined, today: string): number | null =>
+  rate && Date.parse(today) - Date.parse(rate.date) <= RATE_MAX_AGE_DAYS * 86_400_000 ? rate.ratePct : null;
 
 /**
  * The dividend yield of 12 months on the price (carteira L20): the income per quota of the 12 latest informes (the DY
@@ -476,6 +486,12 @@ export function evaluateRule(rule: QuestionRule, data: RuleData): AutoAnswer {
     case 'DY_12M_ON_PRICE': {
       const v = dy12mOnPricePct(sorted, data.quote);
       return 'missing' in v ? pending(v.missing, latest?.month ?? null) : answer(v.value, latest!.month);
+    }
+    case 'DY_MINUS_IPCA': {
+      const dy = dy12mOnPricePct(sorted, data.quote);
+      if ('missing' in dy) return pending(dy.missing, latest?.month ?? null);
+      const rate = freshRate(data.realRate, data.today);
+      return rate === null ? pending('no_rate', latest!.month) : answer(Math.round((dy.value - rate) * 1e8) / 1e8, latest!.month);
     }
     case 'TOP_PROPERTY_REVENUE': {
       if (!data.fund?.quarterEnd) return pending('no_data');

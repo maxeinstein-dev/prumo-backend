@@ -207,6 +207,7 @@ describe('validateRule', () => {
       'DY_MIN_OVER_AVG_12M',
       'CONCENTRATION_BY_TYPE',
       'DY_12M_ON_PRICE',
+      'DY_MINUS_IPCA',
     ]);
   });
 

@@ -630,6 +630,11 @@
     "params": []
   },
   {
+    "code": "GORDON_PREMISES_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "HOUSEHOLD_ALREADY_MEMBER",
     "status": 409,
     "params": []

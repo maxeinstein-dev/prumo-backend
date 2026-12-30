@@ -28,6 +28,9 @@ export const STOCK_INDICATORS = [
   'NOVO_MERCADO', // 1 no segmento Novo Mercado, 0 em outro
   'STOCK_LIQUIDITY', // volume financeiro médio por pregão no último mês, R$ (COTAHIST, lote padrão)
   'LISTED_YEARS', // anos desde o início da listagem
+  'PE_AVG_5Y', // cotação ÷ média do lucro por ação dos 5 últimos exercícios; média negativa responde "não"
+  'PRICE_TO_GRAHAM', // cotação ÷ √(15 × 1,5 × lucro por ação de 12 meses × valor patrimonial por ação)
+  'STOCK_PRICE_TO_BOOK', // cotação ÷ valor patrimonial por ação
   'PE_12M_WITH_PROFIT', // cotação ÷ lucro por ação da classe em 12 meses; com prejuízo responde "não"
 ] as const;
 export type StockIndicator = (typeof STOCK_INDICATORS)[number];
@@ -43,6 +46,9 @@ export interface StockCompany {
   fcaRef: string;
   liquidityMonth: string | null;
   avgDailyLiquidity: number | null;
+  /** Units only, when the company filed a composition the app reads whole (unitOf). */
+  unitOn?: number | null;
+  unitPn?: number | null;
 }
 
 /** One fiscal year of a company. Amounts in the scale of the DFP (thousands): only ratios are taken from them. */
@@ -59,6 +65,9 @@ export interface StockYear {
   dividends: number | null;
   epsOn: number | null;
   epsPn: number | null;
+  /** Without the minorities (Graham e Gordon 04): what the profit per share is about. Unset when not told apart. */
+  controllersIncome?: number | null;
+  controllersEquity?: number | null;
 }
 
 /**
@@ -77,6 +86,10 @@ export interface StockTtm {
   cash: number | null;
   epsOn: number | null;
   epsPn: number | null;
+  controllersIncome?: number | null;
+  controllersEquity?: number | null;
+  /** The equity of the controllers over the shares in circulation, in reais (bookPerShare). */
+  bookPerShare?: number | null;
 }
 
 export interface StockRuleData {
@@ -115,6 +128,19 @@ const CLASS_OF: Record<string, StockCompany['shareClass']> = {
 };
 
 /**
+ * How many common and preferred shares a unit holds, from the free text the company files ("1 ON / 2 PN", "1 ação
+ * ordinária e 4 ações preferenciais", "1 TEST3 + 4 TEST4"). A text not read whole is unknown, never half read.
+ */
+export function unitOf(text: string): { on: number; pn: number } | null {
+  const out = { on: 0, pn: 0 };
+  const rest = text.replace(/(\d+)\s*(?:(ON|aç(?:ão|ões) ordinárias?|[A-Z]{4}3)|(PN[A-H]?|aç(?:ão|ões) preferencia(?:l|is)|[A-Z]{4}[4-8]))s?(?![\p{L}\d])/giu, (_all, count: string, on?: string) => {
+    out[on ? 'on' : 'pn'] += Number(count);
+    return '';
+  });
+  return out.on + out.pn > 0 && /^[\s/+,.;]*(?:e[\s/+,.;]*)?$/i.test(rest) ? out : null;
+}
+
+/**
  * The tickers traded on the exchange, from fca_cia_aberta_valor_mobiliario (the latest filing of each ticker), with the
  * liquidity of the B3 when given. A ticker filed by two companies is left out: which one it is, is unknown.
  */
@@ -133,6 +159,7 @@ export function companiesFromFca(csv: string, liquidity?: Pick<CotahistLiquidity
   for (const [ticker, r] of latest) {
     if ((owners.get(ticker)?.size ?? 0) > 1) continue;
     const volume = liquidity?.stocks.get(ticker);
+    const unit = unitOf(r.Composicao_BDR_Unit ?? '');
     const days = liquidity?.tradingDays ?? 0;
     out.push({
       ticker,
@@ -143,27 +170,32 @@ export function companiesFromFca(csv: string, liquidity?: Pick<CotahistLiquidity
       fcaRef: r.Data_Referencia!,
       liquidityMonth: volume !== undefined && days > 0 ? liquidity!.month : null,
       avgDailyLiquidity: volume !== undefined && days > 0 ? Math.round((volume / days) * 100) / 100 : null,
+      ...(unit && (r.Valor_Mobiliario ?? '').toLocaleLowerCase('pt-BR') === 'units' ? { unitOn: unit.on, unitPn: unit.pn } : {}),
     });
   }
   return out;
 }
 
 type Kind = 'DRE' | 'BPA' | 'BPP' | 'DVA';
-type Field = Exclude<keyof StockYear, 'cnpj' | 'year'>;
+type Field = Exclude<keyof StockYear, 'cnpj' | 'year' | 'controllersEquity'> | 'minorities' | 'ownEquity';
 
 /** Which account fills which field: by code AND description (other layouts, as banks', fill none of these). */
-function fieldOf(kind: Kind, code: string, desc: string): Field | 'loans' | 'cash' | null {
+function fieldOf(kind: Kind, code: string, desc: string): Field | null {
   const d = desc.trim();
   if (kind === 'DRE') {
     if (code === '3.01' && d.startsWith('Receita de Venda')) return 'revenue';
     if (code === '3.05' && d.startsWith('Resultado Antes do Resultado Financeiro')) return 'ebit';
     if (code === '3.11' && d.toLocaleLowerCase('pt-BR').startsWith('lucro')) return 'netIncome';
+    // Banks and insurers close their statement at another code, with this very description.
+    if ((code === '3.09' || code === '3.13') && d.startsWith('Lucro/Prejuízo Consolidado do Período')) return 'netIncome';
+    if (/^3\.(09|11|13)\.01$/.test(code) && /^Atribuído a(os)? Sócios da Empresa Controladora/.test(d)) return 'controllersIncome';
     if (code.startsWith('3.99.01.') && d === 'ON') return 'epsOn';
     if (code.startsWith('3.99.01.') && d === 'PN') return 'epsPn';
     return null;
   }
   if (kind === 'BPP') {
     if (/^2\.\d\d$/.test(code) && d.startsWith('Patrimônio Líquido')) return 'equity';
+    if (/^2\.\d\d\.\d\d$/.test(code) && /^(Participação dos Acionistas|Patrimônio Líquido Atribuído aos) Não Controladores/.test(d)) return 'minorities';
     if ((code === '2.01.04' || code === '2.02.01') && d.startsWith('Empréstimos e Financiamentos')) return 'loans';
     return null;
   }
@@ -184,11 +216,22 @@ const PARTS: Partial<Record<Field, string[]>> = { loans: ['2.01.04', '2.02.01'],
  */
 /** The accounts each statement is read for: a line without one of them is skipped before it is split. */
 const WANTED_LINE: Record<Kind, RegExp> = {
-  DRE: /;3\.(01|05|11|99\.01\.\d\d);/,
+  DRE: /;3\.(01|05|09|11|13|(09|11|13)\.01|99\.01\.\d\d);/,
   BPA: /;1\.01\.0[12];/,
-  BPP: /;2\.\d\d(\.0[14])?;/,
+  BPP: /;2\.\d\d(\.0[1249])?;/,
   DVA: /;7\.\d\d\.04\.0[12];/,
 };
+
+/**
+ * The slots one account fills. An individual statement has no minorities, so its profit and equity are the ones of the
+ * controllers: they stand in when the consolidated one leaves that line at zero, as some companies do.
+ */
+function slotsOf(field: Field, value: number, consolidated: boolean): Field[] {
+  if (field === 'controllersIncome' && value === 0) return [];
+  if (!consolidated && field === 'netIncome') return [field, 'controllersIncome'];
+  if (!consolidated && field === 'equity') return [field, 'ownEquity'];
+  return [field];
+}
 
 export function dfpReader(companies?: ReadonlySet<string>) {
   type Cell = { value: number; refer: string; consolidated: boolean };
@@ -244,13 +287,14 @@ export function dfpReader(companies?: ReadonlySet<string>) {
       }
       const field = fieldOf(kind, code, get('DS_CONTA'));
       if (!field || value === null) return;
-      keep(key, PARTS[field] ? `${field}|${code}` : field, { value, refer, consolidated });
+      for (const slot of slotsOf(field, value, consolidated)) keep(key, PARTS[slot] ? `${slot}|${code}` : slot, { value, refer, consolidated });
     },
     result(): StockYear[] {
       const out: StockYear[] = [];
       for (const [key, m] of cells) {
         const [cnpj, y] = key.split('|') as [string, string];
         const one = (f: Field) => m.get(f)?.value ?? null;
+        const controllersEquity = equityOfControllers((f) => m.get(f) ?? null);
         const both = (f: 'loans' | 'cash') => {
           const parts = PARTS[f]!.map((code) => m.get(`${f}|${code}`));
           return parts.every(Boolean) ? parts.reduce((t, p) => t + p!.value, 0) : null;
@@ -270,6 +314,8 @@ export function dfpReader(companies?: ReadonlySet<string>) {
           dividends: fromDmpl(true) ?? fromDmpl(false),
           epsOn: one('epsOn'),
           epsPn: one('epsPn'),
+          controllersIncome: m.get('controllersIncome')?.value,
+          controllersEquity,
         });
       }
       // Companies seen only in a DVA still get their year.
@@ -283,8 +329,14 @@ export function dfpReader(companies?: ReadonlySet<string>) {
   };
 }
 
-type Flow = 'revenue' | 'ebit' | 'netIncome' | 'epsOn' | 'epsPn';
-const FLOWS: readonly Flow[] = ['revenue', 'ebit', 'netIncome', 'epsOn', 'epsPn'];
+/** The equity without the minorities: the consolidated one less them, else the one of the individual statement. */
+function equityOfControllers(cell: (f: 'equity' | 'minorities' | 'ownEquity') => { value: number; consolidated: boolean } | null): number | undefined {
+  const [equity, minorities] = [cell('equity'), cell('minorities')];
+  return equity?.consolidated && minorities?.consolidated ? equity.value - minorities.value : cell('ownEquity')?.value;
+}
+
+type Flow = 'revenue' | 'ebit' | 'netIncome' | 'epsOn' | 'epsPn' | 'controllersIncome';
+const FLOWS: readonly Flow[] = ['revenue', 'ebit', 'netIncome', 'epsOn', 'epsPn', 'controllersIncome'];
 
 /** One quarter of a company in the ITR: its flows by period ('ini|fim') and the balance at the end of the quarter. */
 export interface ItrQuarter {
@@ -295,6 +347,7 @@ export interface ItrQuarter {
   equity: number | null;
   loans: number | null;
   cash: number | null;
+  controllersEquity?: number | null;
 }
 
 /**
@@ -303,7 +356,7 @@ export interface ItrQuarter {
  * consolidated statement wins over the individual, and a newer version over an older one.
  */
 export function itrReader(companies?: ReadonlySet<string>) {
-  type Cell = { value: number; rank: string };
+  type Cell = { value: number; rank: string; consolidated: boolean };
   const cells = new Map<string, Map<string, Cell>>(); // cnpj|end -> slot -> value
   let kind: Kind = 'DRE';
   let consolidated = true;
@@ -332,12 +385,14 @@ export function itrReader(companies?: ReadonlySet<string>) {
       const fim = get('DT_FIM_EXERC');
       // The balance only at the end of the quarter itself (the other column is the end of the year before).
       if (kind !== 'DRE' && fim !== end) return;
-      const slot = kind === 'DRE' ? `flow|${get('DT_INI_EXERC')}|${fim}|${field}` : PARTS[field] ? `bal|${field}|${get('CD_CONTA')}` : `bal|${field}`;
       const key = `${get('CNPJ_CIA')}|${end}`;
       const rank = `${consolidated ? 1 : 0}|${String(Number(get('VERSAO') || 0)).padStart(6, '0')}`;
       const m = cells.get(key) ?? new Map<string, Cell>();
-      const prev = m.get(slot);
-      if (!prev || rank > prev.rank) m.set(slot, { value, rank });
+      for (const f of slotsOf(field, value, consolidated)) {
+        const slot = kind === 'DRE' ? `flow|${get('DT_INI_EXERC')}|${fim}|${f}` : PARTS[f] ? `bal|${f}|${get('CD_CONTA')}` : `bal|${f}`;
+        const prev = m.get(slot);
+        if (!prev || rank > prev.rank) m.set(slot, { value, rank, consolidated });
+      }
       cells.set(key, m);
     },
     result(): ItrQuarter[] {
@@ -350,11 +405,12 @@ export function itrReader(companies?: ReadonlySet<string>) {
           const [, ini, fim, field] = slot.split('|') as [string, string, string, Flow];
           (flows[`${ini}|${fim}`] ??= {})[field] = cell.value;
         }
+        const controllersEquity = equityOfControllers((f) => m.get(`bal|${f}`) ?? null);
         const both = (f: 'loans' | 'cash') => {
           const parts = PARTS[f]!.map((code) => m.get(`bal|${f}|${code}`));
           return parts.every(Boolean) ? parts.reduce((t, p) => t + p!.value, 0) : null;
         };
-        out.push({ cnpj, end, flows, equity: m.get('bal|equity')?.value ?? null, loans: both('loans'), cash: both('cash') });
+        out.push({ cnpj, end, flows, equity: m.get('bal|equity')?.value ?? null, loans: both('loans'), cash: both('cash'), controllersEquity });
       }
       return out.sort((a, b) => (a.cnpj === b.cnpj ? a.end.localeCompare(b.end) : a.cnpj.localeCompare(b.cnpj)));
     },
@@ -376,7 +432,7 @@ export function ttmOf(years: readonly StockYear[], quarters: readonly ItrQuarter
   const annualEnd = last ? `${last.year}-12-31` : '';
   if (!q || (last && q.end <= annualEnd)) {
     if (!last) return null;
-    return { cnpj: last.cnpj, periodEnd: annualEnd, revenue: last.revenue, ebit: last.ebit, netIncome: last.netIncome, equity: last.equity, loans: last.loans, cash: last.cash, epsOn: last.epsOn, epsPn: last.epsPn };
+    return { cnpj: last.cnpj, periodEnd: annualEnd, revenue: last.revenue, ebit: last.ebit, netIncome: last.netIncome, equity: last.equity, loans: last.loans, cash: last.cash, epsOn: last.epsOn, epsPn: last.epsPn, controllersIncome: last.controllersIncome, controllersEquity: last.controllersEquity };
   }
   const y = Number(q.end.slice(0, 4));
   const cur = q.flows[`${y}-01-01|${q.end}`];
@@ -387,11 +443,84 @@ export function ttmOf(years: readonly StockYear[], quarters: readonly ItrQuarter
     const a = before[f];
     const p = prev[f];
     const c = cur[f];
-    if (a === null || p === undefined || c === undefined) return null;
+    if (a === null || a === undefined || p === undefined || c === undefined) return null;
     return f === 'epsOn' || f === 'epsPn' ? eps8(a - p + c) : a - p + c;
   };
   const [revenue, ebit, netIncome, epsOn, epsPn] = FLOWS.map(twelve) as [number | null, number | null, number | null, number | null, number | null];
-  return { cnpj: q.cnpj, periodEnd: q.end, revenue, ebit, netIncome, equity: q.equity, loans: q.loans, cash: q.cash, epsOn, epsPn };
+  const controllersIncome = twelve('controllersIncome') ?? undefined;
+  return { cnpj: q.cnpj, periodEnd: q.end, revenue, ebit, netIncome, equity: q.equity, loans: q.loans, cash: q.cash, epsOn, epsPn, controllersIncome, controllersEquity: q.controllersEquity };
+}
+
+export interface Shares {
+  on: number;
+  pn: number;
+}
+
+/** The shares in circulation (without the ones in treasury) of each company at the end of each period, 'cnpj|end'. */
+export function capitalFromCvm(csv: string): Map<string, Shares> {
+  const out = new Map<string, Shares>();
+  const versions = new Map<string, number>();
+  for (const r of rowsOf(csv)) {
+    const key = `${r.CNPJ_CIA}|${r.DT_REFER}`;
+    const version = Number(r.VERSAO ?? 0);
+    if (version < (versions.get(key) ?? 0)) continue;
+    const net = (kind: 'ORDIN' | 'PREF'): number | null => {
+      const total = num(r[`QT_ACAO_${kind}_CAP_INTEGR`]);
+      return total === null ? null : total - (num(r[`QT_ACAO_${kind}_TESOURO`]) ?? 0);
+    };
+    const [on, pn] = [net('ORDIN'), net('PREF')];
+    if (on === null || pn === null) continue;
+    versions.set(key, version);
+    out.set(key, { on, pn });
+  }
+  return out;
+}
+
+/** The profit per share told by the statement and by the quantity may differ this much: shares bought back in the year. */
+const SHARES_TOLERANCE = 0.15;
+
+/**
+ * The book value of a share, in reais. The statement comes in thousands or in units, and one company in six files its
+ * shares in thousands: the scale is the power of a thousand that makes profit / shares match the profit per share. When
+ * none does (a split, a new issue, a wrong quantity), the value is unknown: never a number nearly right.
+ */
+export function bookPerShare(t: Pick<StockTtm, 'controllersIncome' | 'controllersEquity' | 'epsOn' | 'epsPn'>, shares: Shares | null): number | null {
+  const { controllersIncome: income, controllersEquity: equity } = t;
+  if (!shares || !income || equity === null || equity === undefined) return null;
+  const total = shares.on + shares.pn;
+  if (shares.on < 0 || shares.pn < 0 || total <= 0) return null;
+  if ((shares.on > 0 && t.epsOn === null) || (shares.pn > 0 && t.epsPn === null)) return null;
+  const ratio = (shares.on * (t.epsOn ?? 0) + shares.pn * (t.epsPn ?? 0)) / income;
+  if (!(ratio > 0)) return null;
+  const scale = 1000 ** Math.round(Math.log10(ratio) / 3);
+  if (Math.abs(ratio / scale - 1) > SHARES_TOLERANCE) return null;
+  return eps8((equity * scale) / total);
+}
+
+/** A number per share turned into the one of the ticker: a unit adds the shares it holds. Null when it is not known. */
+function ofTicker(company: StockCompany, on: number | null, pn: number | null): number | null {
+  if (company.shareClass === 'ON') return on;
+  if (company.shareClass === 'PN') return pn;
+  if (company.shareClass !== 'UNIT' || company.unitOn == null || company.unitPn == null) return null;
+  if ((company.unitOn > 0 && on === null) || (company.unitPn > 0 && pn === null)) return null;
+  return company.unitOn * (on ?? 0) + company.unitPn * (pn ?? 0);
+}
+
+/** The ceilings of Graham: 15 times the profit and one and a half times the book value. */
+const GRAHAM_PE = 15;
+const GRAHAM_PB = 1.5;
+
+/** The shares behind a period jumping by this much = a split or a grouping (a 2-for-1 is the smallest). */
+const SPLIT_JUMP = 1.8;
+
+/** Whether the shares implied by profit / profit per share jump between two periods: their numbers do not compare. */
+function sharesJump(periods: ReadonlyArray<Pick<StockTtm, 'controllersIncome' | 'epsOn' | 'epsPn'>>): boolean {
+  const implied = periods.flatMap((p) => {
+    const eps = p.epsOn || p.epsPn;
+    const shares = p.controllersIncome && eps ? p.controllersIncome / eps : 0;
+    return shares > 0 ? [shares] : [];
+  });
+  return implied.some((s, i) => i > 0 && (s / implied[i - 1]! >= SPLIT_JUMP || implied[i - 1]! / s >= SPLIT_JUMP));
 }
 
 // ------------------------------------------------------------------------------------------------------------ rules
@@ -476,6 +605,30 @@ export function evaluateStockRule(rule: { indicator: StockIndicator; op: Op; lim
       if (!data.company) return pending('no_data');
       if (!data.company.listingStart) return pending('not_filled', data.company.fcaRef);
       return answer(Math.round(yearsSince(data.company.listingStart, data.today) * 100) / 100, data.company.fcaRef);
+    }
+    case 'PE_AVG_5Y': {
+      if (!data.company || !latest) return pending('no_data');
+      const list = five();
+      if (!list) return pending('missing_years', ref);
+      const eps = list.map((y) => ofTicker(data.company!, y.epsOn, y.epsPn));
+      if (eps.some((e) => e === null) || list.some((y) => y.controllersIncome == null)) return pending('not_filled', ref);
+      if (sharesJump([...list].reverse().concat(t ? [{ ...latest, ...t } as StockYear] : []))) return pending('split', ref);
+      const average = eps.reduce<number>((sum, e) => sum + e!, 0) / eps.length;
+      if (average <= 0) return { yes: false, value: null, ref, missing: null, basis: 'loss' };
+      if (!data.quote || !(data.quote.close > 0)) return pending('no_quote', ref);
+      return answer(round(data.quote.close / average), ref);
+    }
+    case 'PRICE_TO_GRAHAM':
+    case 'STOCK_PRICE_TO_BOOK': {
+      if (!data.company || !t) return pending('no_data');
+      const eps = ofTicker(data.company, t.epsOn, t.epsPn);
+      const perShare = t.bookPerShare ?? null;
+      const book = ofTicker(data.company, perShare, perShare);
+      const graham = rule.indicator === 'PRICE_TO_GRAHAM';
+      if (book === null || (graham && eps === null)) return pending('not_filled', tref);
+      if (book <= 0 || (graham && eps! <= 0)) return pending('not_applicable', tref);
+      if (!data.quote || !(data.quote.close > 0)) return pending('no_quote', tref);
+      return answer(round(data.quote.close / (graham ? Math.sqrt(GRAHAM_PE * GRAHAM_PB * eps! * book) : book)), tref);
     }
     case 'PE_12M_WITH_PROFIT': {
       if (!data.company || !t) return pending('no_data');

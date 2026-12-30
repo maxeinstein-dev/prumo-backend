@@ -1,7 +1,10 @@
 import { prisma } from '../../shared/db/prisma.js';
+import { CodedError } from '../../shared/errors/index.js';
 import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 import { analysisTypeOf, focusOf, industryOf, profitFalling, sameIndustry, typesOf, type Industry, type IndustrySuggestion, type TypeOfAsset } from './analysis.js';
-import { evaluateRule, INDICATORS, type Indicator, type Missing } from './fii-data.js';
+import { ipca12mPct } from './fixed-income-rates.js';
+import { gordonRange, validatePremises, type GordonRange, type Premises } from './gordon.js';
+import { dy12mOnPricePct, evaluateRule, freshRate, INDICATORS, type Indicator, type Missing } from './fii-data.js';
 import { loadRuleData } from './fii-data.loader.js';
 import { effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
 import type { PositionKind } from './investments.calc.js';
@@ -59,7 +62,27 @@ async function assetsOfSamePerson(householdId: string, accountId: string) {
     where: { accountId: { in: ids }, closedAt: null },
     select: { id: true, ticker: true, kind: true, assetClass: true, sector: true, analysisType: true, study: true },
   });
-  return rows.map((r) => ({ ...r, assetClass: effectiveAssetClass(r.kind, r.assetClass) }));
+  return { owner, assets: rows.map((r) => ({ ...r, assetClass: effectiveAssetClass(r.kind, r.assetClass) })) };
+}
+
+/** The premises a person typed for the range of Gordon, the same for all their FIIs; null when not typed yet. */
+export async function getPremises(householdId: string, ownerUserId: string): Promise<Premises | null> {
+  const row = await prisma.gordonPremises.findUnique({ where: { householdId_ownerUserId: { householdId, ownerUserId } } });
+  return row ? { riskPoints: Number(row.riskPoints), growthPct: Number(row.growthPct) } : null;
+}
+
+export async function savePremises(householdId: string, ownerUserId: string, input: Premises): Promise<Premises> {
+  const premises = validatePremises(input);
+  const member = await prisma.householdMember.findFirst({ where: { householdId, userId: ownerUserId }, select: { id: true } });
+  if (!member) throw new CodedError('PORTFOLIO_OWNER_NOT_MEMBER', 'The premises must belong to a member of the household');
+  await prisma.gordonPremises.upsert({ where: { householdId_ownerUserId: { householdId, ownerUserId } }, create: { householdId, ownerUserId, ...premises }, update: premises });
+  return premises;
+}
+
+/** The IPCA of the last 12 stored months, in %; null with fewer. */
+async function ipca12m(today: string): Promise<number | null> {
+  const rows = await prisma.indexRate.findMany({ where: { index: 'IPCA', date: { lte: new Date(`${today}T00:00:00.000Z`) } }, orderBy: { date: 'desc' }, take: 12 });
+  return ipca12mPct(rows.map((r) => ({ date: r.date.toISOString().slice(0, 10), value: Number(r.value) })));
 }
 
 export interface FocusValue {
@@ -76,9 +99,9 @@ export interface FocusValue {
  */
 export async function positionAnalysis(position: { id: string; householdId: string; accountId: string; kind: PositionKind; assetClass?: AssetClass | null }) {
   const assetClass = effectiveAssetClass(position.kind, position.assetClass);
-  const none = { positionId: position.id, assetClass, industry: null, sameIndustry: { held: 0, studied: 0 }, type: null, types: [], focus: [] as FocusValue[], profitFalling: null };
+  const { owner, assets: all } = await assetsOfSamePerson(position.householdId, position.accountId);
+  const none = { positionId: position.id, assetClass, industry: null, sameIndustry: { held: 0, studied: 0 }, type: null, types: [], focus: [] as FocusValue[], profitFalling: null, gordon: null as GordonRange | null, premises: null as Premises | null, ownerUserId: owner };
   if (typesOf(assetClass).length === 0) return none;
-  const all = await assetsOfSamePerson(position.householdId, position.accountId);
   const row = all.find((a) => a.id === position.id);
   if (!row) return { ...none, types: [...typesOf(assetClass)] }; // a closed position: nothing to look at
   const found = await analysisOf(all);
@@ -100,6 +123,18 @@ export async function positionAnalysis(position: { id: string; householdId: stri
         : fund && evaluateRule({ indicator: indicator as Indicator, ...anyLimit }, { ...fund, today });
     return a ? { indicator, value: a.value, ref: a.ref, missing: a.missing } : { indicator, value: null, ref: null, missing: 'no_data' };
   });
+  const premises = assetClass === 'REAL_ESTATE_FUND' && owner ? await getPremises(position.householdId, owner) : null;
+  const dy = fund && premises ? dy12mOnPricePct(fund.months, fund.quote) : null;
+  const gordon =
+    fund && dy && 'value' in dy
+      ? gordonRange({
+          type: type?.type ?? null,
+          incomePerQuota: (dy.value / 100) * fund.quote!.close,
+          realRatePct: freshRate(fund.realRate, today),
+          ipca12mPct: type?.type === 'FII_CREDIT' ? await ipca12m(today) : null,
+          premises,
+        })
+      : null;
   return {
     positionId: position.id,
     assetClass,
@@ -109,5 +144,9 @@ export async function positionAnalysis(position: { id: string; householdId: stri
     types: [...typesOf(assetClass)],
     focus,
     profitFalling: stock ? profitFalling(stock.years, stock.ttm) : null,
+    gordon,
+    /** The premises of the person who owns the asset, so the screen says them or asks for them. */
+    premises,
+    ownerUserId: owner,
   };
 }

@@ -4,7 +4,7 @@ import { prisma } from '../../shared/db/prisma.js';
 import type { ZipArchive } from '../../shared/xlsx/zip.js';
 import type { CotahistLiquidity } from './fii-data.js';
 import { chunks, readCotahist, zipOf, type FetchLike } from './fii-data.loader.js';
-import { companiesFromFca, dfpReader, itrReader, ttmOf, type ItrQuarter, type StockCompany, type StockRuleData, type StockTtm, type StockYear } from './stock-data.js';
+import { bookPerShare, capitalFromCvm, companiesFromFca, dfpReader, itrReader, ttmOf, type ItrQuarter, type Shares, type StockCompany, type StockRuleData, type StockTtm, type StockYear } from './stock-data.js';
 import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
 /**
@@ -99,12 +99,21 @@ export async function refreshStockData(
 
   // The DFP of this year (it exists once a company closes its fiscal year) and the five before, one at a time.
   const reader = dfpReader(wanted);
+  // Graham e Gordon 04: the shares in circulation at the end of each period, from the same files (a small part of them).
+  const shares = new Map<string, Shares>();
+  const readShares = (zip: ZipArchive, name: string) => {
+    const part = zip.read(name);
+    if (part) for (const [key, value] of capitalFromCvm(new TextDecoder('latin1').decode(part))) shares.set(key, value);
+  };
   for (let y = year; y >= year - 5; y--) {
     try {
       const zip = await zipOf(fetchFn, dfpUrl(y), DFP_LIMITS);
       if (zip === 404) {
         if (y < year) warnings.push(`CVM DFP ${y}: not found`);
-      } else await readDfp(zip, y, reader);
+      } else {
+        await readDfp(zip, y, reader);
+        readShares(zip, `dfp_cia_aberta_composicao_capital_${y}.csv`);
+      }
     } catch (e) {
       warnings.push(`CVM DFP ${y}: ${messageOf(e)}`);
     }
@@ -122,6 +131,7 @@ export async function refreshStockData(
         if (y < year) warnings.push(`CVM ITR ${y}: not found`);
         continue;
       }
+      readShares(zip, `itr_cia_aberta_composicao_capital_${y}.csv`);
       for (const kind of ITR_KINDS) {
         for (const consolidated of [true, false]) {
           itr.file(kind, consolidated);
@@ -139,7 +149,7 @@ export async function refreshStockData(
   for (const y of years) yearsOf.set(y.cnpj, [...(yearsOf.get(y.cnpj) ?? []), y]);
   const ttms: StockTtm[] = [...wanted].flatMap((cnpj) => {
     const t = ttmOf(yearsOf.get(cnpj) ?? [], quartersOf.get(cnpj) ?? []);
-    return t ? [t] : [];
+    return t ? [{ ...t, bookPerShare: bookPerShare(t, shares.get(`${cnpj}|${t.periodEnd}`) ?? null) }] : [];
   });
   try {
     await db.$transaction(
@@ -147,9 +157,10 @@ export async function refreshStockData(
         await tx.stockCompany.deleteMany({});
         for (const c of chunks(companies.map((x) => ({ ...x, listingStart: asDate(x.listingStart), fcaRef: asDate(x.fcaRef)! })))) await tx.stockCompany.createMany({ data: c });
         await tx.stockYear.deleteMany({});
-        for (const c of chunks(years)) await tx.stockYear.createMany({ data: c });
+        // The equity of the controllers only serves the book value of a share: it is not kept.
+        for (const c of chunks(years.map(({ controllersEquity: _equity, ...y }) => y))) await tx.stockYear.createMany({ data: c });
         await tx.stockTtm.deleteMany({});
-        for (const c of chunks(ttms.map((t) => ({ ...t, periodEnd: asDate(t.periodEnd)! })))) await tx.stockTtm.createMany({ data: c });
+        for (const c of chunks(ttms.map(({ controllersEquity: _equity, ...t }) => ({ ...t, periodEnd: asDate(t.periodEnd)! })))) await tx.stockTtm.createMany({ data: c });
       },
       { maxWait: 10_000, timeout: 120_000 },
     );
@@ -190,9 +201,9 @@ export async function startStockData(opts: {
     const stats = (await db.stockCompany.aggregate({ _count: { _all: true }, _max: { updatedAt: true } })) as { _count: { _all: number }; _max: { updatedAt: Date | null } };
     const newest = stats._max.updatedAt?.getTime() ?? 0;
     // L21b: the twelve months empty (right after the deploy that adds them) also call for a load.
-    const ttm = (await db.stockTtm.aggregate({ _count: { _all: true } })) as { _count: { _all: number } };
+    const ttm = (await db.stockTtm.aggregate({ _count: { _all: true, bookPerShare: true } })) as { _count: { _all: number; bookPerShare: number } };
     const why =
-      stats._count._all === 0 ? 'table empty' : ttm._count._all === 0 ? 'twelve months empty' : (opts.now ?? Date.now)() - newest > MAX_AGE_MS ? 'table older than eight days' : null;
+      stats._count._all === 0 ? 'table empty' : ttm._count._all === 0 ? 'twelve months empty' : ttm._count.bookPerShare === 0 ? 'book value empty' : (opts.now ?? Date.now)() - newest > MAX_AGE_MS ? 'table older than eight days' : null;
     if (!why) return;
     await run(why);
   } catch (e) {
@@ -233,6 +244,8 @@ export async function loadStockRuleData(
             fcaRef: day(c.fcaRef)!,
             liquidityMonth: (c.liquidityMonth as string | null) ?? null,
             avgDailyLiquidity: n(c.avgDailyLiquidity),
+            unitOn: n(c.unitOn),
+            unitPn: n(c.unitPn),
           }
         : null,
       years: c
@@ -250,6 +263,7 @@ export async function loadStockRuleData(
               dividends: n(y.dividends),
               epsOn: n(y.epsOn),
               epsPn: n(y.epsPn),
+              controllersIncome: n(y.controllersIncome),
             }))
         : [],
       ttm: (() => {
@@ -266,6 +280,8 @@ export async function loadStockRuleData(
           cash: n(t.cash),
           epsOn: n(t.epsOn),
           epsPn: n(t.epsPn),
+          controllersIncome: n(t.controllersIncome),
+          bookPerShare: n(t.bookPerShare),
         };
       })(),
       quote: q ? { close: Number(q.close), date: day(q.date)! } : null,

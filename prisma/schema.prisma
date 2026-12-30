@@ -43,6 +43,7 @@ model User {
   investmentAccounts       Account[]                @relation("AccountInvestmentOwner")
   allocationTargets        AllocationTarget[]
   ratingQuestions          RatingQuestion[]
+  gordonPremises           GordonPremises[]
   investmentContributions  InvestmentContribution[]
   householdInvitesSent     HouseholdInvite[]        @relation("Inviter")
   householdInvitesReceived HouseholdInvite[]        @relation("Invitee")
@@ -85,6 +86,7 @@ model Household {
   incomeBases              HouseholdIncomeBase[]
   allocationTargets        AllocationTarget[]
   ratingQuestions          RatingQuestion[]
+  gordonPremises           GordonPremises[]
   investmentContributions  InvestmentContribution[]
   savingsGoals             SavingsGoal[]
   savingsGoalContributions SavingsGoalContribution[]
@@ -1593,6 +1595,8 @@ model StockCompany {
   fcaRef            DateTime  @map("fca_ref") @db.Date
   liquidityMonth    String?   @map("liquidity_month") @db.VarChar(7)
   avgDailyLiquidity Decimal?  @map("avg_daily_liquidity") @db.Decimal(20, 2)
+  unitOn            Int?      @map("unit_on") // units only (Graham e Gordon 04): common shares in one
+  unitPn            Int?      @map("unit_pn")
   updatedAt         DateTime  @default(now()) @map("updated_at")
 
   @@map("stock_companies")
@@ -1600,18 +1604,19 @@ model StockCompany {
 
 // Carteira L21: one fiscal year of a company, from its DFP (amounts in the scale of the DFP; only ratios are used).
 model StockYear {
-  cnpj      String   @db.VarChar(20)
-  year      Int
-  revenue   Decimal? @db.Decimal(30, 2)
-  ebit      Decimal? @db.Decimal(30, 2)
-  netIncome Decimal? @map("net_income") @db.Decimal(30, 2)
-  equity    Decimal? @db.Decimal(30, 2)
-  loans     Decimal? @db.Decimal(30, 2)
-  cash      Decimal? @db.Decimal(30, 2)
-  dividends Decimal? @db.Decimal(30, 2)
-  epsOn     Decimal? @map("eps_on") @db.Decimal(30, 10)
-  epsPn     Decimal? @map("eps_pn") @db.Decimal(30, 10)
-  updatedAt DateTime @default(now()) @map("updated_at")
+  cnpj              String   @db.VarChar(20)
+  year              Int
+  revenue           Decimal? @db.Decimal(30, 2)
+  ebit              Decimal? @db.Decimal(30, 2)
+  netIncome         Decimal? @map("net_income") @db.Decimal(30, 2)
+  equity            Decimal? @db.Decimal(30, 2)
+  loans             Decimal? @db.Decimal(30, 2)
+  cash              Decimal? @db.Decimal(30, 2)
+  dividends         Decimal? @db.Decimal(30, 2)
+  epsOn             Decimal? @map("eps_on") @db.Decimal(30, 10)
+  epsPn             Decimal? @map("eps_pn") @db.Decimal(30, 10)
+  controllersIncome Decimal? @map("controllers_income") @db.Decimal(30, 2) // without the minorities
+  updatedAt         DateTime @default(now()) @map("updated_at")
 
   @@id([cnpj, year])
   @@map("stock_years")
@@ -1620,19 +1625,47 @@ model StockYear {
 // Carteira L21b: the last twelve months of a company up to its latest quarter (stock-data.ts, ttmOf): flows of twelve
 // months and the balance at the end of the period. Amounts in the scale of the statements; only ratios are used.
 model StockTtm {
-  cnpj      String   @id @db.VarChar(20)
-  periodEnd DateTime @map("period_end") @db.Date
-  revenue   Decimal? @db.Decimal(30, 2)
-  ebit      Decimal? @db.Decimal(30, 2)
-  netIncome Decimal? @map("net_income") @db.Decimal(30, 2)
-  equity    Decimal? @db.Decimal(30, 2)
-  loans     Decimal? @db.Decimal(30, 2)
-  cash      Decimal? @db.Decimal(30, 2)
-  epsOn     Decimal? @map("eps_on") @db.Decimal(30, 10)
-  epsPn     Decimal? @map("eps_pn") @db.Decimal(30, 10)
-  updatedAt DateTime @default(now()) @map("updated_at")
+  cnpj              String   @id @db.VarChar(20)
+  periodEnd         DateTime @map("period_end") @db.Date
+  revenue           Decimal? @db.Decimal(30, 2)
+  ebit              Decimal? @db.Decimal(30, 2)
+  netIncome         Decimal? @map("net_income") @db.Decimal(30, 2)
+  equity            Decimal? @db.Decimal(30, 2)
+  loans             Decimal? @db.Decimal(30, 2)
+  cash              Decimal? @db.Decimal(30, 2)
+  epsOn             Decimal? @map("eps_on") @db.Decimal(30, 10)
+  epsPn             Decimal? @map("eps_pn") @db.Decimal(30, 10)
+  controllersIncome Decimal? @map("controllers_income") @db.Decimal(30, 2) // without the minorities
+  bookPerShare      Decimal? @map("book_per_share") @db.Decimal(20, 8) // in reais; null when the pieces do not match
+  updatedAt         DateTime @default(now()) @map("updated_at")
 
   @@map("stock_ttm")
+}
+
+// Graham e Gordon, ticket 05: the real rate of the Tesouro IPCA+ maturing closest to ten years ahead, one row a day
+// (treasury-rate.ts). Global (no household).
+model TreasuryRealRate {
+  date      DateTime @id @db.Date
+  maturity  DateTime @db.Date
+  ratePct   Decimal  @map("rate_pct") @db.Decimal(7, 4)
+  updatedAt DateTime @default(now()) @map("updated_at")
+
+  @@map("treasury_real_rates")
+}
+
+// Graham e Gordon, ticket 06: the premises of a person for the range of Gordon (gordon.ts), the same for all their FIIs.
+model GordonPremises {
+  householdId String   @map("household_id") @db.Uuid
+  ownerUserId String   @map("owner_user_id") @db.Uuid
+  riskPoints  Decimal  @map("risk_points") @db.Decimal(5, 2)
+  growthPct   Decimal  @map("growth_pct") @db.Decimal(5, 2)
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  household Household @relation(fields: [householdId], references: [id], onDelete: Cascade)
+  owner     User      @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+
+  @@id([householdId, ownerUserId])
+  @@map("gordon_premises")
 }
 
 // The allocation plan of one person of a household (carteira L4): the share of the portfolio wanted in each asset class,

@@ -292,11 +292,12 @@ export async function startServer(): Promise<void> {
         // Carteira L17b/L17c: a daily check of the sectors suggested from public data, downloading only what is missing
         // or older than a week (also now, at boot). Never blocks the server; SECTOR_SUGGESTIONS=off turns it off.
         if (env.NODE_ENV !== 'test' && process.env.SECTOR_SUGGESTIONS !== 'off') {
-          const [{ default: cron }, { refreshSectorSuggestions, startSectorSuggestions }, { refreshFiiData, startFiiData }, { refreshStockData, startStockData }] = await Promise.all([
+          const [{ default: cron }, { refreshSectorSuggestions, startSectorSuggestions }, { refreshFiiData, startFiiData }, { refreshStockData, startStockData }, { startTreasuryRate }] = await Promise.all([
             import('node-cron'),
             import('./modules/investments/sector-suggestions.loader.js'),
             import('./modules/investments/fii-data.loader.js'),
             import('./modules/investments/stock-data.loader.js'),
+            import('./modules/investments/treasury-rate.js'),
           ]);
           const schedule = (expression: string, task: () => void) => cron.schedule(expression, task, { timezone: 'UTC' });
           // Carteira L19: the numbers of the FIIs (answers of the rating) ride on the informe the sector job downloads;
@@ -316,7 +317,9 @@ export async function startServer(): Promise<void> {
           })
             .then(() => startFiiData({ schedule }))
             // Carteira L21: the companies on a day of their own (stock-data.loader.ts), never stacked on the FIIs.
-            .then(() => startStockData({ schedule, refresh: () => refreshStockData() }));
+            .then(() => startStockData({ schedule, refresh: () => refreshStockData() }))
+            // Graham e Gordon 05: the rate of the Tesouro IPCA+, a small file every day, after the big ones.
+            .then(() => startTreasuryRate({ schedule }));
         }
       } catch (error) {
         console.error('⚠️  Database connection failed:', error);

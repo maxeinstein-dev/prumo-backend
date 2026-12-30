@@ -201,6 +201,8 @@ const plannableClass = z.enum(['TREASURY', 'FIXED_INCOME', 'REAL_ESTATE_FUND', '
 const cents = z.number().int().positive().lt(1e11);
 
 /** PUT /investments/rating-questions (carteira L16b): the questions of one type, as the user wrote them (checked in ratings.ts). */
+/** PUT /investments/gordon-premises (Graham e Gordon 06): the limits are checked in gordon.ts. */
+export const gordonPremisesBodySchema = z.object({ riskPoints: z.number(), growthPct: z.number() }).strict();
 export const ratingQuestionsBodySchema = z
   .object({
     assetClass: plannableClass,

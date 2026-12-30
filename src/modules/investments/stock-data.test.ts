@@ -238,6 +238,9 @@ describe('evaluateStockRule', () => {
       'NOVO_MERCADO',
       'STOCK_LIQUIDITY',
       'LISTED_YEARS',
+      'PE_AVG_5Y',
+      'PRICE_TO_GRAHAM',
+      'STOCK_PRICE_TO_BOOK',
       'PE_12M_WITH_PROFIT',
     ]);
   });
