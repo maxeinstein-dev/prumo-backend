@@ -177,6 +177,31 @@ describe.skipIf(!adminUrl)('savings linked to a goal, on a real database', () =>
     expect(await balance()).toBe(900);
   });
 
+  it('dismissing it would count the money twice: refused until the user says the account balance is already right', async () => {
+    for (const type of ['EXPENSE', 'INCOME'] as const) {
+      const id = await draft(type, 5000, `of:move-${type}`);
+      await expect(captures.dismissCapture(householdId, id)).rejects.toMatchObject({ code: 'CAPTURE_SAVINGS_BALANCE_UNSETTLED', statusCode: 409 });
+      await expect(captures.dismissFromDevice(householdId, `of:move-${type}`)).rejects.toMatchObject({ code: 'CAPTURE_SAVINGS_BALANCE_UNSETTLED' });
+      expect((await prisma.capturedNotification.findUniqueOrThrow({ where: { id } })).status).toBe('PENDING');
+      expect(await netWorth()).toMatchObject({ cash: 900, reserves: 200, total: 1100 });
+      await prisma.capturedNotification.delete({ where: { id } });
+    }
+  });
+
+  it('with the balance already set by hand, dismissing keeps the net worth; dismissing twice is no error', async () => {
+    const id = await draft();
+    await prisma.account.update({ where: { id: accountId }, data: { balance: 850, totalBalance: 850, availableBalance: 850 } });
+    expect((await captures.dismissCapture(householdId, id, { balanceSettled: true })).status).toBe('DISMISSED');
+    expect(await netWorth()).toMatchObject({ cash: 850, reserves: 250, total: 1100 });
+    expect((await captures.dismissCapture(householdId, id)).status).toBe('DISMISSED');
+  });
+
+  it('a savings removed, or back in the account, has nothing to count twice: the draft is dismissed at once', async () => {
+    const id = await draft();
+    await prisma.openFinanceSavings.update({ where: { id: savingsId }, data: { inPrumo: true, savingsGoalId: null, goalSince: null } });
+    expect((await captures.dismissCapture(householdId, id)).status).toBe('DISMISSED');
+  });
+
   it('the draft of another household is not found', async () => {
     const id = await draft();
     const other = (await prisma.household.create({ data: { name: 'Outra Casa' } })).id;

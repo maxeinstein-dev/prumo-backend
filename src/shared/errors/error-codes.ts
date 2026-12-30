@@ -212,6 +212,8 @@ export const ERROR_CODES = {
   CAPTURE_NOT_SAVINGS_MOVE: { status: 400 },
   // The savings of the draft was removed, or its money is in the account balance again
   CAPTURE_SAVINGS_GONE: { status: 409 },
+  // Dismissing it leaves the money in the account and in the savings, unless the balance was already set by hand
+  CAPTURE_SAVINGS_BALANCE_UNSETTLED: { status: 409 },
   CAPTURE_REFUND_NOT_SETTLEMENT: { status: 400 },
   CAPTURE_SETTLEMENT_PERSON_INACTIVE: { status: 400, params: ['name'] },
   CAPTURE_INSTALLMENTS_ONLY_EXPENSE: { status: 400 },

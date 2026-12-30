@@ -857,6 +857,21 @@ export async function linkCaptureToTransaction(
   return confirmedResult(householdId, capture.id, transactionId, false);
 }
 
+/**
+ * The estimate of a savings of a goal already has the money of its draft in it, and only the PENDING draft takes it off
+ * the net worth. Dismissing the draft with the account balance as it was would count that money twice (or, taken back,
+ * not at all), so it needs the user to say the balance is already right. A savings removed, or back in the account, is
+ * not counted apart: nothing to ask.
+ */
+async function refuseUnsettledSavingsMove(householdId: string, id: string) {
+  const capture = await loadCapture(householdId, id);
+  if (capture.status !== 'PENDING' || !isSavingsMove(capture.parsed)) return;
+  const savingsId = (capture.parsed as { savingsId: string }).savingsId;
+  if (await prisma.openFinanceSavings.count({ where: { id: savingsId, householdId, inPrumo: false } })) {
+    throw new CodedError('CAPTURE_SAVINGS_BALANCE_UNSETTLED', 'Confirm this move, or dismiss it saying the account balance is already right (balanceSettled)');
+  }
+}
+
 /** PENDING -> DISMISSED. Idempotent on DISMISSED; CONFIRMED and IGNORED answer 409. */
 export interface TransferPairResult {
   /** false when both captures were already confirmed with this transfer (nothing was created by this call). */
@@ -923,7 +938,8 @@ async function transferResult(householdId: string, ids: string[], transactionId:
   return { created, captures: ids.map((id) => ({ id, status: 'CONFIRMED' as const, transactionId })), transaction };
 }
 
-export async function dismissCapture(householdId: string, id: string) {
+export async function dismissCapture(householdId: string, id: string, options: { balanceSettled?: boolean } = {}) {
+  if (!options.balanceSettled) await refuseUnsettledSavingsMove(householdId, id);
   const { count } = await prisma.capturedNotification.updateMany({
     where: { id, householdId, status: 'PENDING' },
     data: { status: 'DISMISSED' },

@@ -10,6 +10,7 @@ import {
 } from '../../shared/middleware/authorization.middleware.js';
 import {
   captureActionQuerySchema,
+  dismissCaptureSchema,
   captureIdParamSchema,
   confirmCaptureSchema,
   confirmCapturePaymentSchema,
@@ -526,13 +527,14 @@ export async function captureRoutes(app: FastifyInstance) {
   /** POST /captures/:id/dismiss : PENDING -> DISMISSED (idempotent). */
   app.post('/:id/dismiss', {
     ...jwt,
-    schema: { ...jwtRoute, description: 'Dismiss a PENDING capture (EDITOR+). Idempotent on DISMISSED; CONFIRMED answers 409.', response: { 200: objectResponse } },
+    schema: { ...jwtRoute, description: 'Dismiss a PENDING capture (EDITOR+). Idempotent on DISMISSED; CONFIRMED answers 409. Money moved to or from a savings of a goal needs { balanceSettled: true } (the account balance is already right), or answers 409.', response: { 200: objectResponse } },
   }, async (request, reply) => {
     const { id } = captureIdParamSchema.parse(request.params);
     const query = captureActionQuerySchema.parse(request.query);
     const householdId = await resolveHousehold(request, query.householdId);
     await requireEditor(request, householdId);
-    return reply.send({ success: true, data: await capturesService.dismissCapture(householdId, id) });
+    const options = dismissCaptureSchema.parse(request.body ?? {});
+    return reply.send({ success: true, data: await capturesService.dismissCapture(householdId, id, options) });
   });
 
   /** POST /captures/:id/restore : DISMISSED -> PENDING. */

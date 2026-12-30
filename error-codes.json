@@ -334,6 +334,11 @@
     "params": []
   },
   {
+    "code": "CAPTURE_SAVINGS_BALANCE_UNSETTLED",
+    "status": 409,
+    "params": []
+  },
+  {
     "code": "CAPTURE_SAVINGS_GONE",
     "status": 409,
     "params": []
