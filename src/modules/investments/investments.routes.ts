@@ -26,7 +26,7 @@ import {
   updatePositionSchema,
   studyAssetBodySchema,
 } from './investments.schema.js';
-import { getPremises, positionAnalysis, savePremises } from './analysis.loader.js';
+import { positionAnalysis, savePremises } from './analysis.loader.js';
 import * as service from './investments.service.js';
 import { getAllocation, replaceAllocation } from './allocation.js';
 import { CodedError } from '../../shared/errors/index.js';
@@ -217,16 +217,6 @@ export async function investmentRoutes(app: FastifyInstance) {
     const membership = await requireEditor(request, householdId);
     const ownerUserId = writableOwner(membership, query.owner);
     return reply.send({ success: true, data: await ratings.replaceRatingQuestions(householdId, ownerUserId, body.assetClass, body.questions) });
-  });
-
-  /** GET /investments/gordon-premises?householdId=&owner= (Graham e Gordon 06): the premises of a person, or null. */
-  app.get('/gordon-premises', {
-    schema: { description: 'The premises a person typed for the range of Gordon of their FIIs (points of risk over the Tesouro IPCA+, and growth)', tags, security, response: { 200: dataObject } },
-  }, async (request, reply) => {
-    const query = allocationQuerySchema.parse(request.query ?? {});
-    const householdId = query.householdId ?? (await ensurePersonalHousehold(request));
-    const membership = await requireHouseholdMember(request, householdId);
-    return reply.send({ success: true, data: { premises: await getPremises(householdId, query.owner ?? membership.userId) } });
   });
 
   /** PUT /investments/gordon-premises?householdId=&owner= (EDITOR+). */

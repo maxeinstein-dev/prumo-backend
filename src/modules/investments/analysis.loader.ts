@@ -99,9 +99,9 @@ export interface FocusValue {
  */
 export async function positionAnalysis(position: { id: string; householdId: string; accountId: string; kind: PositionKind; assetClass?: AssetClass | null }) {
   const assetClass = effectiveAssetClass(position.kind, position.assetClass);
-  const none = { positionId: position.id, assetClass, industry: null, sameIndustry: { held: 0, studied: 0 }, type: null, types: [], focus: [] as FocusValue[], profitFalling: null, gordon: null as GordonRange | null, premises: null as Premises | null };
-  if (typesOf(assetClass).length === 0) return none;
   const { owner, assets: all } = await assetsOfSamePerson(position.householdId, position.accountId);
+  const none = { positionId: position.id, assetClass, industry: null, sameIndustry: { held: 0, studied: 0 }, type: null, types: [], focus: [] as FocusValue[], profitFalling: null, gordon: null as GordonRange | null, premises: null as Premises | null, ownerUserId: owner };
+  if (typesOf(assetClass).length === 0) return none;
   const row = all.find((a) => a.id === position.id);
   if (!row) return { ...none, types: [...typesOf(assetClass)] }; // a closed position: nothing to look at
   const found = await analysisOf(all);
@@ -147,5 +147,6 @@ export async function positionAnalysis(position: { id: string; householdId: stri
     gordon,
     /** The premises of the person who owns the asset, so the screen says them or asks for them. */
     premises,
+    ownerUserId: owner,
   };
 }

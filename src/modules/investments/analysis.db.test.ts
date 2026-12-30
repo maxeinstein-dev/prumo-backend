@@ -108,7 +108,7 @@ describe.skipIf(!adminUrl)('industry and analysis type, on a real database', () 
 
   it('fixed income has no industry, no type and nothing to look at', async () => {
     expect(await analysis.positionAnalysis(await service.loadPosition(cdb))).toEqual({
-      positionId: cdb, assetClass: 'FIXED_INCOME', industry: null, sameIndustry: { held: 0, studied: 0 }, type: null, types: [], focus: [], profitFalling: null, gordon: null, premises: null,
+      positionId: cdb, assetClass: 'FIXED_INCOME', industry: null, sameIndustry: { held: 0, studied: 0 }, type: null, types: [], focus: [], profitFalling: null, gordon: null, premises: null, ownerUserId: me,
     });
   });
 
@@ -145,7 +145,7 @@ describe.skipIf(!adminUrl)('industry and analysis type, on a real database', () 
     await prisma.assetQuote.create({ data: { ticker: 'GALP11', date: new Date(), close: 10, source: 'brapi' } });
     await prisma.treasuryRealRate.create({ data: { date: new Date(Date.now() - 2 * 86_400_000), maturity: new Date('2035-05-15'), ratePct: 6 } });
     const of = async () => analysis.positionAnalysis(await service.loadPosition(warehouse));
-    expect(await of()).toMatchObject({ focus: [{ indicator: 'DY_MINUS_IPCA', value: 6, missing: null }], gordon: null, premises: null });
+    expect(await of()).toMatchObject({ focus: [{ indicator: 'DY_MINUS_IPCA', value: 6, missing: null }], gordon: null, premises: null, ownerUserId: me });
 
     await analysis.savePremises(householdId, me, { riskPoints: 3, growthPct: 1 });
     // 1.20 x 1.01 / (10% - 1%) = 13.47; / (8% - 1%) = 17.31.
