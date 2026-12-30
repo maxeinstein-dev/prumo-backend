@@ -101,6 +101,12 @@ export async function runInvestmentRefresh(deps: { brapi: BrapiClient; bcb: BcbC
   const firstMovement = (await prisma.investmentMovement.aggregate({ _min: { date: true } })) as { _min: { date: Date | null } };
   const comparedSince = firstMovement._min.date ? dayOf(firstMovement._min.date) : null;
 
+  // ---- the retirement goals correct their income by the IPCA, with or without an IPCA+ title held. Asked from two months
+  // before the income was set: that month is always published, so the answer is never empty.
+  const retirement = await prisma.savingsGoal.aggregate({ where: { kind: 'RETIREMENT' }, _min: { retirementIncomeMonth: true } });
+  const incomeSince = retirement._min.retirementIncomeMonth;
+  const ipcaSince = incomeSince ? dayOf(new Date(Date.UTC(Number(incomeSince.slice(0, 4)), Number(incomeSince.slice(5, 7)) - 3, 1))) : null;
+
   // ---- index rates
   let ratesSaved = 0;
   const indexesInUse: Array<{ index: string; inUseSince: string }> = [];
@@ -114,6 +120,7 @@ export async function runInvestmentRefresh(deps: { brapi: BrapiClient; bcb: BcbC
       indexesInUse.push({ index, inUseSince });
     }
     if (index === 'CDI' && comparedSince !== null) dates.push(comparedSince);
+    if (index === 'IPCA' && ipcaSince !== null) dates.push(ipcaSince);
     if (dates.length === 0) continue;
     let needed = dates.sort()[0]!;
     if (index === 'IPCA') needed = `${needed.slice(0, 7)}-01`;
