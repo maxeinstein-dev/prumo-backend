@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { ANALYSIS_TYPES } from './analysis.js';
 import { MAX_POSITION_QUANTITY } from './investments.calc.js';
 import { ASSET_CLASSES } from './investments.asset-class.js';
 import { EVOLUTION_PERIODS } from './portfolio-evolution.js';
@@ -119,6 +120,8 @@ export const updatePositionSchema = z
     anchor: anchorSchema.nullable().optional(),
     /** Carteira L17: the sector of the asset; null clears it. */
     sector: z.string().trim().min(1).max(40).nullable().optional(),
+    /** Graham e Gordon 02: the analysis type of the asset; null goes back to the suggested one. */
+    analysisType: z.enum(ANALYSIS_TYPES).nullable().optional(),
     /** true ends the position (closedAt = today); false reopens it. */
     closed: z.boolean().optional(),
   })

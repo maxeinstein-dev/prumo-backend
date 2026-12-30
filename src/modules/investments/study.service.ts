@@ -1,5 +1,6 @@
 import { prisma } from '../../shared/db/prisma.js';
 import { CodedError, NotFoundError } from '../../shared/errors/index.js';
+import { analysisOf } from './analysis.loader.js';
 import { readPortfolioRows } from './portfolio.loader.js';
 import { dy12mOnPricePct } from './fii-data.js';
 import { loadRuleData } from './fii-data.loader.js';
@@ -72,11 +73,12 @@ export async function listStudyAssets(householdId: string, ownerUserId: string) 
   const rows = await prisma.investmentPosition.findMany({
     where: { accountId: { in: accounts.map((a) => a.id) }, study: true, closedAt: null },
     orderBy: [{ createdAt: 'asc' }],
-    select: { id: true, accountId: true, ticker: true, name: true, assetClass: true },
+    select: { id: true, accountId: true, ticker: true, name: true, assetClass: true, sector: true },
   });
   const fiis = rows.filter((r) => r.assetClass === 'REAL_ESTATE_FUND' && r.ticker).map((r) => r.ticker!);
-  const [ratings, fiiData] = await Promise.all([
+  const [ratings, industries, fiiData] = await Promise.all([
     ratingsOf(householdId, ownerUserId, rows.map((r) => ({ id: r.id, assetClass: r.assetClass ?? 'OTHER' }))),
+    analysisOf(rows.map((r) => ({ id: r.id, ticker: r.ticker, assetClass: r.assetClass ?? 'OTHER', sector: r.sector }))),
     // The DY of 12 months on the quote, from the informes of the CVM the app keeps (FIIs only).
     fiis.length ? loadRuleData(fiis).catch(() => new Map()) : Promise.resolve(new Map()),
   ]);
@@ -92,6 +94,7 @@ export async function listStudyAssets(householdId: string, ownerUserId: string) 
         ticker: r.ticker,
         name: r.name,
         assetClass: r.assetClass as StudyClass,
+        industry: industries.get(r.id)?.industry ?? null,
         rating: ratings.get(r.id)?.rating ?? null,
         pending: ratings.get(r.id)?.pending ?? 0,
         priceCents: quote ? Math.round(Number(quote.close) * 100) : null,

@@ -3,6 +3,7 @@ import { NotFoundError } from '../../shared/errors/index.js';
 import { effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
 import { computePosition, type CalcMovement, type MovementType, type PositionKind } from './investments.calc.js';
 import { loadMarketData, valuePosition, type ValuablePosition } from './investments.valuation.js';
+import { analysisOf } from './analysis.loader.js';
 import { planOf } from './allocation.js';
 import { ownersOf, resolveOwner, type OwnerMember } from './portfolio-owner.js';
 import { buildPortfolio, type Portfolio, type PortfolioPositionInput } from './portfolio.js';
@@ -185,6 +186,7 @@ export async function loadPortfolio(opts: PortfolioScope & { asOf?: string }): P
   const accountOf = new Map(accounts.map((a) => [a.id, a]));
   const market = await loadMarketData(positions, asOf);
   const taxRates = await readTaxRates();
+  const industries = await analysisOf(positions.map((p) => ({ id: p.id, ticker: p.ticker, assetClass: effectiveAssetClass(p.kind, p.assetClass), sector: p.sector ?? null })));
   const marketLevels = await readMarketLevels(asOf);
   const inputs: PortfolioPositionInput[] = positions.map((p) => {
       const own = byPosition.get(p.id) ?? [];
@@ -203,6 +205,7 @@ export async function loadPortfolio(opts: PortfolioScope & { asOf?: string }): P
         maturityDate: p.maturityDate ? dayOf(p.maturityDate) : null,
         closedAt: p.closedAt ? dayOf(p.closedAt) : null,
         sector: p.sector ?? null,
+        industry: industries.get(p.id)?.industry ?? null,
         quantity: figures.quantity,
         avgPrice: figures.avgPrice,
         movements: own,

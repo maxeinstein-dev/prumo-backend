@@ -6,7 +6,7 @@ import {
   cvmDataDate,
   fiiSuggestionsFromCvm,
   SOURCE_OF,
-  stockSuggestionsFromB3,
+  stockIndustriesFromB3, stockSuggestionsFromB3,
   suggestionKey,
   type SectorSuggestionView,
 } from './sector-suggestions.js';
@@ -97,7 +97,7 @@ async function readCvm(fetchFn: FetchLike, today: string, onInformeMensal?: OnIn
 }
 
 /** The sheet of the B3, whether the answer is the .xlsx itself (live) or a zip holding one (backup file). */
-async function b3Sheet(fetchFn: FetchLike, url: string): Promise<{ table: Record<string, string>; fileDate: string | null }> {
+async function b3Sheet(fetchFn: FetchLike, url: string): Promise<{ table: Record<string, string>; fileDate: string | null; industries: Record<string, string> }> {
   const body = await download(fetchFn, url);
   if (typeof body === 'number') throw new Error(`HTTP ${body}`);
   const zip: ZipArchive = openZip(body, ZIP_LIMITS);
@@ -114,11 +114,13 @@ async function b3Sheet(fetchFn: FetchLike, url: string): Promise<{ table: Record
   const [sheet] = await readWorkbookSheets(xlsx);
   const table = sheet ? stockSuggestionsFromB3(sheet.grid) : {};
   if (Object.keys(table).length === 0) throw new Error('empty sheet');
-  return { table, fileDate };
+  return { table, fileDate, industries: stockIndustriesFromB3(sheet!.grid) };
 }
 
 interface Read {
   table: Record<string, string>;
+  /** Stocks only: the segment of each code (Graham e Gordon 01). */
+  industries?: Record<string, string>;
   source: string;
   /** 'YYYY-MM-DD' of the data: latest month of the CVM, the day of the live sheet, the date of the backup file. */
   dataDate: string | null;
@@ -130,17 +132,17 @@ interface Read {
 async function readB3(fetchFn: FetchLike, warnings: string[], today: string): Promise<Read> {
   try {
     const live = await b3Sheet(fetchFn, B3_LIVE_URL);
-    return { table: live.table, source: 'B3 (ao vivo)', dataDate: today, fallback: false, official: false };
+    return { table: live.table, industries: live.industries, source: 'B3 (ao vivo)', dataDate: today, fallback: false, official: false };
   } catch (e) {
     warnings.push(`B3 ao vivo: ${messageOf(e)}; usando o arquivo de reserva`);
   }
   const backup = await b3Sheet(fetchFn, process.env.B3_SECTOR_URL || B3_BACKUP_URL);
-  return { table: backup.table, source: 'B3 (arquivo de reserva)', dataDate: backup.fileDate, fallback: true, official: false };
+  return { table: backup.table, industries: backup.industries, source: 'B3 (arquivo de reserva)', dataDate: backup.fileDate, fallback: true, official: false };
 }
 
 /** Replaces the rows of one kind in one transaction. */
-async function replaceKind(db: Db, kind: Kind, table: Record<string, string>): Promise<number> {
-  const data = Object.entries(table).map(([code, sector]) => ({ kind, code, sector }));
+async function replaceKind(db: Db, kind: Kind, table: Record<string, string>, industries: Record<string, string> = {}): Promise<number> {
+  const data = Object.entries(table).map(([code, sector]) => ({ kind, code, sector, industry: industries[code] ?? null }));
   await db.$transaction([db.sectorSuggestion.deleteMany({ where: { kind } }), db.sectorSuggestion.createMany({ data })]);
   return data.length;
 }
@@ -169,7 +171,7 @@ export async function refreshSectorSuggestions(opts: { fetch?: typeof fetch; db?
     let ok = false;
     if (read && Object.keys(read.table).length > 0) {
       try {
-        rows = await replaceKind(db, kind, read.table);
+        rows = await replaceKind(db, kind, read.table, read.industries);
         ok = true;
       } catch (e) {
         warnings.push(`database: ${messageOf(e)}`);
@@ -246,18 +248,20 @@ interface KindState {
 
 /**
  * Each kind and whether it must be downloaded: missing from the table, older than a week, or with no successful run
- * in the history (rows written before the history existed have no known source, so they are replaced).
+ * in the history (rows written before the history existed have no known source, so they are replaced). Stocks with no
+ * segment at all were written before it was kept (Graham e Gordon 01): downloaded again too.
  */
 async function kindStates(db: Db, now: number): Promise<KindState[]> {
   const out: KindState[] = [];
   for (const kind of KINDS) {
-    const stats = (await db.sectorSuggestion.aggregate({ where: { kind }, _count: { _all: true }, _max: { updatedAt: true } })) as {
-      _count: { _all: number };
+    const stats = (await db.sectorSuggestion.aggregate({ where: { kind }, _count: { _all: true, industry: true }, _max: { updatedAt: true } })) as {
+      _count: { _all: number; industry: number };
       _max: { updatedAt: Date | null };
     };
     const lastOk = (await db.sectorSuggestionRun.findFirst({ where: { kind, ok: true }, orderBy: { ranAt: 'desc' } })) as KindState['lastOk'];
     const newest = stats._max.updatedAt?.getTime() ?? 0;
-    out.push({ kind, stale: stats._count._all === 0 || now - newest > MAX_AGE_MS || !lastOk, lastOk });
+    const noIndustry = kind === 'STOCK' && stats._count.industry === 0;
+    out.push({ kind, stale: stats._count._all === 0 || noIndustry || now - newest > MAX_AGE_MS || !lastOk, lastOk });
   }
   return out;
 }

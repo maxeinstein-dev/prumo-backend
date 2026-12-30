@@ -1444,6 +1444,11 @@
     "params": []
   },
   {
+    "code": "POSITION_ANALYSIS_TYPE_INVALID",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "POSITION_CLASS_MISMATCH",
     "status": 400,
     "params": [

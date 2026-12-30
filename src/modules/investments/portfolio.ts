@@ -1,4 +1,5 @@
 import { aboveCents, planStatus, type PlanStatus } from './allocation.js';
+import type { Industry } from './analysis.js';
 import type { AssetClass } from './investments.asset-class.js';
 import { incomeLast12MonthsCents, type CalcMovement, type PositionKind } from './investments.calc.js';
 import { titleRates, type MarketLevels, type TitleRates } from './fixed-income-rates.js';
@@ -53,6 +54,8 @@ export interface PortfolioPositionInput {
   closedAt: string | null;
   /** Carteira L17: the sector the user typed; null when not set. */
   sector?: string | null;
+  /** Graham e Gordon 01: what the asset is, in words, and who said it; null when not known. */
+  industry?: Industry | null;
   quantity: number | null;
   avgPrice: number | null;
   /** Every movement of the position, closed or not. */
@@ -237,6 +240,7 @@ export function buildPortfolio(input: {
           rate: p.rate,
           maturityDate: p.maturityDate,
           sector: p.sector ?? null,
+          industry: p.industry ?? null,
           quantity: p.quantity,
           avgPrice: p.avgPrice,
           lastQuote: p.valuation.lastQuote,

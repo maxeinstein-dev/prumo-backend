@@ -1459,6 +1459,7 @@ model InvestmentPosition {
   closedAt      DateTime?             @map("closed_at") @db.Date
   rating        Int?                  @db.SmallInt // 0 to 10, given by the user (carteira L16); null = not rated
   sector        String?               @db.VarChar(40) // carteira L17: typed by the user; fixed income ignores it
+  analysisType  String?               @map("analysis_type") @db.VarChar(20) // Graham e Gordon 02 (analysis.ts); null = suggested by the industry
   study         Boolean               @default(false) // carteira L20: in the study list (no movements); counts in nothing
   createdAt     DateTime              @default(now()) @map("created_at")
   updatedAt     DateTime              @updatedAt @map("updated_at")
@@ -1512,6 +1513,7 @@ model SectorSuggestion {
   kind      String   @db.VarChar(8) // FII or STOCK
   code      String   @db.VarChar(12)
   sector    String   @db.VarChar(40)
+  industry  String?  @db.VarChar(80) // the segment of the B3 (Graham e Gordon 01); null for FIIs
   updatedAt DateTime @default(now()) @map("updated_at")
 
   @@id([kind, code])
