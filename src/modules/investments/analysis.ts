@@ -128,7 +128,7 @@ export const focusOf = (type: AnalysisType): readonly string[] => FOCUS[type];
 const NOT_FOR: Partial<Record<AnalysisType, readonly string[]>> = {
   INSURER: ['NET_DEBT_TO_EBIT_12M'],
   BANK: ['NET_DEBT_TO_EBIT_12M'],
-  FII_CREDIT: ['DY_MINUS_IPCA'],
+  FII_CREDIT: ['DY_MINUS_IPCA', 'VACANCY'],
 };
 export const appliesToType = (indicator: string, type: AnalysisType | null): boolean => !type || !(NOT_FOR[type] ?? []).includes(indicator);
 

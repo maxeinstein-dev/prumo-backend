@@ -1564,6 +1564,12 @@ model FiiFund {
   // Carteira L19b: the largest asset in % of the sum of the assets of the latest informe trimestral.
   assetQuarterEnd       DateTime? @map("asset_quarter_end") @db.Date
   topAssetPct           Decimal?  @map("top_asset_pct") @db.Decimal(9, 4)
+  // Graham e Gordon 07: the vacancy of the latest informe trimestral (fii-vacancy.ts), or why there is none.
+  vacancyQuarterEnd     DateTime? @map("vacancy_quarter_end") @db.Date
+  vacancyPct            Decimal?  @map("vacancy_pct") @db.Decimal(9, 4)
+  vacancyMissing        String?   @map("vacancy_missing") @db.VarChar(20)
+  vacancyEmptyCount     Int?      @map("vacancy_empty_count")
+  vacancyEmptyPoints    Decimal?  @map("vacancy_empty_points") @db.Decimal(9, 4)
   updatedAt             DateTime  @default(now()) @map("updated_at")
 
   @@map("fii_funds")
