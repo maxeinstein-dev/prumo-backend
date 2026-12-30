@@ -1,5 +1,6 @@
 import { CodedError } from '../../shared/errors/index.js';
 import { appliesToType, type AnalysisType } from './analysis.js';
+import { vacancyOf, type FiiVacancy, type RentedProperty, type VacancyMissing } from './fii-vacancy.js';
 import { evaluateStockRule, STOCK_INDICATORS, type StockIndicator, type StockRuleData } from './stock-data.js';
 
 /**
@@ -12,8 +13,8 @@ import { evaluateStockRule, STOCK_INDICATORS, type StockIndicator, type StockRul
  *
  * Rule of the user (07/12/2026): an automatic answer follows EXACTLY what the question asks. The user links a question
  * to one indicator of a fixed list, a comparison and a limit; a value the fund left blank (or zeroed in every month), a
- * missing month or a missing quote leaves the question pending, never "no". Rates, a stable income and the vacancy of
- * a fund of properties have no indicator: they stay manual.
+ * missing month or a missing quote leaves the question pending, never "no". Rates and a stable income have no indicator:
+ * they stay manual. The vacancy has one since 30/12/2026, only for the funds whose informe holds together (fii-vacancy.ts).
  */
 
 export const INDICATORS = [
@@ -33,6 +34,8 @@ export const INDICATORS = [
   'DY_12M_ON_PRICE',
   // Graham e Gordon 05: esse DY menos o juro do Tesouro IPCA+ de cerca de 10 anos, em pontos.
   'DY_MINUS_IPCA',
+  // Graham e Gordon 07: área vaga dos imóveis prontos para renda, % (último informe trimestral, fii-vacancy.ts).
+  'VACANCY',
 ] as const;
 export type Indicator = (typeof INDICATORS)[number];
 export const OPS = ['>=', '<=', '>', '<'] as const;
@@ -64,6 +67,8 @@ export interface FiiFund {
   assetQuarterEnd: string | null;
   /** Its largest asset in % of the sum of its assets (same informe); null when a value is blank. */
   topAssetPct: number | null;
+  /** Graham e Gordon 07; null without a finished property for rent in the latest informe. */
+  vacancy: FiiVacancy | null;
 }
 
 /** One informe mensal of a fund. Fractions as the CVM files them (0.008 = 0.8%). Blank = null. */
@@ -80,7 +85,7 @@ export interface FiiMonth {
   adminFee: number | null;
 }
 
-export type Missing = 'no_data' | 'not_filled' | 'missing_months' | 'no_quote' | 'split' | 'missing_years' | 'not_applicable' | 'not_for_type' | 'no_source' | 'no_rate';
+export type Missing = 'no_data' | 'not_filled' | 'missing_months' | 'no_quote' | 'split' | 'missing_years' | 'not_applicable' | 'not_for_type' | 'no_source' | 'no_rate' | 'old_report' | VacancyMissing;
 export interface AutoAnswer {
   yes: boolean | null;
   value: number | null;
@@ -98,6 +103,7 @@ type Row = Record<string, string>;
 
 const KEY_COLUMNS = ['CNPJ_Fundo_Classe', 'Data_Referencia', 'Versao'];
 const GERAL_COLUMNS = ['Data_Funcionamento', 'Codigo_ISIN', 'Mercado_Negociacao_Bolsa'];
+const VACANCY_COLUMNS = ['Classe', 'Nome_Imovel', 'Area', 'Percentual_Vacancia', 'Percentual_Receitas_FII'];
 const COMPLEMENTO_COLUMNS = ['Patrimonio_Liquido', 'Total_Numero_Cotistas', 'Valor_Patrimonial_Cotas', 'Percentual_Dividend_Yield_Mes', 'Percentual_Rentabilidade_Patrimonial_Mes', 'Percentual_Despesas_Taxa_Administracao'];
 
 /**
@@ -228,6 +234,8 @@ export function fiiDataFromCvm(input: {
   geral: string[];
   complemento: string[];
   imovel?: string;
+  /** The same file of the year before: only for the vacancy (the quarter before the first one of the year). */
+  imovelBefore?: string;
   /** inf_trimestral_fii_ativo (L19b): the financial assets of each fund, with their value. */
   ativoTrimestral?: string;
   cotahist?: CotahistLiquidity;
@@ -245,6 +253,18 @@ export function fiiDataFromCvm(input: {
     const list = properties.get(row.CNPJ_Fundo_Classe!) ?? [];
     list.push(row);
     properties.set(row.CNPJ_Fundo_Classe!, list);
+  }
+
+  // Graham e Gordon 07: fund -> quarter -> its finished properties for rent (a quarter with none stays, empty).
+  const rented = new Map<string, Map<string, RentedProperty[]>>();
+  for (const csv of [input.imovelBefore, input.imovel]) {
+    for (const r of csv ? cvmRowsMany(csv, VACANCY_COLUMNS) : []) {
+      const quarters = rented.get(r.CNPJ_Fundo_Classe!) ?? new Map<string, RentedProperty[]>();
+      rented.set(r.CNPJ_Fundo_Classe!, quarters);
+      const list = quarters.get(r.Data_Referencia!) ?? [];
+      quarters.set(r.Data_Referencia!, list);
+      if (r.Classe === 'Imóveis para renda acabados') list.push({ name: r.Nome_Imovel!, area: num(r.Area), vacancy: num(r.Percentual_Vacancia), revenueShare: num(r.Percentual_Receitas_FII) });
+    }
   }
 
   const assets = new Map<string, Row[]>();
@@ -282,6 +302,8 @@ export function fiiDataFromCvm(input: {
       const sum = values.reduce<number>((t, v) => t + (v ?? 0), 0);
       if (values.every((v) => v !== null && v >= 0) && sum > 0) topAsset = (Math.max(...(values as number[])) / sum) * 100;
     }
+    const quarters = rented.get(cnpj) ?? new Map<string, RentedProperty[]>();
+    const [last, previous] = [...quarters.keys()].sort().reverse();
     const tradingDays = input.cotahist?.tradingDays ?? 0;
     funds.push({
       ticker,
@@ -294,6 +316,7 @@ export function fiiDataFromCvm(input: {
       avgDailyLiquidity: traded && tradingDays > 0 ? Math.round((traded.volume / tradingDays) * 100) / 100 : null,
       assetQuarterEnd,
       topAssetPct: topAsset === null ? null : Math.round(topAsset * 10000) / 10000,
+      vacancy: last ? vacancyOf(last, quarters.get(last)!, previous ? quarters.get(previous)! : []) : null,
     });
   }
 
@@ -366,6 +389,8 @@ export interface RuleData {
   today: string;
 }
 
+/** An informe trimestral comes up to 45 days after its quarter: past this age the fund skipped one. */
+const REPORT_MAX_AGE_DAYS = 200;
 /** A rate older than this does not compare with the quote of today. */
 const RATE_MAX_AGE_DAYS = 10;
 /** The rate when it is recent enough, else null. */
@@ -492,6 +517,12 @@ export function evaluateRule(rule: QuestionRule, data: RuleData): AutoAnswer {
       if ('missing' in dy) return pending(dy.missing, latest?.month ?? null);
       const rate = freshRate(data.realRate, data.today);
       return rate === null ? pending('no_rate', latest!.month) : answer(Math.round((dy.value - rate) * 1e8) / 1e8, latest!.month);
+    }
+    case 'VACANCY': {
+      const v = data.fund?.vacancy;
+      if (!v) return pending('no_data');
+      if (Date.parse(data.today) - Date.parse(v.quarterEnd) > REPORT_MAX_AGE_DAYS * 86_400_000) return pending('old_report', v.quarterEnd);
+      return v.pct === null ? pending(v.missing ?? 'not_filled', v.quarterEnd) : answer(v.pct, v.quarterEnd);
     }
     case 'TOP_PROPERTY_REVENUE': {
       if (!data.fund?.quarterEnd) return pending('no_data');

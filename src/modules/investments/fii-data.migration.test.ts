@@ -63,3 +63,19 @@ describe('add_fii_asset_and_fee migration (carteira L19b)', () => {
     expect(modelBlock('FiiFund')).toMatch(/assetQuarterEnd\s+DateTime\?\s+@map\("asset_quarter_end"\)/);
   });
 });
+
+// Graham e Gordon 07: the vacancy of the properties, with why there is none and the almost empty ones.
+describe('add_fii_vacancy migration', () => {
+  const all = readdirSync(migrationsDir).filter((n) => /^\d{14}_/.test(n));
+  const folder = all.find((n) => n.endsWith('_add_fii_vacancy'));
+
+  it('exists and only adds optional columns', () => {
+    expect(folder).toBeDefined();
+    const sql = readFileSync(new URL(`${folder}/migration.sql`, migrationsDir), 'utf8');
+    expect(sql).not.toMatch(/^\s*(DROP|UPDATE|DELETE|TRUNCATE)\b|\b(DROP|RENAME) (COLUMN|TABLE|CONSTRAINT)\b|NOT NULL|CREATE TABLE/im);
+    for (const [column, field] of [['vacancy_quarter_end', 'vacancyQuarterEnd'], ['vacancy_pct', 'vacancyPct'], ['vacancy_missing', 'vacancyMissing'], ['vacancy_empty_count', 'vacancyEmptyCount'], ['vacancy_empty_points', 'vacancyEmptyPoints']]) {
+      expect(sql).toContain(`ADD COLUMN "${column}"`);
+      expect(modelBlock('FiiFund')).toMatch(new RegExp(`${field}\\s+\\w+\\?\\s+@map\\("${column}"\\)`));
+    }
+  });
+});

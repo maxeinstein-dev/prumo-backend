@@ -108,7 +108,7 @@ describe.skipIf(!adminUrl)('industry and analysis type, on a real database', () 
 
   it('fixed income has no industry, no type and nothing to look at', async () => {
     expect(await analysis.positionAnalysis(await service.loadPosition(cdb))).toEqual({
-      positionId: cdb, assetClass: 'FIXED_INCOME', industry: null, sameIndustry: { held: 0, studied: 0 }, type: null, types: [], focus: [], profitFalling: null, gordon: null, premises: null, ownerUserId: me,
+      positionId: cdb, assetClass: 'FIXED_INCOME', industry: null, sameIndustry: { held: 0, studied: 0 }, type: null, types: [], focus: [], profitFalling: null, gordon: null, premises: null, vacancy: null, ownerUserId: me,
     });
   });
 
@@ -153,6 +153,21 @@ describe.skipIf(!adminUrl)('industry and analysis type, on a real database', () 
     expect(await analysis.getPremises(householdId, other)).toBeNull();
     await expect(analysis.savePremises(householdId, me, { riskPoints: 99, growthPct: 1 })).rejects.toThrow(/0 to 30/);
     await expect(analysis.savePremises(householdId, '00000000-0000-4000-8000-000000000000', { riskPoints: 3, growthPct: 1 })).rejects.toThrow(/member/);
+  });
+
+  it('a warehouse FII: its vacancy with the quarter and the almost empty properties, or why there is none; no other type has it', async () => {
+    const of = async (id: string) => (await analysis.positionAnalysis(await service.loadPosition(id))).vacancy;
+    expect(await of(warehouse)).toEqual({ pct: null, ref: null, missing: 'no_data', emptyCount: 0, emptyPoints: 0 });
+    const quarterEnd = new Date(new Date(Date.now() - 60 * 86_400_000).toISOString().slice(0, 10));
+    const ref = quarterEnd.toISOString().slice(0, 10);
+    await prisma.fiiFund.create({ data: { ticker: 'GALP11', cnpj: '22.222.222/0001-02', isin: 'BRGALPCTF000', vacancyQuarterEnd: quarterEnd, vacancyPct: 10.12, vacancyEmptyCount: 3, vacancyEmptyPoints: 7.1 } });
+    expect(await of(warehouse)).toEqual({ pct: 10.12, ref, missing: null, emptyCount: 3, emptyPoints: 7.1 });
+    await prisma.fiiFund.update({ where: { ticker: 'GALP11' }, data: { vacancyPct: null, vacancyMissing: 'partial_list', vacancyEmptyCount: 0, vacancyEmptyPoints: 0 } });
+    expect(await of(warehouse)).toEqual({ pct: null, ref, missing: 'partial_list', emptyCount: 0, emptyPoints: 0 });
+    expect(await of(bank)).toBeNull();
+    await service.updatePosition(await service.loadPosition(warehouse), { analysisType: 'FII_CREDIT' });
+    expect(await of(warehouse)).toBeNull();
+    await service.updatePosition(await service.loadPosition(warehouse), { analysisType: null });
   });
 
   it('a question that does not serve the type leaves the rating: 1 yes of 1, not of 2', async () => {

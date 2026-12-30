@@ -208,11 +208,12 @@ describe('validateRule', () => {
       'CONCENTRATION_BY_TYPE',
       'DY_12M_ON_PRICE',
       'DY_MINUS_IPCA',
+      'VACANCY',
     ]);
   });
 
   it('refuses anything else', () => {
-    expect(() => validateRule({ indicator: 'VACANCY', op: '<', limit: 10 })).toThrow();
+    expect(() => validateRule({ indicator: 'INVENTED', op: '<', limit: 10 })).toThrow();
     expect(() => validateRule({ indicator: 'HOLDERS', op: '=', limit: 10 })).toThrow();
     expect(() => validateRule({ indicator: 'HOLDERS', op: '>', limit: Number.NaN })).toThrow();
   });
@@ -230,6 +231,7 @@ describe('evaluateRule', () => {
     avgDailyLiquidity: 1_500_000,
     assetQuarterEnd: '2026-09-30',
     topAssetPct: 25,
+    vacancy: null,
   };
   const month = (m: string, o: Partial<FiiMonth> = {}): FiiMonth => ({
     ticker: 'TEST11',

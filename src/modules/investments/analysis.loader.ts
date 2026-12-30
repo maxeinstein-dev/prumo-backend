@@ -5,7 +5,7 @@ import { analysisTypeOf, focusOf, industryOf, profitFalling, sameIndustry, types
 import { ipca12mPct } from './fixed-income-rates.js';
 import { gordonRange, validatePremises, type GordonRange, type Premises } from './gordon.js';
 import { dy12mOnPricePct, evaluateRule, freshRate, INDICATORS, type Indicator, type Missing } from './fii-data.js';
-import { loadRuleData } from './fii-data.loader.js';
+import { loadRuleData, type LoadedRuleData } from './fii-data.loader.js';
 import { effectiveAssetClass, type AssetClass } from './investments.asset-class.js';
 import type { PositionKind } from './investments.calc.js';
 import { resolveOwner } from './portfolio-owner.js';
@@ -93,6 +93,23 @@ export interface FocusValue {
   missing: Missing | null;
 }
 
+/** Graham e Gordon 07: the vacancy of a fund of properties, apart from what to look at first. */
+export interface VacancyLine {
+  pct: number | null;
+  /** The end of the quarter of the informe. */
+  ref: string | null;
+  missing: Missing | null;
+  /** The almost empty properties in that number, and how many of its points come from them. */
+  emptyCount: number;
+  emptyPoints: number;
+}
+
+function vacancyLine(fund: LoadedRuleData | undefined, today: string): VacancyLine {
+  const a = evaluateRule({ indicator: 'VACANCY', op: '>=', limit: 0 }, { ...(fund ?? { fund: null, months: [], quote: null }), today });
+  const v = a.value === null ? null : fund?.fund?.vacancy;
+  return { pct: a.value, ref: a.ref, missing: a.missing, emptyCount: v?.emptyCount ?? 0, emptyPoints: v?.emptyPoints ?? 0 };
+}
+
 /**
  * What the screen shows when an asset is opened: its industry, how many others of it the person has, its analysis type,
  * what to look at first (with the number, or why there is none) and whether the profit of the company is falling.
@@ -100,7 +117,7 @@ export interface FocusValue {
 export async function positionAnalysis(position: { id: string; householdId: string; accountId: string; kind: PositionKind; assetClass?: AssetClass | null }) {
   const assetClass = effectiveAssetClass(position.kind, position.assetClass);
   const { owner, assets: all } = await assetsOfSamePerson(position.householdId, position.accountId);
-  const none = { positionId: position.id, assetClass, industry: null, sameIndustry: { held: 0, studied: 0 }, type: null, types: [], focus: [] as FocusValue[], profitFalling: null, gordon: null as GordonRange | null, premises: null as Premises | null, ownerUserId: owner };
+  const none = { positionId: position.id, assetClass, industry: null, sameIndustry: { held: 0, studied: 0 }, type: null, types: [], focus: [] as FocusValue[], profitFalling: null, gordon: null as GordonRange | null, premises: null as Premises | null, vacancy: null as VacancyLine | null, ownerUserId: owner };
   if (typesOf(assetClass).length === 0) return none;
   const row = all.find((a) => a.id === position.id);
   if (!row) return { ...none, types: [...typesOf(assetClass)] }; // a closed position: nothing to look at
@@ -145,6 +162,7 @@ export async function positionAnalysis(position: { id: string; householdId: stri
     focus,
     profitFalling: stock ? profitFalling(stock.years, stock.ttm) : null,
     gordon,
+    vacancy: type?.type === 'FII_PROPERTY' ? vacancyLine(fund, today) : null,
     /** The premises of the person who owns the asset, so the screen says them or asks for them. */
     premises,
     ownerUserId: owner,

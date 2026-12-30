@@ -13,7 +13,7 @@ const GERAL_HEAD =
 const COMP_HEAD =
   'CNPJ_Fundo_Classe;Data_Referencia;Versao;Total_Numero_Cotistas;Patrimonio_Liquido;Valor_Patrimonial_Cotas;Percentual_Rentabilidade_Patrimonial_Mes;Percentual_Dividend_Yield_Mes;Percentual_Despesas_Taxa_Administracao';
 const ATIVO_HEAD = 'CNPJ_Fundo_Classe;Data_Referencia;Versao;Total_Investido;Direitos_Bens_Imoveis;CRI';
-const IMOVEL_HEAD = 'CNPJ_Fundo_Classe;Data_Referencia;Versao;Classe;Nome_Imovel;Percentual_Receitas_FII';
+const IMOVEL_HEAD = 'CNPJ_Fundo_Classe;Data_Referencia;Versao;Classe;Nome_Imovel;Percentual_Receitas_FII;Area;Percentual_Vacancia';
 const A = '11.111.111/0001-11';
 
 const mensalZip = (year: number) =>
@@ -24,7 +24,7 @@ const mensalZip = (year: number) =>
   ]);
 const trimestralZip = (year: number) =>
   buildZip([
-    { name: `inf_trimestral_fii_imovel_${year}.csv`, data: Buffer.from([IMOVEL_HEAD, `${A};${year}-09-30;1;Imóveis;Galpão;0.4`].join('\n'), 'latin1') },
+    { name: `inf_trimestral_fii_imovel_${year}.csv`, data: Buffer.from([IMOVEL_HEAD, ...['Galpão;0.4;4000;0.05', 'Torre;0.04;1000;1', 'Loja;0.35;5000;0'].map((p) => `${A};${year}-09-30;1;Imóveis para renda acabados;${p}`)].join('\n'), 'latin1') },
     {
       name: `inf_trimestral_fii_ativo_${year}.csv`,
       data: Buffer.from(['CNPJ_Fundo_Classe;Data_Referencia;Versao;Tipo;Valor', `${A};${year}-09-30;1;CRI/CRA;350`, `${A};${year}-09-30;1;FII;650`].join('\n'), 'latin1'),
@@ -106,7 +106,7 @@ describe('refreshFiiData', () => {
       ]),
     );
     expect(state.funds).toEqual([
-      expect.objectContaining({ ticker: 'TEST11', isin: 'BRTESTCTF000', startDate: new Date('2015-01-01T00:00:00Z'), quarterEnd: new Date('2026-09-30T00:00:00Z'), topPropertyRevenuePct: 40, liquidityMonth: '2026-11', avgDailyLiquidity: 2_000_000, assetQuarterEnd: new Date('2026-09-30T00:00:00Z'), topAssetPct: 65 }),
+      expect.objectContaining({ ticker: 'TEST11', isin: 'BRTESTCTF000', startDate: new Date('2015-01-01T00:00:00Z'), quarterEnd: new Date('2026-09-30T00:00:00Z'), topPropertyRevenuePct: 40, liquidityMonth: '2026-11', avgDailyLiquidity: 2_000_000, assetQuarterEnd: new Date('2026-09-30T00:00:00Z'), topAssetPct: 65, vacancyQuarterEnd: new Date('2026-09-30T00:00:00Z'), vacancyPct: 12, vacancyMissing: null, vacancyEmptyCount: 1, vacancyEmptyPoints: 10 }),
     ]);
     expect(state.months.map((m) => [m.ticker, m.month, m.netWorth, m.holders, m.adminFee])).toEqual([
       ['TEST11', '2025-10', 1_300_000_000, 12000, 0.0007],
@@ -142,6 +142,18 @@ describe('refreshFiiData', () => {
     expect(result.ok).toBe(true);
     expect(result.warnings).toHaveLength(2);
     expect(state.funds[0]).toMatchObject({ quarterEnd: null, topPropertyRevenuePct: null, liquidityMonth: null, avgDailyLiquidity: null });
+  });
+
+  it('reads the trimestral of the year before too, for the vacancy; without it the rest stands', async () => {
+    const { db } = fakeDb();
+    const { fetch, calls } = fakeFetch();
+    await refreshFiiData({ fetch, db, today: () => '2026-12-07' });
+    expect(calls.filter((u) => u.includes('inf_trimestral_fii_2025'))).toHaveLength(1);
+
+    const later = fakeDb();
+    const result = await refreshFiiData({ fetch: fakeFetch({ fail: ['inf_trimestral_fii_2025'] }).fetch, db: later.db, today: () => '2026-12-07' });
+    expect(result).toMatchObject({ ok: true, warnings: [expect.stringContaining('2025')] });
+    expect(later.state.funds[0]).toMatchObject({ topPropertyRevenuePct: 40, vacancyPct: 12 });
   });
 
   it('the informe mensal failing keeps the tables as they were and never throws', async () => {
@@ -185,12 +197,12 @@ describe('startFiiData', () => {
 
 describe('loadRuleData', () => {
   it('the fund, its months (numbers, not decimals) and the latest quote of the ticker', async () => {
-    const { db, state } = fakeDb([{ ticker: 'TEST11', cnpj: A, isin: 'BRTESTCTF000', startDate: new Date('2015-01-01T00:00:00Z'), quarterEnd: null, topPropertyRevenuePct: null, liquidityMonth: '2026-11', avgDailyLiquidity: '2000000.00', assetQuarterEnd: new Date('2026-09-30T00:00:00Z'), topAssetPct: '25.0000' }]);
+    const { db, state } = fakeDb([{ ticker: 'TEST11', cnpj: A, isin: 'BRTESTCTF000', startDate: new Date('2015-01-01T00:00:00Z'), quarterEnd: null, topPropertyRevenuePct: null, liquidityMonth: '2026-11', avgDailyLiquidity: '2000000.00', assetQuarterEnd: new Date('2026-09-30T00:00:00Z'), topAssetPct: '25.0000', vacancyQuarterEnd: new Date('2026-09-30T00:00:00Z'), vacancyPct: '7.5000', vacancyMissing: null, vacancyEmptyCount: 1, vacancyEmptyPoints: '2.5000' }]);
     state.months.push({ ticker: 'TEST11', month: '2026-10', netWorth: '1300000000.00', holders: 12000, navPerShare: '100.00000000', dividendYield: '0.0080000000', equityReturn: null, adminFee: '0.0008000000' });
     const quotes = { findFirst: vi.fn(async () => ({ close: '95.000000', date: new Date('2026-12-04T00:00:00Z') })) };
     const data = await loadRuleData(['TEST11', 'NONE11'], { ...(db as object), assetQuote: quotes, treasuryRealRate: { findFirst: vi.fn(async () => ({ date: new Date('2026-12-04T00:00:00Z'), ratePct: '6.2500' })) } } as never);
     expect(data.get('TEST11')).toEqual({
-      fund: { ticker: 'TEST11', cnpj: A, isin: 'BRTESTCTF000', startDate: '2015-01-01', quarterEnd: null, topPropertyRevenuePct: null, liquidityMonth: '2026-11', avgDailyLiquidity: 2_000_000, assetQuarterEnd: '2026-09-30', topAssetPct: 25 },
+      fund: { ticker: 'TEST11', cnpj: A, isin: 'BRTESTCTF000', startDate: '2015-01-01', quarterEnd: null, topPropertyRevenuePct: null, liquidityMonth: '2026-11', avgDailyLiquidity: 2_000_000, assetQuarterEnd: '2026-09-30', topAssetPct: 25, vacancy: { quarterEnd: '2026-09-30', pct: 7.5, missing: null, emptyCount: 1, emptyPoints: 2.5 } },
       months: [{ ticker: 'TEST11', month: '2026-10', netWorth: 1_300_000_000, holders: 12000, navPerShare: 100, dividendYield: 0.008, equityReturn: null, adminFee: 0.0008 }],
       quote: { close: 95, date: '2026-12-04' },
       realRate: { date: '2026-12-04', ratePct: 6.25 },

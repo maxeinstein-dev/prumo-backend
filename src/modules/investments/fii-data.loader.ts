@@ -3,6 +3,7 @@ import { createInflateRaw } from 'node:zlib';
 import { prisma } from '../../shared/db/prisma.js';
 import { openZip, type ZipArchive } from '../../shared/xlsx/zip.js';
 import { cotahistReader, fiiDataFromCvm, type CotahistLiquidity, type FiiFund, type FiiMonth } from './fii-data.js';
+import { VACANCY_MISSING, type FiiVacancy } from './fii-vacancy.js';
 import { loadRealRate } from './treasury-rate.js';
 import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
@@ -10,7 +11,8 @@ import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
  * Carteira L19: keeps fii_funds and fii_monthly filled from public data (fii-data.ts says what is read):
  *   - the informe mensal of the CVM of this year and the one before (twelve months cross the turn of the year). The one
  *     of this year comes from the weekly sector job (sector-suggestions.loader.ts, onInformeMensal): not downloaded twice;
- *   - the informe trimestral of the CVM (the share of the revenue of each property);
+ *   - the informe trimestral of the CVM (the share of the revenue of each property, and its vacancy: for that one, the
+ *     file of the year before too);
  *   - the COTAHIST of the B3 of the last month (traded volume, for the daily liquidity).
  * The tables are replaced in one transaction, only when the informe mensal answered; the trimestral or the B3 failing
  * leaves those numbers empty, and the questions that need them pending. Nothing here throws.
@@ -90,12 +92,12 @@ async function readMensal(fetchFn: FetchLike, year: number, given?: { year: numb
 }
 
 /** The properties and (carteira L19b) the financial assets of the latest informe trimestral; a missing file of assets leaves it out. */
-async function readTrimestral(fetchFn: FetchLike, year: number): Promise<{ imovel: string; ativoTrimestral?: string }> {
+async function readTrimestral(fetchFn: FetchLike, year: number): Promise<{ year: number; imovel: string; ativoTrimestral?: string }> {
   for (const y of [year, year - 1]) {
     const zip = await zipOf(fetchFn, trimestralUrl(y));
     if (zip === 404) continue;
     const ativo = zip.read(`inf_trimestral_fii_ativo_${y}.csv`);
-    return { imovel: csvOf(zip, `inf_trimestral_fii_imovel_${y}.csv`), ativoTrimestral: ativo ? new TextDecoder('latin1').decode(ativo) : undefined };
+    return { year: y, imovel: csvOf(zip, `inf_trimestral_fii_imovel_${y}.csv`), ativoTrimestral: ativo ? new TextDecoder('latin1').decode(ativo) : undefined };
   }
   throw new Error('no informe trimestral for this year or the one before');
 }
@@ -150,6 +152,15 @@ export async function refreshFiiData(
     warnings.push(`CVM trimestral: ${messageOf(e)}`);
     return undefined;
   });
+  // The vacancy compares the area with the quarter before, which for the first one of a year is in the file before it.
+  const imovelBefore =
+    trimestral &&
+    (await zipOf(fetchFn, trimestralUrl(trimestral.year - 1))
+      .then((zip) => (zip === 404 ? undefined : csvOf(zip, `inf_trimestral_fii_imovel_${trimestral.year - 1}.csv`)))
+      .catch((e: unknown) => {
+        warnings.push(`CVM trimestral ${trimestral.year - 1}: ${messageOf(e)}`);
+        return undefined;
+      }));
   const cotahist = await readCotahist(fetchFn, today).catch((e: unknown) => {
     warnings.push(`B3 COTAHIST: ${messageOf(e)}`);
     return undefined;
@@ -157,7 +168,7 @@ export async function refreshFiiData(
 
   let data: { funds: FiiFund[]; months: FiiMonth[] };
   try {
-    data = fiiDataFromCvm({ ...mensal, ...trimestral, cotahist });
+    data = fiiDataFromCvm({ ...mensal, imovel: trimestral?.imovel, imovelBefore, ativoTrimestral: trimestral?.ativoTrimestral, cotahist });
   } catch (e) {
     warnings.push(`reading: ${messageOf(e)}`);
     return { ok: false, funds: 0, months: 0, warnings };
@@ -167,7 +178,17 @@ export async function refreshFiiData(
     return { ok: false, funds: 0, months: 0, warnings };
   }
 
-  const funds = data.funds.map((f) => ({ ...f, startDate: asDate(f.startDate), quarterEnd: asDate(f.quarterEnd), assetQuarterEnd: asDate(f.assetQuarterEnd) }));
+  const funds = data.funds.map(({ vacancy: v, ...f }) => ({
+    ...f,
+    startDate: asDate(f.startDate),
+    quarterEnd: asDate(f.quarterEnd),
+    assetQuarterEnd: asDate(f.assetQuarterEnd),
+    vacancyQuarterEnd: asDate(v?.quarterEnd ?? null),
+    vacancyPct: v?.pct ?? null,
+    vacancyMissing: v?.missing ?? null,
+    vacancyEmptyCount: v?.emptyCount ?? null,
+    vacancyEmptyPoints: v?.emptyPoints ?? null,
+  }));
   try {
     // Interactive, so each piece is built only when it is sent (a list of queries would build them all at once).
     await db.$transaction(
@@ -227,6 +248,12 @@ export interface LoadedRuleData {
 const n = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 const day = (v: unknown): string | null => (v instanceof Date ? v.toISOString().slice(0, 10) : null);
 
+function vacancyFrom(f: Record<string, unknown>): FiiVacancy | null {
+  const quarterEnd = day(f.vacancyQuarterEnd);
+  if (!quarterEnd) return null;
+  return { quarterEnd, pct: n(f.vacancyPct), missing: VACANCY_MISSING.find((m) => m === f.vacancyMissing) ?? null, emptyCount: n(f.vacancyEmptyCount) ?? 0, emptyPoints: n(f.vacancyEmptyPoints) ?? 0 };
+}
+
 /** What the rules need for each ticker: its fund, its informes and the latest quote the app has. */
 export async function loadRuleData(tickers: readonly string[], db: Pick<typeof prisma, 'fiiFund' | 'fiiMonthly' | 'assetQuote' | 'treasuryRealRate'> = prisma): Promise<Map<string, LoadedRuleData>> {
   const out = new Map<string, LoadedRuleData>();
@@ -254,6 +281,7 @@ export async function loadRuleData(tickers: readonly string[], db: Pick<typeof p
             avgDailyLiquidity: n(f.avgDailyLiquidity),
             assetQuarterEnd: day(f.assetQuarterEnd),
             topAssetPct: n(f.topAssetPct),
+            vacancy: vacancyFrom(f),
           }
         : null,
       months: (months as Array<Record<string, unknown>>)
