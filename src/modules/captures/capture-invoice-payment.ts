@@ -1,3 +1,4 @@
+import { isSavingsMove } from './capture-savings.js';
 import { isXpKind } from './capture-xp.js';
 import { readingOf } from './capture-pairing.js';
 import { QUICK_TIME_ZONE } from './capture-quick.js';
@@ -27,10 +28,10 @@ export function matchWindow(day: string): { gte: Date; lte: Date } {
   return { gte: new Date(base - INVOICE_PAYMENT_MATCH_DAYS * DAY_MS), lte: new Date(base + (INVOICE_PAYMENT_MATCH_DAYS + 1) * DAY_MS - 1) };
 }
 
-/** An outflow with a value that is not a card purchase (a card does not pay an invoice) nor an investment draft. */
+/** An outflow with a value that is not a card purchase (a card does not pay an invoice), an investment draft nor money put into a savings. */
 export function canBeInvoicePayment(parsed: unknown): boolean {
   const r = readingOf(parsed);
-  if (!r || r.kind === 'CARD_PURCHASE' || isXpKind(r.kind)) return false;
+  if (!r || r.kind === 'CARD_PURCHASE' || isXpKind(r.kind) || isSavingsMove(parsed)) return false;
   return (parsed as { type?: unknown }).type === 'EXPENSE';
 }
 

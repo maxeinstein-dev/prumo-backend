@@ -6,7 +6,7 @@ const store = vi.hoisted(() => ({ valuations: [] as Array<{ accountId: string; d
 const db = vi.hoisted(() => {
   const d: Record<string, any> = {
     account: { findMany: vi.fn(), findUnique: vi.fn() },
-    investmentPosition: { findMany: vi.fn() },
+    investmentPosition: { findMany: vi.fn() }, openFinanceSavings: { findMany: async () => [] },
     investmentMovement: { findMany: vi.fn() },
     assetQuote: { findMany: vi.fn() },
     indexRate: { findMany: vi.fn() },

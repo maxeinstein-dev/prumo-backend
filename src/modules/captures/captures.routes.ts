@@ -10,6 +10,7 @@ import {
 } from '../../shared/middleware/authorization.middleware.js';
 import {
   captureActionQuerySchema,
+  dismissCaptureSchema,
   captureIdParamSchema,
   confirmCaptureSchema,
   confirmCapturePaymentSchema,
@@ -27,6 +28,7 @@ import {
   replaceAccountRulesSchema,
   replaceCardRulesSchema,
 } from './captures.schema.js';
+import { confirmSavingsMove } from './captures.savings.js';
 import * as capturesService from './captures.service.js';
 import * as xp from './captures.xp.js';
 import * as capturePayment from './captures.payment.js';
@@ -455,6 +457,24 @@ export async function captureRoutes(app: FastifyInstance) {
     return reply.status(result.created ? 201 : 200).send({ success: true, data: result });
   });
 
+  /** POST /captures/:id/confirm-savings : money put into, or taken out of, a savings of a goal. No body: all comes from the bank line. */
+  app.post('/:id/confirm-savings', {
+    ...jwt,
+    schema: {
+      ...jwtRoute,
+      description: 'Confirm the draft of money moved between an account and a savings linked to a goal (EDITOR+): a TRANSFER with only the account side, neither an expense nor an income. Idempotent: answers 200 with the transaction when it was already confirmed. 400 for any other capture; 409 when the savings is gone or its money is in the account balance.',
+      response: { 200: objectResponse, 201: objectResponse },
+    },
+  }, async (request, reply) => {
+    const { id } = captureIdParamSchema.parse(request.params);
+    const query = captureActionQuerySchema.parse(request.query);
+    const householdId = await resolveHousehold(request, query.householdId);
+    await requireEditor(request, householdId);
+
+    const result = await confirmSavingsMove(householdId, id);
+    return reply.status(result.created ? 201 : 200).send({ success: true, data: result });
+  });
+
   /** POST /captures/reparse : read again, with the current parser, the drafts an older parser read (EDITOR+). */
   app.post('/transfer', {
     ...jwt,
@@ -507,13 +527,14 @@ export async function captureRoutes(app: FastifyInstance) {
   /** POST /captures/:id/dismiss : PENDING -> DISMISSED (idempotent). */
   app.post('/:id/dismiss', {
     ...jwt,
-    schema: { ...jwtRoute, description: 'Dismiss a PENDING capture (EDITOR+). Idempotent on DISMISSED; CONFIRMED answers 409.', response: { 200: objectResponse } },
+    schema: { ...jwtRoute, description: 'Dismiss a PENDING capture (EDITOR+). Idempotent on DISMISSED; CONFIRMED answers 409. Money moved to or from a savings of a goal needs { balanceSettled: true } (the account balance is already right), or answers 409.', response: { 200: objectResponse } },
   }, async (request, reply) => {
     const { id } = captureIdParamSchema.parse(request.params);
     const query = captureActionQuerySchema.parse(request.query);
     const householdId = await resolveHousehold(request, query.householdId);
     await requireEditor(request, householdId);
-    return reply.send({ success: true, data: await capturesService.dismissCapture(householdId, id) });
+    const options = dismissCaptureSchema.parse(request.body ?? {});
+    return reply.send({ success: true, data: await capturesService.dismissCapture(householdId, id, options) });
   });
 
   /** POST /captures/:id/restore : DISMISSED -> PENDING. */

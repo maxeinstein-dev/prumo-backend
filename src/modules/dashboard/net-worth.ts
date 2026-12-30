@@ -6,7 +6,8 @@
  * The rules, so the screen and the tests say the same thing:
  * - Cash accounts: the balance of each account today, walked back through the paid entries dated after the month end
  *   (`balanceAt`). The current month is the balance as it is today. A reserve kept inside an account is already in the
- *   account balance, so reserves are NOT an extra part unless they live outside the accounts (see `reservesByMonth`).
+ *   account balance, so reserves are NOT an extra part unless they live outside the accounts: the savings of the bank
+ *   linked to a goal (see `reservesByMonth`), whose value is an estimate.
  * - An account counts from `since` (its creation, or its first entry, value or purchase when the history was imported
  *   before it); before that day it adds nothing, instead of carrying today's balance back through the months.
  * - Investments: the latest market value informed up to the month end plus the net contributions after that day; a
@@ -84,7 +85,7 @@ export interface NetWorthInput {
   cards: readonly CardInput[];
   fgts: readonly FgtsInput[];
   /**
-   * Extension point for the reserves (savings goals / piggy banks) that live OUTSIDE the accounts: cents by month. A
+   * The reserves that live OUTSIDE the accounts (savings of the bank linked to a goal): cents by month. A
    * reserve kept inside an account is already in the account balance and must not be put here.
    */
   reservesByMonth: ReadonlyMap<string, number>;
@@ -270,7 +271,7 @@ export function buildNetWorth(input: NetWorthInput): NetWorth {
       composition.push({ kind: 'investment', id: a.id, name: a.name, cents: v.cents, estimated: v.source === 'contributions', valuationDate: v.valuationDate });
     }
     const reserves = input.reservesByMonth.get(last) ?? 0;
-    if (reserves !== 0) composition.push({ kind: 'reserve', id: 'reserves', name: 'Reservas', cents: reserves, estimated: false });
+    if (reserves !== 0) composition.push({ kind: 'reserve', id: 'reserves', name: 'Reservas', cents: reserves, estimated: true });
     for (const f of input.fgts) {
       composition.push({ kind: 'fgts', id: f.id, name: f.name, cents: f.byMonth.get(last) ?? 0, estimated: true });
     }

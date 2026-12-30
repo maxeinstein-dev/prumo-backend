@@ -27,14 +27,15 @@ function fakeDb(rows: Array<Record<string, unknown>> = []) {
   const db = {
     openFinanceSavings: {
       findMany: vi.fn(async () => table),
-      deleteMany: vi.fn(async () => {
-        const count = table.length;
-        table = [];
-        return { count };
+      deleteMany: vi.fn(async ({ where }: { where: { id: { in: string[] } } }) => {
+        const before = table.length;
+        table = table.filter((r) => !where.id.in.includes(r.id as string));
+        return { count: before - table.length };
       }),
-      createMany: vi.fn(async ({ data }: { data: Array<Record<string, unknown>> }) => {
-        table.push(...data);
-        return { count: data.length };
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const row = { id: `new-${table.length}`, ...data };
+        table.push(row);
+        return row;
       }),
     },
     $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(db)),
@@ -48,19 +49,19 @@ describe('savings service', () => {
       { name: 'Cofrinho Azul', aliases: ['Reserva Antiga'], inPrumo: true, approxBalance: '400.00', balanceAsOf: new Date('2026-11-20T00:00:00Z') },
       { name: 'Cofrinho Pai', aliases: [], inPrumo: false, approxBalance: null, balanceAsOf: null },
     ]);
-    expect(await listSavings(db, HH)).toEqual([
+    expect(await listSavings(db, HH)).toMatchObject([
       { name: 'Cofrinho Azul', aliases: ['Reserva Antiga'], inPrumo: true, approxCents: 40000, asOf: '2026-11-20' },
       { name: 'Cofrinho Pai', aliases: [], inPrumo: false, approxCents: null, asOf: null },
     ]);
   });
 
   it('replaceSavings replaces the whole list in one transaction', async () => {
-    const { db, raw, table } = fakeDb([{ name: 'Velho', aliases: [], inPrumo: true, approxBalance: null, balanceAsOf: null }]);
+    const { db, raw, table } = fakeDb([{ id: 'old', name: 'Velho', aliases: [], inPrumo: true, approxBalance: null, balanceAsOf: null }]);
     await replaceSavings(db, HH, [
       { name: ' Cofrinho Azul ', aliases: ['Reserva Antiga', ''], inPrumo: true, approxBalance: 400, balanceAsOf: '2026-11-20' },
     ]);
     expect(raw.$transaction).toHaveBeenCalledTimes(1);
-    expect(table()).toEqual([
+    expect(table()).toMatchObject([
       { householdId: HH, name: 'Cofrinho Azul', aliases: ['Reserva Antiga'], inPrumo: true, approxBalance: 400, balanceAsOf: new Date('2026-11-20T00:00:00Z') },
     ]);
   });

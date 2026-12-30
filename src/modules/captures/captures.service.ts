@@ -19,6 +19,7 @@ import { effectiveClosingDay } from '../accounts/closing-day.js';
 import { captureInstallmentPlanId, captureInstallmentRef, installmentAmountsCents, installmentDates } from './capture-installments.js';
 import { isXpKind } from './capture-xp.js';
 import { loadInvestmentHints, type InvestmentHint } from './captures.xp.js';
+import { isSavingsMove } from './capture-savings.js';
 import { TRANSFER_WINDOW_MS, isTransferIn, isTransferOut, ownTransferPairs } from './capture-transfer.js';
 import { effectiveAccountRules } from './capture-bank-accounts.js';
 import { captureBacklog, type CaptureBacklog } from './capture-backlog.js';
@@ -529,6 +530,10 @@ export async function loadCapture(householdId: string, id: string) {
 const adjustRefusal = () =>
   new CodedError('CAPTURE_IS_ADJUST', 'This capture is a purchase already in the books that the bank shows otherwise: apply the fix or keep it (POST /captures/:id/apply-adjust)');
 
+/** Money put into a savings of a goal is neither an expense nor an income. */
+const savingsMoveRefusal = () =>
+  new CodedError('CAPTURE_IS_SAVINGS_MOVE', 'This capture is money moved to or from a savings: confirm it as one (POST /captures/:id/confirm-savings)');
+
 /** The source reference of the transaction a capture becomes: unique per household, so it is the dedup of confirm. */
 export function captureSourceRef(dedupKey: string): string {
   return `notif:${dedupKey}`;
@@ -608,6 +613,7 @@ export async function confirmCapture(
   }
   // P50 06: the purchase is already in the books; the item is applied or kept (POST /captures/:id/apply-adjust).
   if (adjustOf(capture.parsed)) throw adjustRefusal();
+  if (isSavingsMove(capture.parsed)) throw savingsMoveRefusal();
 
   // P19: the split ("Metade com", "É de") is checked before anything is written, and written with the transaction
   const { shares: split, installments, installmentAmount, settlement, ...fields } = input;
@@ -825,6 +831,7 @@ export async function linkCaptureToTransaction(
     throw new CodedError('CAPTURE_IS_XP', 'An XP capture is confirmed as an investment movement, not linked to a transaction');
   }
   if (adjustOf(capture.parsed)) throw adjustRefusal();
+  if (isSavingsMove(capture.parsed)) throw savingsMoveRefusal();
 
   await prisma.$transaction(async (tx) => {
     // The lock makes the check below and the claim one step for every other request that wants this transaction
@@ -848,6 +855,21 @@ export async function linkCaptureToTransaction(
     if (claimed.count !== 1) throw new CodedError('CAPTURE_CHANGED_ELSEWHERE', 'The capture is no longer pending');
   });
   return confirmedResult(householdId, capture.id, transactionId, false);
+}
+
+/**
+ * The estimate of a savings of a goal already has the money of its draft in it, and only the PENDING draft takes it off
+ * the net worth. Dismissing the draft with the account balance as it was would count that money twice (or, taken back,
+ * not at all), so it needs the user to say the balance is already right. A savings removed, or back in the account, is
+ * not counted apart: nothing to ask.
+ */
+async function refuseUnsettledSavingsMove(householdId: string, id: string) {
+  const capture = await loadCapture(householdId, id);
+  if (capture.status !== 'PENDING' || !isSavingsMove(capture.parsed)) return;
+  const savingsId = (capture.parsed as { savingsId: string }).savingsId;
+  if (await prisma.openFinanceSavings.count({ where: { id: savingsId, householdId, inPrumo: false } })) {
+    throw new CodedError('CAPTURE_SAVINGS_BALANCE_UNSETTLED', 'Confirm this move, or dismiss it saying the account balance is already right (balanceSettled)');
+  }
 }
 
 /** PENDING -> DISMISSED. Idempotent on DISMISSED; CONFIRMED and IGNORED answer 409. */
@@ -916,7 +938,8 @@ async function transferResult(householdId: string, ids: string[], transactionId:
   return { created, captures: ids.map((id) => ({ id, status: 'CONFIRMED' as const, transactionId })), transaction };
 }
 
-export async function dismissCapture(householdId: string, id: string) {
+export async function dismissCapture(householdId: string, id: string, options: { balanceSettled?: boolean } = {}) {
+  if (!options.balanceSettled) await refuseUnsettledSavingsMove(householdId, id);
   const { count } = await prisma.capturedNotification.updateMany({
     where: { id, householdId, status: 'PENDING' },
     data: { status: 'DISMISSED' },
@@ -1147,7 +1170,7 @@ async function quickBodies(
       row.id,
       quickConfirmBody(buildSuggestion(row, rules, cardRules, hints), {
         kind: parsedKind(row.parsed),
-        transferPair: pairs.has(row.id),
+        transferPair: pairs.has(row.id) || isSavingsMove(row.parsed),
         billPayment: bills.has(row.id),
       }),
     ]),

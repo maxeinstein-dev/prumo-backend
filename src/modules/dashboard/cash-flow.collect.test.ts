@@ -7,7 +7,7 @@ const db = vi.hoisted(() => ({
   category: { findMany: vi.fn() },
   employment: { findMany: vi.fn() },
   savingsGoal: { findMany: vi.fn() },
-  investmentPosition: { findMany: vi.fn() },
+  investmentPosition: { findMany: vi.fn() }, openFinanceSavings: { findMany: async () => [] },
   savingsGoalContribution: { findMany: vi.fn() },
 }));
 const invoice = vi.hoisted(() => ({ calculate: vi.fn() }));

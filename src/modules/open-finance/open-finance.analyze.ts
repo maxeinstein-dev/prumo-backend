@@ -7,12 +7,14 @@
  * `takenTransactionIds` (Prumo transactions already referenced) are never offered to another line.
  */
 import { classifyAccount, matchWithPrumo, MATCH_DAYS, pairOwnTransfers, type BankLine, type PrumoTx } from './open-finance.classify.js';
-import { ignoredSavingsNames, type SavingsConfig } from './open-finance.savings.js';
-import { listSavings } from './open-finance.savings.service.js';
+import { fromAnchor, ignoredSavingsNames, type SavingsConfig } from './open-finance.savings.js';
+import { listSavings, type SavingsDb } from './open-finance.savings.service.js';
 import { PluggyError, type PluggyClient } from './pluggy.client.js';
 import { DEFAULT_LOCALE, type AppLocale } from '../../shared/i18n/locale.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** The furthest back the bank is read for the balance of a savings (a connection stopped for longer needs a new balance). */
+const MAX_SAVINGS_DAYS = 180;
 
 export interface AnalyzeLink {
   id?: string;
@@ -25,7 +27,7 @@ export interface AnalyzeLink {
 export interface AnalyzeDb {
   openFinanceLink: { findMany(args: unknown): Promise<Array<Omit<AnalyzeLink, 'pluggyAccountId' | 'accountId'> & { pluggyAccountId: string | null; accountId: string | null }>> };
   account: { findMany(args: unknown): Promise<Array<{ id: string; type: string }>> };
-  openFinanceSavings: { findMany(args: unknown): Promise<Array<{ name: string; aliases: string[]; inPrumo: boolean; approxBalance: unknown; balanceAsOf: Date | null }>> };
+  openFinanceSavings: Pick<SavingsDb['openFinanceSavings'], 'findMany'>;
   transaction: {
     findMany(args: unknown): Promise<
       Array<{
@@ -68,6 +70,8 @@ export async function analyzeOpenFinance(input: {
   ignoredSavings?: readonly string[];
   handled?: (line: BankLine) => boolean;
   takenTransactionIds?: ReadonlySet<string>;
+  /** Read the bank since the day the balance of each savings is from, when it is before `from` (only `savingsLines` get it). */
+  coverSavings?: boolean;
   /** Language of the account asking, for the "blocked" text; Portuguese when absent (the daily job). */
   locale?: AppLocale;
 }) {
@@ -80,12 +84,17 @@ export async function analyzeOpenFinance(input: {
     })
   ).filter((l): l is AnalyzeLink & { pluggyAccountId: string; accountId: string } => !!l.pluggyAccountId && !!l.accountId);
 
-  const savings: SavingsConfig[] = await listSavings(input.db, input.householdId);
+  const savings: SavingsConfig[] = (await listSavings(input.db, input.householdId)).map(fromAnchor);
   const ignoredSavings = [...ignoredSavingsNames(savings), ...(input.ignoredSavings ?? [])];
 
   /** P50 08: bankUpdatedAt = when the bank data of the item was last updated at Pluggy (null when unknown). */
   const items: Array<{ itemId: string; status: string | null; blocked: string | null; bankUpdatedAt?: string | null }> = [];
   const lines: BankLine[] = [];
+  /** Every line read, the ones before `from` included: for the balances of the savings only. */
+  const savingsLines: BankLine[] = [];
+  const oldest = ymd(new Date(Date.parse(`${to}T00:00:00Z`) - MAX_SAVINGS_DAYS * DAY_MS));
+  const savingsFrom = input.coverSavings ? savings.reduce((min, s) => (s.asOf && s.asOf < min ? s.asOf : min), from) : from;
+  const readFrom = savingsFrom < oldest && oldest < from ? oldest : savingsFrom;
   const readLinks: AnalyzeLink[] = [];
   /** Card accounts at the bank linked to a Prumo card: not read here, the import reads them itself (P50 02). */
   const cardLinks: Array<AnalyzeLink & { pluggyAccountId: string; accountId: string }> = [];
@@ -128,8 +137,10 @@ export async function analyzeOpenFinance(input: {
         investmentsNotChecked++;
         continue;
       }
-      const transactions = await input.client.listTransactions(account.id, { from, to });
-      lines.push(...classifyAccount(transactions, { prumoAccountId: link.accountId, ignoredSavings }));
+      const transactions = await input.client.listTransactions(account.id, { from: readFrom, to });
+      const classified = classifyAccount(transactions, { prumoAccountId: link.accountId, ignoredSavings });
+      savingsLines.push(...classified);
+      lines.push(...classified.filter((l) => l.date >= from));
       readLinks.push(link);
       accountBalances.set(account.id, account.balance);
     }
@@ -179,5 +190,5 @@ export async function analyzeOpenFinance(input: {
     to,
   });
 
-  return { from, to, links, readLinks, cardLinks, accountBalances, items, lines, savings, result, cardsNotChecked, investmentsNotChecked };
+  return { from, to, links, readLinks, cardLinks, accountBalances, items, lines, savingsLines, savings, result, cardsNotChecked, investmentsNotChecked };
 }

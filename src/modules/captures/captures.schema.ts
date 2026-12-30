@@ -79,6 +79,9 @@ export const countCapturesQuerySchema = z.object({
 
 export const captureActionQuerySchema = z.object(householdQuery);
 
+/** POST /captures/:id/dismiss: `balanceSettled` is only for money moved to or from a savings of a goal. */
+export const dismissCaptureSchema = z.object({ balanceSettled: z.boolean().optional() });
+
 /** GET /captures/study: the XP notifications no reader understands (P21 L6), outside the box of captures. */
 export const listStudyQuerySchema = z.object({
   ...householdQuery,

@@ -21,22 +21,15 @@ import {
   type MonthFlows,
   type NetWorthResponse,
 } from './net-worth.js';
+import { loadReservesByMonth } from '../open-finance/open-finance.savings.goals.js';
 import { isBalanceAdjustment } from '../transactions/balance-adjustment.js';
 
 const cents = (d: { toNumber(): number }): number => Math.round(d.toNumber() * 100);
-
-/**
- * Extension point for the reserves (savings goals) that live outside the accounts: cents by month. Nothing is
- * registered yet, so reserves count as zero. A reserve kept inside an account is already in the balance of that account.
- */
-export type ReservesProvider = (householdId: string, months: readonly string[]) => Promise<ReadonlyMap<string, number>>;
-export const noReserves: ReservesProvider = async () => new Map();
 
 export interface NetWorthParams {
   householdId: string;
   months: number;
   today?: Date;
-  reserves?: ReservesProvider;
 }
 
 interface Row {
@@ -270,7 +263,7 @@ export async function loadNetWorth(params: NetWorthParams): Promise<NetWorthResp
     else flowOf(month).expenseCents += cents(r.amount);
   }
 
-  const reservesByMonth = await (params.reserves ?? noReserves)(householdId, months);
+  const reservesByMonth = await loadReservesByMonth(householdId, months, today);
 
   return toNetWorthResponse(
     buildNetWorth({ months, today, cashAccounts, investmentAccounts, cards: cardInputs, fgts, reservesByMonth, flows }),

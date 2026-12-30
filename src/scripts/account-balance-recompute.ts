@@ -70,11 +70,12 @@ export function computeAccountBalances(
     const paid = t.paid !== false;
     if (t.isSplit && (t.type === TransactionType.INCOME || t.type === TransactionType.EXPENSE)) continue;
 
-    if (t.type === TransactionType.TRANSFER && t.fromAccountId && t.toAccountId) {
-      if (affected.has(t.fromAccountId)) {
+    // With one side only it is money moved to or from a savings of the bank, which is no account
+    if (t.type === TransactionType.TRANSFER && (t.fromAccountId || t.toAccountId)) {
+      if (t.fromAccountId && affected.has(t.fromAccountId)) {
         transferDelta.set(t.fromAccountId, (transferDelta.get(t.fromAccountId) ?? 0) - amount);
       }
-      if (affected.has(t.toAccountId)) {
+      if (t.toAccountId && affected.has(t.toAccountId)) {
         transferDelta.set(t.toAccountId, (transferDelta.get(t.toAccountId) ?? 0) + amount);
       }
       continue;

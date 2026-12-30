@@ -3,11 +3,12 @@ import { GENERAL_BUDGET_CATEGORY } from '../../shared/enums/index.js';
 import { addMonths } from '../../shared/utils/competence.js';
 import { pickEffectiveBudgets } from '../budgets/budget-effective.js';
 import type { PurchaseComparison } from './purchase-comparison.js';
+import { SPENDING_MONTHS } from './usual-spending.js';
 
 /** Most installments a simulated purchase may have. */
 export const MAX_SIMULATED_INSTALLMENTS = 24;
 /** How many months the average of the past expenses looks at (the months before the current one). */
-export const AVERAGE_MONTHS = 6;
+export const AVERAGE_MONTHS = SPENDING_MONTHS;
 
 /**
  * Splits a purchase in whole cents: the parts add up to the total and the cents the division leaves go one each to the

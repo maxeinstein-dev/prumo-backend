@@ -7,7 +7,7 @@ const db = vi.hoisted(() => ({
   category: { findMany: vi.fn() },
   employment: { findMany: vi.fn() },
   savingsGoal: { findMany: vi.fn() },
-  investmentPosition: { findMany: vi.fn() },
+  investmentPosition: { findMany: vi.fn() }, openFinanceSavings: { findMany: async () => [] },
   savingsGoalContribution: { findMany: vi.fn() },
 }));
 vi.mock('../../shared/db/prisma.js', () => ({ prisma: db }));

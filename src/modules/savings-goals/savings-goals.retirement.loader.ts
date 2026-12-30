@@ -1,12 +1,13 @@
 import { prisma } from '../../shared/db/prisma.js';
-import { loadGoalPositionValues, type GoalPositionsValue } from '../investments/investments.goals.js';
+import { loadGoalSavingsFlows } from '../open-finance/open-finance.savings.goals.js';
 import { addMonth, monthsBetween } from './savings-goals.planning.js';
+import { loadGoalValues, type GoalValue } from './savings-goals.values.js';
 import { changeSince, correctedIncomeCents, incomeAtPaceCents, monthsUntil, priorityBefore, retirementNumbers, type RetirementChange, type RetirementNumbers } from './savings-goals.retirement.js';
 
 /**
  * Reads what the retirement goals need and answers their numbers (the math is in savings-goals.retirement.ts). Nothing is
- * stored: the month before comes from the dated movements and quotes of the positions, or from the dated contributions of
- * a goal moved by hand.
+ * stored: the month before comes from the dated movements and quotes of the positions and the confirmed moves of the
+ * savings, or from the dated contributions of a goal moved by hand.
  */
 
 interface DecimalLike {
@@ -62,13 +63,14 @@ interface Flow {
 
 async function flowsOf(goalIds: readonly string[], fromPositions: ReadonlySet<string>): Promise<Flow[]> {
   const byHand = goalIds.filter((id) => !fromPositions.has(id));
-  const [movements, contributions] = await Promise.all([
+  const [movements, savingsMoves, contributions] = await Promise.all([
     fromPositions.size === 0
       ? []
       : prisma.investmentMovement.findMany({
           where: { type: { in: ['BUY', 'SELL', 'INCOME'] }, position: { savingsGoalId: { in: [...fromPositions] } } },
           select: { type: true, date: true, amount: true, position: { select: { savingsGoalId: true } } },
         }),
+    loadGoalSavingsFlows([...fromPositions]),
     byHand.length === 0 ? [] : prisma.savingsGoalContribution.findMany({ where: { goalId: { in: byHand } }, select: { goalId: true, date: true, amount: true } }),
   ]);
   return [
@@ -76,6 +78,7 @@ async function flowsOf(goalIds: readonly string[], fromPositions: ReadonlySet<st
       const amount = cents(m.amount);
       return { goalId: m.position.savingsGoalId!, date: dayOf(m.date), keptCents: m.type === 'BUY' ? amount : m.type === 'SELL' ? -amount : 0, incomeCents: m.type === 'INCOME' ? amount : 0 };
     }),
+    ...savingsMoves.map((m) => ({ goalId: m.goalId, date: m.date, keptCents: m.cents, incomeCents: 0 })),
     ...contributions.map((c) => ({ goalId: c.goalId, date: dayOf(c.date), keptCents: cents(c.amount), incomeCents: 0 })),
   ];
 }
@@ -92,7 +95,7 @@ function paceOf(flows: readonly Flow[], month: string): { months: number; averag
 }
 
 /** The view and the target of each retirement goal in `goals` (all the goals of the household: one may come before it). */
-export async function loadRetirementViews(goals: readonly RetirementGoalRow[], values: ReadonlyMap<string, GoalPositionsValue>, today: string): Promise<Map<string, { targetCents: number; view: RetirementView }>> {
+export async function loadRetirementViews(goals: readonly RetirementGoalRow[], values: ReadonlyMap<string, GoalValue>, today: string): Promise<Map<string, { targetCents: number; view: RetirementView }>> {
   const out = new Map<string, { targetCents: number; view: RetirementView }>();
   const mine = goals.flatMap((g) =>
     g.kind === 'RETIREMENT' && g.retirementIncome && g.retirementRealRate && g.retirementIncomeMonth && g.targetDate
@@ -107,7 +110,7 @@ export async function loadRetirementViews(goals: readonly RetirementGoalRow[], v
   const fromPositions = new Set(ids.filter((id) => values.has(id)));
   const [flows, valuesBefore, ipcaRows] = await Promise.all([
     flowsOf(ids, fromPositions),
-    loadGoalPositionValues([...fromPositions], dayBefore(`${before}-01`)),
+    loadGoalValues([...fromPositions], dayBefore(`${before}-01`)),
     prisma.indexRate.findMany({ where: { index: 'IPCA' }, orderBy: { date: 'asc' }, select: { date: true, value: true } }),
   ]);
   const ipca = ipcaRows.map((r) => ({ month: dayOf(r.date).slice(0, 7), pct: r.value.toNumber() }));
