@@ -25,6 +25,7 @@ import {
   updatePositionSchema,
   studyAssetBodySchema,
 } from './investments.schema.js';
+import { positionAnalysis } from './analysis.loader.js';
 import * as service from './investments.service.js';
 import { getAllocation, replaceAllocation } from './allocation.js';
 import { CodedError } from '../../shared/errors/index.js';
@@ -226,6 +227,16 @@ export async function investmentRoutes(app: FastifyInstance) {
     const position = await service.loadPosition(positionId);
     const membership = await requireHouseholdMember(request, position.householdId);
     return reply.send({ success: true, data: await ratings.getPositionRating(position, query.owner ?? membership.userId) });
+  });
+
+  /** GET /investments/positions/:positionId/analysis (Graham e Gordon 02): industry, others of it, type and what to look at first. */
+  app.get('/positions/:positionId/analysis', {
+    schema: { description: 'What an asset is and what to look at first: its industry, how many others of it the person has, its analysis type and its main indicator', tags, security, response: { 200: dataObject } },
+  }, async (request, reply) => {
+    const { positionId } = positionParamsSchema.parse(request.params);
+    const position = await service.loadPosition(positionId);
+    await requireHouseholdMember(request, position.householdId);
+    return reply.send({ success: true, data: await positionAnalysis(position) });
   });
 
   /** PUT /investments/positions/:positionId/rating?owner= (EDITOR+): the typed rating and/or the answers. */

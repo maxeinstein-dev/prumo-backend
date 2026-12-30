@@ -1,4 +1,5 @@
 import { CodedError } from '../../shared/errors/index.js';
+import { appliesToType, type AnalysisType } from './analysis.js';
 import { evaluateStockRule, STOCK_INDICATORS, type StockIndicator, type StockRuleData } from './stock-data.js';
 
 /**
@@ -77,7 +78,7 @@ export interface FiiMonth {
   adminFee: number | null;
 }
 
-export type Missing = 'no_data' | 'not_filled' | 'missing_months' | 'no_quote' | 'split' | 'missing_years' | 'not_applicable';
+export type Missing = 'no_data' | 'not_filled' | 'missing_months' | 'no_quote' | 'split' | 'missing_years' | 'not_applicable' | 'not_for_type' | 'no_source';
 export interface AutoAnswer {
   yes: boolean | null;
   value: number | null;
@@ -512,8 +513,11 @@ export function answerQuestions(
   questions: ReadonlyArray<{ id: string; rule: QuestionRule | null }>,
   manual: ReadonlyMap<string, { yes: boolean; autoRef: string | null }>,
   data: RuleData | StockRuleData | null,
+  /** Graham e Gordon 02: a question whose indicator does not serve the type of the asset has no answer at all. */
+  type: AnalysisType | null = null,
 ): AnsweredQuestion[] {
   return questions.map((q) => {
+    if (q.rule && !appliesToType(q.rule.indicator, type)) return { id: q.id, yes: null, origin: null, auto: pending('not_for_type') };
     const auto = !q.rule
       ? null
       : !data

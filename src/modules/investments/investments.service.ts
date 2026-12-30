@@ -16,6 +16,7 @@ import { COIN_CODE } from './crypto.js';
 import { applyCashDelta, cashDeltaCents } from './investments.cash.js';
 import { loadMarketData, valuePosition, type MarketData } from './investments.valuation.js';
 import type { CreateMovementInput, CreatePositionInput, UpdatePositionInput } from './investments.schema.js';
+import { typesOf } from './analysis.js';
 import { lookupSectorSuggestion } from './sector-suggestions.loader.js';
 import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 
@@ -59,6 +60,7 @@ interface PositionRow {
   anchorDate: Date | null;
   closedAt: Date | null;
   sector?: string | null;
+  analysisType?: string | null;
   createdAt: Date;
   account: AccountRow;
 }
@@ -414,6 +416,13 @@ export async function updatePosition(position: PositionRow, input: UpdatePositio
     data.anchorDate = input.anchor ? asDate(input.anchor.date) : null;
   }
   if (input.sector !== undefined) data.sector = input.sector;
+  if (input.analysisType !== undefined) {
+    const allowed = typesOf(effectiveAssetClass(position.kind, input.assetClass ?? position.assetClass));
+    if (input.analysisType !== null && !allowed.includes(input.analysisType)) {
+      throw new CodedError('POSITION_ANALYSIS_TYPE_INVALID', 'This analysis type is not one of the class of the asset');
+    }
+    data.analysisType = input.analysisType;
+  }
   if (input.closed !== undefined) data.closedAt = input.closed ? asDate(todayDay()) : null;
   await prisma.investmentPosition.update({ where: { id: position.id }, data });
   return detail(prisma, position.id);

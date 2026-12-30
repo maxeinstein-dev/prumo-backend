@@ -134,7 +134,7 @@ const fakeFetch = (opts: { cvmMissingYear?: number; cvm?: FailMode; b3Live?: Fai
   return { fetch: fetch as unknown as typeof globalThis.fetch, calls };
 };
 
-type Row = { code: string; kind: string; sector: string; updatedAt: Date };
+type Row = { code: string; kind: string; sector: string; industry?: string | null; updatedAt: Date };
 
 /** A stand-in for the sector_suggestions table: replace one kind inside a transaction, stats of one kind, find one. */
 const fakeDb = (rows: Row[] = [], initialRuns: Array<Record<string, unknown>> = []) => {
@@ -146,13 +146,13 @@ const fakeDb = (rows: Row[] = [], initialRuns: Array<Record<string, unknown>> = 
       state.rows = state.rows.filter((r) => !gone.includes(r));
       return { count: gone.length };
     }),
-    createMany: vi.fn(async ({ data }: { data: Array<{ code: string; kind: string; sector: string }> }) => {
+    createMany: vi.fn(async ({ data }: { data: Array<{ code: string; kind: string; sector: string; industry: string | null }> }) => {
       state.rows.push(...data.map((d) => ({ ...d, updatedAt: new Date('2026-12-07T05:00:00Z') })));
       return { count: data.length };
     }),
     aggregate: vi.fn(async ({ where }: { where?: { kind?: string } } = {}) => {
       const mine = ofKind(where);
-      return { _count: { _all: mine.length }, _max: { updatedAt: mine.length ? new Date(Math.max(...mine.map((r) => r.updatedAt.getTime()))) : null } };
+      return { _count: { _all: mine.length, industry: mine.filter((r) => r.industry).length }, _max: { updatedAt: mine.length ? new Date(Math.max(...mine.map((r) => r.updatedAt.getTime()))) : null } };
     }),
     findUnique: vi.fn(async ({ where }: { where: { kind_code: { kind: string; code: string } } }) =>
       state.rows.find((r) => r.kind === where.kind_code.kind && r.code === where.kind_code.code) ?? null),
@@ -185,6 +185,9 @@ describe('refreshSectorSuggestions: a trusted source, a backup one, and each kin
     expect(kinds(state.rows, 'FII')).toEqual(['TSTA11:Recebíveis', 'TSTB11:Logística', 'TSTC11:Lajes corporativas', 'TSTE11:Híbrido', 'TSTF11:Outros']);
     expect(kinds(state.rows, 'STOCK')).toEqual(['ABCD:Consumo cíclico', 'EFGH:Consumo cíclico', 'IJKL:Utilidade pública', 'MNOP:Setor Novo da B3', 'QRST:Setor Novo da B3']);
     expect(calls.some((u) => u.includes('ClassifSetorial.zip'))).toBe(false);
+    // Graham e Gordon 01: the segment goes along; a FII has none.
+    expect(state.rows.find((r) => r.code === 'IJKL')!.industry).toBe('Energia Elétrica');
+    expect(state.rows.find((r) => r.code === 'TSTA11')!.industry).toBeNull();
   });
 
   it.each(['http', 'throw', 'garbage'] as const)('the live sheet failing (%s) falls back to the backup file, and says so', async (mode) => {
@@ -255,7 +258,7 @@ describe('startSectorSuggestions: a daily check that downloads only what is stal
     fakeDb(
       [
         ...(ageDays.fii === undefined ? [] : [{ code: 'TSTA11', kind: 'FII', sector: 'Recebíveis', updatedAt: new Date(NOW - ageDays.fii * DAY) }]),
-        ...(ageDays.stock === undefined ? [] : [{ code: 'ABCD', kind: 'STOCK', sector: 'Financeiro', updatedAt: new Date(NOW - ageDays.stock * DAY) }]),
+        ...(ageDays.stock === undefined ? [] : [{ code: 'ABCD', kind: 'STOCK', sector: 'Financeiro', industry: 'Bancos', updatedAt: new Date(NOW - ageDays.stock * DAY) }]),
       ],
       [
         ...(ageDays.fii === undefined || noRuns.includes('FII') ? [] : [run('FII', 'CVM 2026', '2026-11-01')]),
@@ -280,6 +283,14 @@ describe('startSectorSuggestions: a daily check that downloads only what is stal
     expect(refresh).toHaveBeenCalledTimes(1);
     await startSectorSuggestions({ schedule: vi.fn(), refresh, db: both({ fii: 2, stock: 9 }).db, now: () => NOW });
     expect(refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('stocks written before the segment was kept are downloaded again, once', async () => {
+    const refresh = ok();
+    const fresh = both({ fii: 1, stock: 1 });
+    fresh.state.rows.forEach((r) => (r.industry = null));
+    await startSectorSuggestions({ schedule: vi.fn(), refresh, db: fresh.db, now: () => NOW });
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   it('the daily task downloads only when stale, so a failed day is tried again the next one', async () => {

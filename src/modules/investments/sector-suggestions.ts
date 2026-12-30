@@ -129,6 +129,21 @@ export function stockSuggestionsFromB3(grid: Grid): Record<string, string> {
   return out;
 }
 
+/** The segment of each code in the same sheet (column D, written once per segment): "Bancos", "Energia Elétrica". */
+export function stockIndustriesFromB3(grid: Grid): Record<string, string> {
+  const out: Record<string, string> = {};
+  let industry: string | null = null;
+  for (const row of grid) {
+    // A new sector or subsector starts a new segment, even one left blank.
+    if ((row[1] ?? '').trim() || (row[2] ?? '').trim()) industry = null;
+    const cell = (row[3] ?? '').trim().replace(/\s+/g, ' ').replace(/ ,/g, ',');
+    if (cell) industry = lower(cell) === 'segmento' ? null : cell;
+    const code = (row[5] ?? '').trim().toUpperCase();
+    if (industry && /^[A-Z0-9]{4}$/.test(code)) out[code] = industry.slice(0, 80);
+  }
+  return out;
+}
+
 /** Which row of the table answers an asset: a FII by its ticker, a stock by its first 4 letters. */
 export function suggestionKey(p: { ticker: string | null; assetClass: string | null }): { kind: 'FII' | 'STOCK'; code: string } | null {
   const ticker = p.ticker?.trim().toUpperCase();

@@ -42,13 +42,14 @@ export async function loadContribution(opts: { householdId: string; ownerUserId:
         positionId: p.id,
         ticker: p.ticker,
         name: p.name,
+        industry: p.industry,
         rating: ratings.get(p.id)?.rating ?? null,
         pendingAnswers: ratings.get(p.id)?.pending ?? 0,
         priceCents: p.lastQuote ? Math.round(p.lastQuote.price * 100) : null,
       })).concat(
         study.assets
           .filter((a) => a.assetClass === assetClass)
-          .map((a) => ({ positionId: a.positionId, ticker: a.ticker, name: a.name, rating: a.rating, pendingAnswers: a.pending, priceCents: a.priceCents, study: true })),
+          .map((a) => ({ positionId: a.positionId, ticker: a.ticker, name: a.name, industry: a.industry, rating: a.rating, pendingAnswers: a.pending, priceCents: a.priceCents, study: true })),
       ),
     };
   });

@@ -1,4 +1,5 @@
 import type { PlannableClass } from './allocation.js';
+import type { Industry } from './analysis.js';
 import { sharesPct } from './portfolio.js';
 
 /**
@@ -25,6 +26,8 @@ export interface ContributionAssetInput {
   positionId: string;
   ticker: string | null;
   name: string;
+  /** Graham e Gordon 01: what the asset is, in words; null when not known. */
+  industry?: Industry | null;
   /** 0 to 10, given by the user; null = not rated. */
   rating: number | null;
   /** The last quote of one quota, in cents; null when there is none. */
