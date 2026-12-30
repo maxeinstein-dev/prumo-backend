@@ -314,3 +314,23 @@ describe('budget summary: only rows of the budget type count', () => {
     expect(r.budgets.map((l) => [l.spending, l.ownSpent])).toEqual([[120.1, 44.45], [120.1, 44.45]]);
   });
 });
+
+// The whole rule in one month: the spending ceilings take the Pix and the card purchases, and only my part of each.
+describe('own-share ceiling: Pix and card together, only my part', () => {
+  it('adds the Pix, the card purchase and the installment of the month, minus what other people owe; the invoice payment and the money they pay back change nothing', async () => {
+    budget({ measure: 'OWN_SHARE' });
+    budget({ categoryName: 'GENERAL', monthlyLimit: 1000, measure: 'OWN_SHARE' });
+    share(tx({ amount: -100, paymentMethod: 'PIX' }), 50); // Pix split in half: 50 mine
+    share(tx({ amount: -200, accountType: 'CREDIT', accountId: 'card' }), 80); // card, 120 mine
+    const installment = { accountType: 'CREDIT', accountId: 'card', installmentId: 'inst-9', totalInstallments: 10 };
+    share(tx({ amount: -100, ...installment, installmentNumber: 1 }), 40); // the installment of the month: 60 mine
+    share(tx({ amount: -100, ...installment, installmentNumber: 2, date: '2026-11-05' }), 40); // next month: not here
+    tx({ type: 'INCOME', categoryName: 'OTHER_INCOME', amount: 170, settlement: { id: 'settle-1' } }); // they paid me back
+    tx({ amount: -5000, attachmentUrl: 'invoice_pay:card:2026-9' }); // the payment of the invoice
+    const r = await summary();
+    expect(r.budgets.map((b) => [b.categoryName, b.spending, b.ownSpent, b.percentage])).toEqual([
+      ['GROCERIES', 400, 230, 46],
+      ['GENERAL', 400, 230, 23],
+    ]);
+  });
+});

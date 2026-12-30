@@ -17,6 +17,7 @@ const store = vi.hoisted(() => ({
   recShares: [] as Array<Record<string, unknown>>,
   persons: [] as Array<Record<string, unknown>>,
 }));
+const flow = vi.hoisted(() => ({ cdi: 0.05 as number | null, collect: (): unknown => ({}) }));
 const decimal = (n: number) => ({ toNumber: () => n, valueOf: () => n });
 const out = (r: Record<string, unknown>) => ({ ...r, amount: decimal(r.amount as number), date: new Date(`${r.date}T00:00:00.000Z`), account: r.accountType ? { type: r.accountType } : null });
 
@@ -45,7 +46,11 @@ vi.mock('../transactions/credit-card-commitment.js', async (orig) => ({
   ...(await orig<object>()),
   expectedIncomeByMonth: vi.fn(async (_hh: string, months: string[]) => new Map(months.map((m) => [m, store.income.get(m) ?? 0]))),
 }));
-vi.mock('./cash-flow.loader.js', () => ({ recurrenceEvents: vi.fn(async () => store.events) }));
+vi.mock('./cash-flow.loader.js', () => ({ recurrenceEvents: vi.fn(async () => store.events), collectCashFlowEvents: vi.fn(async () => flow.collect()) }));
+vi.mock('../investments/portfolio.loader.js', () => ({
+  readMarketLevels: vi.fn(async () => ({ cdiDailyPct: flow.cdi, selicDailyPct: null, ipca12mPct: null, cdiDate: flow.cdi === null ? null : '2026-11-13' })),
+  readTaxRates: vi.fn(async () => [{ rule: 'IR_FIXED_INCOME', product: null, minDays: null, maxDays: null, ratePct: 20, monthlyExemptionCents: null, validFrom: '2020-01-01', validTo: null }]),
+}));
 
 const { loadPurchaseSimulation } = await import('./purchase-simulation.loader.js');
 const { getDashboardOverview } = await import('./dashboard.service.js');
@@ -72,6 +77,8 @@ beforeEach(() => {
   store.recShares.length = 0;
   store.persons.length = 0;
   store.income = new Map();
+  flow.cdi = 0.05;
+  flow.collect = () => ({ currency: 'BRL', startingBalanceCents: 10_000_00, allocatedCents: 0, events: [], unassignedInvoices: [] });
   store.accounts = [
     { id: 'bank', householdId: HH, isActive: true, type: 'CHECKING', closingDay: null, dueDay: null },
     { id: 'card', householdId: HH, isActive: true, type: 'CREDIT', closingDay: 10, dueDay: 17 },
@@ -312,5 +319,119 @@ describe('loadPurchaseSimulation: only my share counts, like the budgets', () =>
     // Mine: 500 + 600 (the whole bill: the person left) + 300 = 1400 > 1200
     const r2 = await sim({ totalAmount: 300, installments: 1, firstMonth: '2026-12', categoryName: 'HOUSING' });
     expect(r2.budgetOverruns).toEqual([expect.objectContaining({ scope: 'CATEGORY', projected: 1400, withoutPurchase: 1100 })]);
+  });
+});
+
+describe('loadPurchaseSimulation: at once or in installments', () => {
+  const offer = (over: Record<string, unknown> = {}) => sim({ totalAmount: 1000, installments: 10, cashPrice: 900, ...over });
+
+  it('without a price at once there is no comparison and the account is not read', async () => {
+    expect((await sim()).comparison).toBeNull();
+    const { collectCashFlowEvents } = await import('./cash-flow.loader.js');
+    expect(collectCashFlowEvents).not.toHaveBeenCalled();
+  });
+
+  it('10x of 100 against 900: at once, even with the yield of the CDI net of tax', async () => {
+    const r = await offer();
+    expect(r.comparison).toMatchObject({ recommended: 'CASH', cash: { price: 900, fits: true }, yield: { cdiPercent: 100, cdiDate: '2026-11-13' } });
+    // 0.05% a business day is about 1.1% a month, 0.87% after the 20% of tax
+    expect(r.comparison!.yield.monthlyPct).toBeGreaterThan(0.8);
+    expect(r.comparison!.yield.monthlyPct).toBeLessThan(0.95);
+    expect(r.comparison!.savings).toBeGreaterThan(50);
+    expect(r.comparison!.savings).toBeLessThan(60);
+  });
+
+  it('10x of 100 against 1.000: installments', async () => {
+    expect((await offer({ cashPrice: 1000 })).comparison).toMatchObject({ cheaper: 'INSTALLMENTS', recommended: 'INSTALLMENTS' });
+  });
+
+  it('a higher % of the CDI is worth more; no CDI stored counts no yield and says so', async () => {
+    const base = (await offer()).comparison!;
+    const more = (await offer({ yieldCdiPercent: 200 })).comparison!;
+    expect(more.savings).toBeLessThan(base.savings);
+    flow.cdi = null;
+    expect((await offer()).comparison).toMatchObject({ savings: 100, yield: { monthlyPct: null, cdiDate: null } });
+  });
+
+  it('on a card the first installment is due with the invoice; without one, a month from today', async () => {
+    expect((await offer({ accountId: 'card' })).comparison!.installments.firstDueDate).toBe('2026-12-17');
+    const loose = await offer();
+    expect(loose.comparison!.installments.firstDueDate).toBe('2026-12-15');
+    expect(loose.firstMonth).toBe('2026-12');
+  });
+
+  it('the down payment is spending of the current month', async () => {
+    const r = await offer({ downPayment: 200 });
+    expect(row(r, '2026-11').newInstallment).toBe(200);
+    expect(row(r, '2026-12').newInstallment).toBe(100);
+    expect(r.comparison!.installments.total).toBe(1200);
+  });
+
+  it('accounts that cannot be added up (other currencies) leave the money unknown; another error is not hidden', async () => {
+    const { CodedError } = await import('../../shared/errors/index.js');
+    flow.collect = () => { throw new CodedError('CASH_FLOW_CURRENCIES_DIFFER', 'x'); };
+    expect((await offer()).comparison!.cash.fits).toBeNull();
+    flow.collect = () => { throw new Error('database down'); };
+    await expect(offer()).rejects.toThrow('database down');
+  });
+
+  it('everyday spending: the average of my part of what the cash flow does not know, on the account or the card', async () => {
+    tx({ amount: -600, date: '2026-08-10' }); // the first month with expenses: 3 months (Aug, Sep, Oct)
+    tx({ id: 'half', amount: -400, date: '2026-09-10', accountId: 'card', accountType: 'CREDIT' });
+    store.shares.push({ transactionId: 'half', amount: 100 }); // 300 mine
+    tx({ type: 'INCOME', isRefund: true, amount: 60, date: '2026-10-08' }); // a refund gives it back
+    // None of these is everyday spending: the cash flow already has them, or they leave no account of mine
+    tx({ amount: -1000, date: '2026-10-05', recurringTransactionId: 'rec-1' });
+    tx({ id: 'tv', amount: -200, date: '2026-10-05', installmentId: 'i-1', totalInstallments: 10 });
+    tx({ type: 'INCOME', isRefund: true, amount: 200, date: '2026-10-09', refundOfTransactionId: 'tv' });
+    tx({ amount: -200, date: '2026-10-05', totalInstallments: 10 }); // imported without the id of the series
+    tx({ amount: -5000, date: '2026-10-12', attachmentUrl: 'invoice_pay:card:2026-10' });
+    tx({ amount: -77, date: '2026-10-12', accountId: null, accountType: null }); // paid by another person
+    tx({ amount: -9999, date: '2026-11-02' }); // the current month is not over
+    const r = await offer();
+    expect(r.comparison!.everyday).toEqual({ monthly: 280, months: 3 }); // (600 + 300 - 60) / 3
+  });
+
+  it('the everyday spending decides what fits; with no past expenses it says there is no average', async () => {
+    flow.collect = () => ({ currency: 'BRL', startingBalanceCents: 1500_00, allocatedCents: 0, events: [], unassignedInvoices: [] });
+    const none = await offer();
+    expect(none.comparison).toMatchObject({ everyday: { monthly: 0, months: 0 }, cash: { fits: true } });
+    tx({ amount: -400, date: '2026-10-10' });
+    expect((await offer()).comparison).toMatchObject({ everyday: { monthly: 400, months: 1 }, cash: { fits: false }, installments: { fits: false } });
+  });
+
+  it('no cash account at all: the money is unknown too', async () => {
+    flow.collect = () => ({ currency: null, startingBalanceCents: 0, allocatedCents: 0, events: [], unassignedInvoices: [] });
+    expect((await offer()).comparison!.cash.fits).toBeNull();
+  });
+});
+
+describe('loadPurchaseSimulation: what is left in the ceilings, both ways', () => {
+  it('at once counts whole in the current month; in installments, the month with the least left; only my part of a split purchase', async () => {
+    budget('ELECTRONICS', 1000, { measure: 'OWN_SHARE' });
+    budget(GENERAL_BUDGET_CATEGORY, 3000, { measure: 'OWN_SHARE' });
+    tx({ id: 'pix', amount: -200, date: '2026-11-03', categoryName: 'ELECTRONICS' });
+    store.shares.push({ transactionId: 'pix', amount: 100 }); // 100 mine
+    tx({ amount: -300, date: '2027-01-03', categoryName: 'ELECTRONICS', accountId: 'card', accountType: 'CREDIT' });
+    const r = await sim({ totalAmount: 1000, installments: 10, cashPrice: 900, categoryName: 'ELECTRONICS', ownSharePercent: 50 });
+    expect(r.ceilings).toEqual([
+      { scope: 'CATEGORY', categoryName: 'ELECTRONICS', cash: { month: '2026-11', limit: 1000, projected: 550, left: 450 }, installments: { month: '2027-01', limit: 1000, projected: 350, left: 650 } },
+      { scope: 'GENERAL', categoryName: GENERAL_BUDGET_CATEGORY, cash: { month: '2026-11', limit: 3000, projected: 550, left: 2450 }, installments: { month: '2027-01', limit: 3000, projected: 350, left: 2650 } },
+    ]);
+  });
+
+  it('a purchase that breaks the ceiling leaves a negative amount; without a price at once only the installments show', async () => {
+    budget(GENERAL_BUDGET_CATEGORY, 80);
+    const r = await sim({ totalAmount: 200, installments: 2 });
+    expect(r.ceilings).toEqual([{ scope: 'GENERAL', categoryName: GENERAL_BUDGET_CATEGORY, cash: null, installments: { month: '2026-11', limit: 80, projected: 100, left: -20 } }]);
+  });
+
+  it('a refund gives the money back to the ceiling, like the Gastos screen', async () => {
+    budget('ELECTRONICS', 1000);
+    tx({ amount: -400, date: '2026-11-03', categoryName: 'ELECTRONICS' });
+    tx({ type: 'INCOME', isRefund: true, amount: 150, date: '2026-11-08', categoryName: 'ELECTRONICS' });
+    const r = await sim({ totalAmount: 100, installments: 1, categoryName: 'ELECTRONICS' });
+    expect(r.ceilings[0]!.installments).toMatchObject({ projected: 350, left: 650 }); // 400 - 150 + 100
+    expect(row(r, '2026-11').committedPosted).toBe((await getDashboardOverview({ householdId: HH, month: '2026-11' })).summary.totalExpense);
   });
 });

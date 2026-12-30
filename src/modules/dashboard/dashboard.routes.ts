@@ -852,6 +852,10 @@ export async function dashboardRoutes(app: FastifyInstance) {
       ...(body.categoryName && { categoryName: body.categoryName }),
       ...(body.firstMonth && { firstMonth: body.firstMonth }),
       ...(body.ownSharePercent !== undefined && { ownSharePercent: body.ownSharePercent }),
+      ...(body.cashPrice !== undefined && { cashPrice: body.cashPrice }),
+      ...(body.downPayment !== undefined && { downPayment: body.downPayment }),
+      ...(body.cashbackPercent !== undefined && { cashbackPercent: body.cashbackPercent }),
+      ...(body.yieldCdiPercent !== undefined && { yieldCdiPercent: body.yieldCdiPercent }),
     });
     return reply.send({ success: true, data });
   });
