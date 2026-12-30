@@ -1,7 +1,7 @@
 import { Prisma } from '../../generated/prisma/client.js';
 import { prisma } from '../../shared/db/prisma.js';
 import { CodedError, NotFoundError } from '../../shared/errors/index.js';
-import { plannedCentsFor, type PlanGoal } from './savings-goals.planning.js';
+import { plannedCentsFor, type GoalKind, type PlanGoal } from './savings-goals.planning.js';
 import { goalIdsWithOpenPositions } from '../investments/investments.goals.js';
 
 /** A goal row as the planning code needs it (Decimal fields as Prisma returns them). */
@@ -9,7 +9,7 @@ export interface GoalRow {
   id: string;
   accountId: string | null;
   name: string;
-  kind: 'RESERVE' | 'PROVISION';
+  kind: GoalKind;
   targetAmount: { toNumber(): number };
   currentAmount: { toNumber(): number };
   monthlyContribution: { toNumber(): number } | null;
@@ -117,7 +117,8 @@ export async function contribute(params: ContributeParams) {
     const remainingCents = plan.targetCents - plan.currentCents;
     const amountCents = params.amount !== undefined ? toCents(params.amount) : plannedCentsFor(plan, month, remainingCents);
     if (amountCents <= 0) throw new CodedError('GOAL_NOTHING_PLANNED', 'Nothing planned for this month: inform the amount');
-    if (amountCents > remainingCents) {
+    // The target of a retirement follows the inflation and the rate: it is no ceiling
+    if (amountCents > remainingCents && goal.kind !== 'RETIREMENT') {
       throw new CodedError('GOAL_CONTRIBUTION_EXCEEDS_TARGET', `This amount would exceed the target. Maximum allowed: ${remainingCents / 100}`, {
         max: remainingCents / 100,
       });

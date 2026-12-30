@@ -6,7 +6,7 @@
  * it) and what a goal plans to put aside in a month (`plannedCentsFor`). The cash flow and the goals screen both read them.
  */
 
-export type GoalKind = 'RESERVE' | 'PROVISION';
+export type GoalKind = 'RESERVE' | 'EMERGENCY' | 'PROVISION' | 'RETIREMENT';
 
 export interface PlanGoal {
   id: string;
@@ -56,7 +56,7 @@ export function contributionDate(month: string, day: number): string {
 /**
  * What the goal plans to keep in `month`, given how much is still missing to the target (`remainingCents`, which the
  * caller lowers as it walks the months). Never more than what is missing.
- * - RESERVE: the monthly contribution, or nothing when there is none.
+ * - RESERVE, EMERGENCY and RETIREMENT: the monthly contribution, or nothing when there is none.
  * - PROVISION: the monthly contribution when the user set one; otherwise what is missing divided by the months left up
  *   to the due month, rounded up (so the target is reached on time; the cap trims the last month). Nothing after the due
  *   month: the bill is past.

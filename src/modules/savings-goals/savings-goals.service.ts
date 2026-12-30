@@ -7,15 +7,18 @@ import type {
   AddToSavingsGoalInput,
   ListSavingsGoalsQuery,
 } from './savings-goals.schema.js';
-import { allocatedCentsByAccount, plannedCentsFor } from './savings-goals.planning.js';
+import { allocatedCentsByAccount, plannedCentsFor, type GoalKind } from './savings-goals.planning.js';
 import { assertNoLinkedPositions, planGoalOf, toCents, type GoalRow } from './savings-goals.contributions.js';
+import { retirementTargetCents } from './savings-goals.retirement.js';
+import { loadRetirementViews, type RetirementGoalRow, type RetirementView } from './savings-goals.retirement.loader.js';
+import { saoPauloToday } from '../../shared/utils/sao-paulo-today.js';
 import { goalIdsWithOpenPositions, loadGoalPositionValues, type GoalPositionsValue } from '../investments/investments.goals.js';
 
 const dayOf = (d: Date): string => d.toISOString().slice(0, 10);
 
 /** The plan fields of a goal, as the rules below read them. */
 interface PlanState {
-  kind: 'RESERVE' | 'PROVISION';
+  kind: GoalKind;
   accountId: string | null;
   monthlyContribution: number | null;
   contributionDay: number | null;
@@ -35,6 +38,21 @@ export function assertPlanConsistent(s: PlanState): void {
     if (!s.accountId) throw new CodedError('GOAL_NO_ACCOUNT', 'A monthly contribution needs the account the money is kept in');
     if (s.contributionDay === null) throw new CodedError('GOAL_NEEDS_CONTRIBUTION_DAY', 'A monthly contribution needs the day of the month (contributionDay)');
   }
+}
+
+/** The premises of a retirement goal, as they are stored. */
+interface RetirementState {
+  income: number | null;
+  realRatePct: number | null;
+  targetDate: Date | null;
+}
+
+/** The target of a retirement (reais), from its income and real rate; refused while one of them, or the date, is missing. */
+function retirementTarget(s: RetirementState): number {
+  if (s.income === null || s.realRatePct === null || !s.targetDate) {
+    throw new CodedError('GOAL_RETIREMENT_INCOMPLETE', 'A retirement goal needs the monthly income, the real rate a year and the date');
+  }
+  return retirementTargetCents(toCents(s.income), s.realRatePct) / 100;
 }
 
 type GoalWithPlan = GoalRow & {
@@ -71,13 +89,18 @@ export function thisMonthOf(goal: GoalRow, month: string, contributedCents: numb
  * With `positions` (open investment positions linked, P21 L4) the current amount is their value (calculated on read, the
  * stored `current_amount` is left alone and hidden): `remaining` never goes below zero and `percentage` is NOT capped,
  * since the market can take the goal past its target (the screen clamps the bar). Without it, nothing changes.
+ *
+ * With `retirement` (savings-goals.retirement.loader.ts) the target is the one of today, corrected by the inflation.
  */
-export function serializeGoal(goal: GoalWithPlan & Record<string, unknown>, positions: GoalPositionsValue | null = null) {
-  const target = goal.targetAmount.toNumber();
+export function serializeGoal(goal: GoalWithPlan & Record<string, unknown>, positions: GoalPositionsValue | null = null, retirement: { targetCents: number; view: RetirementView } | null = null) {
+  const target = retirement ? retirement.targetCents / 100 : goal.targetAmount.toNumber();
   const current = positions ? positions.valueCents / 100 : goal.currentAmount.toNumber();
   const percentage = target > 0 ? (current / target) * 100 : 0;
+  // The stored premises stay inside: a screen reads them in `retirement`
+  const { retirementIncome: _income, retirementRealRate: _rate, retirementIncomeMonth: _month, retirementAge: _age, ...row } = goal;
   return {
-    ...goal,
+    ...(row as typeof goal),
+    ...(retirement && { retirement: retirement.view }),
     targetAmount: target,
     currentAmount: current,
     monthlyContribution: goal.monthlyContribution ? goal.monthlyContribution.toNumber() : null,
@@ -100,17 +123,22 @@ async function assertAccountOfHousehold(accountId: string, householdId: string) 
 /**
  * Create a new savings goal
  */
-export async function createSavingsGoal(input: CreateSavingsGoalInput) {
+export async function createSavingsGoal(input: CreateSavingsGoalInput, today: Date = new Date()) {
   // householdId must be provided (resolved in routes via ensurePersonalHousehold)
   if (!input.householdId) {
     throw new CodedError('REQUEST_INCOMPLETE', 'householdId is required');
   }
   const householdId = input.householdId;
 
-  const { name, targetAmount, currentAmount, targetDate } = input;
+  const { name, currentAmount, targetDate } = input;
+  const isRetirement = input.kind === 'RETIREMENT';
+  const targetAmount = isRetirement
+    ? retirementTarget({ income: input.monthlyIncome ?? null, realRatePct: input.realRatePct ?? null, targetDate: targetDate ?? null })
+    : input.targetAmount;
+  if (targetAmount === undefined) throw new CodedError('REQUEST_INCOMPLETE', 'targetAmount is required');
 
   // Verify current amount doesn't exceed target
-  if (currentAmount > targetAmount) {
+  if (!isRetirement && currentAmount > targetAmount) {
     throw new CodedError('GOAL_CURRENT_OVER_TARGET', 'Current amount cannot exceed target amount');
   }
 
@@ -139,6 +167,12 @@ export async function createSavingsGoal(input: CreateSavingsGoalInput) {
       monthlyContribution: input.monthlyContribution !== undefined ? new Prisma.Decimal(input.monthlyContribution) : null,
       contributionDay: input.contributionDay ?? null,
       dueMonth: input.dueMonth ?? null,
+      ...(isRetirement && {
+        retirementIncome: new Prisma.Decimal(input.monthlyIncome!),
+        retirementRealRate: new Prisma.Decimal(input.realRatePct!),
+        retirementIncomeMonth: saoPauloToday(today).slice(0, 7),
+        retirementAge: input.targetAge ?? null,
+      }),
     },
   });
 
@@ -188,12 +222,16 @@ export async function listSavingsGoals(query: ListSavingsGoalsQuery & { today?: 
     inMonth.set(r.goalId, e);
   }
 
-  const values = await loadGoalPositionValues(goals.map((g) => g.id));
+  const day = query.today ? dayOf(query.today) : saoPauloToday();
+  const values = await loadGoalPositionValues(goals.map((g) => g.id), day);
+  const retirements = await loadRetirementViews(goals as unknown as RetirementGoalRow[], values, day);
 
-  return goals.map((goal) => {
+  // The emergency reserve comes first: it has to be complete before any other goal
+  const first = (g: { kind: string }): number => (g.kind === 'EMERGENCY' ? 0 : 1);
+  return [...goals].sort((a, b) => first(a) - first(b)).map((goal) => {
     const e = inMonth.get(goal.id);
     const positions = values.get(goal.id) ?? null;
-    return { ...serializeGoal(goal as never, positions), thisMonth: thisMonthOf(goal as unknown as GoalRow, month, e?.cents ?? 0, e?.count ?? 0, positions !== null) };
+    return { ...serializeGoal(goal as never, positions, retirements.get(goal.id) ?? null), thisMonth: thisMonthOf(goal as unknown as GoalRow, month, e?.cents ?? 0, e?.count ?? 0, positions !== null) };
   });
 }
 
@@ -227,7 +265,7 @@ export async function savingsSummary(householdId: string) {
 /**
  * Update savings goal
  */
-export async function updateSavingsGoal(goalId: string, input: UpdateSavingsGoalInput) {
+export async function updateSavingsGoal(goalId: string, input: UpdateSavingsGoalInput, today: Date = new Date()) {
   const existingGoal = await prisma.savingsGoal.findUnique({
     where: { id: goalId },
   });
@@ -242,9 +280,18 @@ export async function updateSavingsGoal(goalId: string, input: UpdateSavingsGoal
 
   // Validate current amount doesn't exceed new target if both are being updated
   const newCurrentAmount = input.currentAmount ?? existingGoal.currentAmount.toNumber();
-  const newTargetAmount = input.targetAmount ?? existingGoal.targetAmount.toNumber();
+  // The target of a retirement is never the one sent: it comes from the resulting premises
+  const isRetirement = (input.kind ?? existingGoal.kind) === 'RETIREMENT';
+  const income = input.monthlyIncome ?? existingGoal.retirementIncome?.toNumber() ?? null;
+  const realRatePct = input.realRatePct ?? existingGoal.retirementRealRate?.toNumber() ?? null;
+  const targetAmount = isRetirement
+    ? retirementTarget({ income, realRatePct, targetDate: input.targetDate !== undefined ? input.targetDate : existingGoal.targetDate })
+    : input.targetAmount;
+  const newTargetAmount = targetAmount ?? existingGoal.targetAmount.toNumber();
+  // The same income sent again keeps the month it was typed in, and the inflation since then
+  const sameIncome = existingGoal.retirementIncomeMonth !== null && existingGoal.retirementIncome?.toNumber() === income;
 
-  if (!fromPositions && newCurrentAmount > newTargetAmount) {
+  if (!isRetirement && !fromPositions && newCurrentAmount > newTargetAmount) {
     throw new CodedError('GOAL_CURRENT_OVER_TARGET', 'Current amount cannot exceed target amount');
   }
 
@@ -257,7 +304,7 @@ export async function updateSavingsGoal(goalId: string, input: UpdateSavingsGoal
     dueMonth: input.dueMonth !== undefined ? input.dueMonth : existingGoal.dueMonth,
   };
   // Back to a reserve: the due month goes with the provision
-  if (input.kind === 'RESERVE' && input.dueMonth === undefined) next.dueMonth = null;
+  if (input.kind !== undefined && input.kind !== 'PROVISION' && input.dueMonth === undefined) next.dueMonth = null;
   assertPlanConsistent(next);
 
   // Verify account if provided
@@ -270,8 +317,8 @@ export async function updateSavingsGoal(goalId: string, input: UpdateSavingsGoal
     data: {
       ...(input.accountId !== undefined && { accountId: input.accountId }),
       ...(input.name !== undefined && { name: input.name }),
-      ...(input.targetAmount !== undefined && {
-        targetAmount: new Prisma.Decimal(input.targetAmount),
+      ...(targetAmount !== undefined && {
+        targetAmount: new Prisma.Decimal(targetAmount),
       }),
       ...(input.currentAmount !== undefined && {
         currentAmount: new Prisma.Decimal(input.currentAmount),
@@ -283,6 +330,14 @@ export async function updateSavingsGoal(goalId: string, input: UpdateSavingsGoal
       }),
       ...(input.contributionDay !== undefined && { contributionDay: input.contributionDay }),
       dueMonth: next.dueMonth,
+      ...(isRetirement
+        ? {
+            retirementIncome: new Prisma.Decimal(income!),
+            retirementRealRate: new Prisma.Decimal(realRatePct!),
+            ...(!sameIncome && { retirementIncomeMonth: saoPauloToday(today).slice(0, 7) }),
+            ...(input.targetAge !== undefined && { retirementAge: input.targetAge }),
+          }
+        : existingGoal.kind === 'RETIREMENT' && { retirementIncome: null, retirementRealRate: null, retirementIncomeMonth: null, retirementAge: null }),
     },
   });
 
@@ -309,7 +364,7 @@ export async function addToSavingsGoal(
   const newAmount = goal.currentAmount.toNumber() + input.amount;
   const target = goal.targetAmount.toNumber();
 
-  if (newAmount > target) {
+  if (newAmount > target && goal.kind !== 'RETIREMENT') {
     // The sentence keeps the plain subtraction it always had; params.max is the same amount in exact cents
     throw new CodedError(
       'GOAL_CONTRIBUTION_EXCEEDS_TARGET',

@@ -5,10 +5,14 @@ const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Expected YYYY-M
 
 /** Planned-contribution fields shared by create and update. The cross-field rules live in the service (they need the stored state too). */
 const planFields = {
-  kind: z.enum(['RESERVE', 'PROVISION']).optional(),
+  kind: z.enum(['RESERVE', 'EMERGENCY', 'PROVISION', 'RETIREMENT']).optional(),
   monthlyContribution: z.coerce.number().positive('Monthly contribution must be positive').max(1e11),
   contributionDay: z.coerce.number().int().min(1).max(28),
   dueMonth: monthSchema,
+  // RETIREMENT only: the target comes from these (savings-goals.retirement.ts)
+  monthlyIncome: z.coerce.number().positive('The income must be positive').max(1e8),
+  realRatePct: z.coerce.number().min(0.1).max(20),
+  targetAge: z.coerce.number().int().min(1).max(120),
 };
 
 /**
@@ -19,12 +23,17 @@ export const createSavingsGoalSchema = z.object({
   monthlyContribution: planFields.monthlyContribution.optional(),
   contributionDay: planFields.contributionDay.optional(),
   dueMonth: planFields.dueMonth.optional(),
+  monthlyIncome: planFields.monthlyIncome.optional(),
+  realRatePct: planFields.realRatePct.optional(),
+  targetAge: planFields.targetAge.optional(),
   householdId: z.string().uuid().optional(), // Optional - will create personal household if not provided
   accountId: z.string().uuid().optional(),
   name: z.string().min(1).max(100).trim(),
-  targetAmount: z.coerce.number().positive('Target amount must be positive'),
+  targetAmount: z.coerce.number().positive('Target amount must be positive').optional(),
   currentAmount: z.coerce.number().min(0).default(0),
   targetDate: localDateSchema.optional(),
+}).superRefine((goal, ctx) => {
+  if (goal.kind !== 'RETIREMENT' && goal.targetAmount === undefined) ctx.addIssue({ code: 'custom', path: ['targetAmount'], message: 'Required' });
 });
 
 export type CreateSavingsGoalInput = z.infer<typeof createSavingsGoalSchema>;
@@ -37,6 +46,9 @@ export const updateSavingsGoalSchema = z.object({
   monthlyContribution: planFields.monthlyContribution.nullable().optional(),
   contributionDay: planFields.contributionDay.nullable().optional(),
   dueMonth: planFields.dueMonth.nullable().optional(),
+  monthlyIncome: planFields.monthlyIncome.optional(),
+  realRatePct: planFields.realRatePct.optional(),
+  targetAge: planFields.targetAge.nullable().optional(),
   accountId: z.string().uuid().nullable().optional(),
   name: z.string().min(1).max(100).trim().optional(),
   targetAmount: z.coerce.number().positive('Target amount must be positive').optional(),

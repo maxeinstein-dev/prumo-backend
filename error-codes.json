@@ -625,6 +625,11 @@
     "params": []
   },
   {
+    "code": "GOAL_RETIREMENT_INCOMPLETE",
+    "status": 400,
+    "params": []
+  },
+  {
     "code": "GORDON_PREMISES_INVALID",
     "status": 400,
     "params": []

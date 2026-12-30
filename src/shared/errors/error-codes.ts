@@ -332,6 +332,7 @@ export const ERROR_CODES = {
   // agora" share GOAL_CONTRIBUTION_EXCEEDS_TARGET, with what still fits in the goal in `max` (reais); the decimals of
   // the amount reuse AMOUNT_TOO_MANY_DECIMALS (ticket 07). REQUEST_INCOMPLETE is the one of ticket 09.
   GOAL_PROVISION_NEEDS_DUE_MONTH: { status: 400 },
+  GOAL_RETIREMENT_INCOMPLETE: { status: 400 },
   GOAL_NO_ACCOUNT: { status: 400 },
   GOAL_NEEDS_CONTRIBUTION_DAY: { status: 400 },
   GOAL_DUE_MONTH_ONLY_PROVISION: { status: 400 },
