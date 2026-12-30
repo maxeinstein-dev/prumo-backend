@@ -69,6 +69,12 @@ describe('POST /dashboard/purchase-simulation', () => {
     expect(m.load).toHaveBeenCalledWith(expect.objectContaining({ ownSharePercent: 50 }));
   });
 
+  it('passes the offer to compare: price at once, down payment, cashback and % of the CDI', async () => {
+    const offer = { cashPrice: 900, downPayment: 100, cashbackPercent: 1.5, yieldCdiPercent: 110 };
+    await post({ householdId: HH, totalAmount: 1000, installments: 10, ...offer });
+    expect(m.load).toHaveBeenCalledWith({ householdId: HH, totalAmount: 1000, installments: 10, ...offer });
+  });
+
   it('falls back to the personal household', async () => {
     await post({ totalAmount: 1200, installments: 12 });
     expect(m.load).toHaveBeenCalledWith(expect.objectContaining({ householdId: HH }));
@@ -89,6 +95,12 @@ describe('POST /dashboard/purchase-simulation', () => {
       { totalAmount: 100, installments: 3, ownSharePercent: 0 },
       { totalAmount: 100, installments: 3, ownSharePercent: 100.5 },
       { totalAmount: 100, installments: 3, ownSharePercent: 33.333 },
+      { totalAmount: 100, installments: 3, cashPrice: 0 },
+      { totalAmount: 100, installments: 3, cashPrice: 90.123 },
+      { totalAmount: 100, installments: 3, cashPrice: 90, downPayment: -1 },
+      { totalAmount: 100, installments: 3, cashPrice: 90, cashbackPercent: 101 },
+      { totalAmount: 100, installments: 3, cashPrice: 90, yieldCdiPercent: -1 },
+      { totalAmount: 100, installments: 3, cashPrice: 90, yieldCdiPercent: 301 },
     ]) {
       expect((await post(body)).statusCode, JSON.stringify(body)).toBe(400);
     }

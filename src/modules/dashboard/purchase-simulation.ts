@@ -2,6 +2,7 @@ import { CodedError } from '../../shared/errors/app-error.js';
 import { GENERAL_BUDGET_CATEGORY } from '../../shared/enums/index.js';
 import { addMonths } from '../../shared/utils/competence.js';
 import { pickEffectiveBudgets } from '../budgets/budget-effective.js';
+import type { PurchaseComparison } from './purchase-comparison.js';
 
 /** Most installments a simulated purchase may have. */
 export const MAX_SIMULATED_INSTALLMENTS = 24;
@@ -61,6 +62,10 @@ export interface SimulationInput {
   theirForecastByMonth?: ReadonlyMap<string, ReadonlyMap<string, number>>;
   /** My part of the purchase when it will be split (percent, 0 < p <= 100); 100 when not given. */
   ownSharePercent?: number;
+  /** Paid in the first month shown (today) besides the installments. */
+  downPaymentCents?: number;
+  /** The price at once, when the shop gives one: what it leaves in the ceilings of the first month shown is told too. */
+  cashCents?: number;
 }
 
 export interface SimulationMonth {
@@ -85,6 +90,23 @@ export interface BudgetOverrun {
   withoutPurchase: number;
 }
 
+/** What a ceiling looks like in a month with the purchase, forecast bills included; `left` below zero = over the limit. */
+export interface CeilingAfterPurchase {
+  month: string;
+  limit: number;
+  projected: number;
+  left: number;
+}
+
+export interface PurchaseCeiling {
+  scope: 'GENERAL' | 'CATEGORY';
+  categoryName: string;
+  /** Paying at once: the current month. Null without a price at once or without a ceiling in that month. */
+  cash: CeilingAfterPurchase | null;
+  /** In installments: the month with the least left among the ones the purchase falls in. */
+  installments: CeilingAfterPurchase | null;
+}
+
 export interface PurchaseSimulation {
   firstMonth: string;
   /** The installments, in reais, first to last. */
@@ -98,6 +120,26 @@ export interface PurchaseSimulation {
   averageExpense: { months: number; amount: number };
   /** My part of the purchase, in percent: the new installment, the total, the leftover and the budgets count only it. */
   ownSharePercent: number;
+  /** The ceiling of the category, when chosen, then the general one; the ones without a limit are left out. */
+  ceilings: PurchaseCeiling[];
+  /** At once or in installments; null without a price at once. */
+  comparison: ({ yield: PurchaseYield; everyday: EverydaySpending } & PurchaseComparison) | null;
+}
+
+/** The usual spending the cash flow does not know, taken off the account to tell what fits. */
+export interface EverydaySpending {
+  /** My part, in reais a month. */
+  monthly: number;
+  /** How many past months the average covers; 0 = no past expenses, so nothing was taken off. */
+  months: number;
+}
+
+/** The yield the comparison used for the money that stays in the account. */
+export interface PurchaseYield {
+  cdiPercent: number;
+  /** Percent a month, net of tax, up to the last installment; null when no CDI is stored (no yield is counted). */
+  monthlyPct: number | null;
+  cdiDate: string | null;
 }
 
 const sumOf = (m: ReadonlyMap<string, number> | undefined): number => {
@@ -110,7 +152,7 @@ const reais = (cents: number): number => cents / 100;
 const ownPart = (cents: number, percent: number): number => (percent >= 100 ? cents : Math.min(cents, Math.round((cents * percent) / 100)));
 
 /** Pure: the simulation from the already loaded figures. All sums are in whole cents until the very end. */
-export function buildPurchaseSimulation(input: SimulationInput): PurchaseSimulation {
+export function buildPurchaseSimulation(input: SimulationInput): Omit<PurchaseSimulation, 'comparison'> {
   const ownPercent = input.ownSharePercent ?? 100;
   const at = (map: ReadonlyMap<string, ReadonlyMap<string, number>> | undefined, month: string, category?: string): number =>
     category === undefined ? sumOf(map?.get(month)) : map?.get(month)?.get(category) ?? 0;
@@ -121,6 +163,16 @@ export function buildPurchaseSimulation(input: SimulationInput): PurchaseSimulat
     return whole - at(input.theirPostedByMonth, month, category) - at(input.theirForecastByMonth, month, category);
   };
   const installmentOf = new Map(installmentMonths(input.firstMonth, input.installmentCents.length).map((m, i) => [m, input.installmentCents[i]!]));
+  if (input.downPaymentCents) installmentOf.set(input.months[0]!, (installmentOf.get(input.months[0]!) ?? 0) + input.downPaymentCents);
+  /** A ceiling with `wholeCents` of the purchase in the month: an own-share one counts my part, a whole one all of it. */
+  const ceilingWith = (categoryName: string, month: string, wholeCents: number) => {
+    const budget = pickEffectiveBudgets(input.budgets.filter((b) => b.type === 'EXPENSE'), month).find((b) => b.categoryName === categoryName);
+    if (!budget) return null;
+    const before = baseFor(budget, month, categoryName === GENERAL_BUDGET_CATEGORY ? undefined : categoryName);
+    return { limitCents: budget.limitCents, before, projected: before + (budget.measure === 'OWN_SHARE' ? ownPart(wholeCents, ownPercent) : wholeCents) };
+  };
+  const scopes: Array<Pick<PurchaseCeiling, 'scope' | 'categoryName'>> = [{ scope: 'GENERAL', categoryName: GENERAL_BUDGET_CATEGORY }];
+  if (input.categoryName) scopes.push({ scope: 'CATEGORY', categoryName: input.categoryName });
   const months: SimulationMonth[] = [];
   const budgetOverruns: BudgetOverrun[] = [];
 
@@ -145,24 +197,27 @@ export function buildPurchaseSimulation(input: SimulationInput): PurchaseSimulat
     });
 
     if (wholeInstallment === 0) continue;
-    // An own-share budget counts my part of the purchase; a whole budget counts all of it
-    const added = (budget: SimulationBudget): number => (budget.measure === 'OWN_SHARE' ? installment : wholeInstallment);
-    const inForce = pickEffectiveBudgets(input.budgets.filter((b) => b.type === 'EXPENSE'), month);
-    const general = inForce.find((b) => b.categoryName === GENERAL_BUDGET_CATEGORY);
-    if (general) {
-      const base = baseFor(general, month);
-      if (base + added(general) > general.limitCents) {
-        budgetOverruns.push({ month, scope: 'GENERAL', categoryName: GENERAL_BUDGET_CATEGORY, limit: reais(general.limitCents), projected: reais(base + added(general)), withoutPurchase: reais(base) });
-      }
-    }
-    const own = input.categoryName ? inForce.find((b) => b.categoryName === input.categoryName) : undefined;
-    if (own) {
-      const base = baseFor(own, month, own.categoryName);
-      if (base + added(own) > own.limitCents) {
-        budgetOverruns.push({ month, scope: 'CATEGORY', categoryName: own.categoryName, limit: reais(own.limitCents), projected: reais(base + added(own)), withoutPurchase: reais(base) });
-      }
+    for (const { scope, categoryName } of scopes) {
+      const c = ceilingWith(categoryName, month, wholeInstallment);
+      if (c && c.projected > c.limitCents) budgetOverruns.push({ month, scope, categoryName, limit: reais(c.limitCents), projected: reais(c.projected), withoutPurchase: reais(c.before) });
     }
   }
+
+  const afterPurchase = (categoryName: string, month: string, wholeCents: number): CeilingAfterPurchase | null => {
+    const c = ceilingWith(categoryName, month, wholeCents);
+    return c && { month, limit: reais(c.limitCents), projected: reais(c.projected), left: reais(c.limitCents - c.projected) };
+  };
+  const ceilings = [...scopes].reverse().flatMap(({ scope, categoryName }): PurchaseCeiling[] => {
+    const cash = input.cashCents === undefined ? null : afterPurchase(categoryName, input.months[0]!, input.cashCents);
+    const installments = input.months
+      .flatMap((month) => {
+        const cents = installmentOf.get(month) ?? 0;
+        const after = cents > 0 ? afterPurchase(categoryName, month, cents) : null;
+        return after ? [after] : [];
+      })
+      .reduce<CeilingAfterPurchase | null>((least, c) => (least === null || c.left < least.left ? c : least), null);
+    return cash || installments ? [{ scope, categoryName, cash, installments }] : [];
+  });
 
   const withInstallment = months.filter((m) => m.newInstallment > 0);
   const tightest = withInstallment.reduce<SimulationMonth | null>((min, m) => (min === null || m.leftover < min.leftover ? m : min), null);
@@ -175,5 +230,6 @@ export function buildPurchaseSimulation(input: SimulationInput): PurchaseSimulat
     budgetOverruns,
     averageExpense: { months: AVERAGE_MONTHS, amount: reais(Math.round(input.averageTotalCents / AVERAGE_MONTHS)) },
     ownSharePercent: ownPercent,
+    ceilings,
   };
 }

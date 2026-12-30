@@ -168,6 +168,8 @@ export const incomeSplitQuerySchema = z.object({
   month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'month must be YYYY-MM'),
 });
 
+const wholeCents = (v: number): boolean => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6;
+
 /**
  * POST /dashboard/purchase-simulation: a purchase to look at, nothing is saved. The amount is in reais with at most 2
  * decimals and must leave at least one cent per installment; the first month defaults from the card's closing day.
@@ -182,6 +184,11 @@ export const purchaseSimulationBodySchema = z
     categoryName: z.string().min(1).max(60).optional(),
     // My part of a purchase that will be split with someone (percent, up to 2 decimals): only it counts
     ownSharePercent: z.number().gt(0).max(100).refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-9, 'ownSharePercent takes at most 2 decimals').optional(),
+    // The offer to compare: the price at once, against the installments (which add up to totalAmount) plus a down payment
+    cashPrice: z.number().finite().positive().max(1_000_000_000).refine(wholeCents, 'cashPrice must have at most 2 decimal places').optional(),
+    downPayment: z.number().finite().min(0).max(1_000_000_000).refine(wholeCents, 'downPayment must have at most 2 decimal places').optional(),
+    cashbackPercent: z.number().min(0).max(100).optional(),
+    yieldCdiPercent: z.number().min(0).max(300).optional(),
   })
   .refine((b) => Math.abs(b.totalAmount * 100 - Math.round(b.totalAmount * 100)) < 1e-6, { message: 'totalAmount must have at most 2 decimal places', path: ['totalAmount'] })
   .refine((b) => Math.round(b.totalAmount * 100) >= b.installments, { message: 'totalAmount is too small for that many installments', path: ['totalAmount'] });
